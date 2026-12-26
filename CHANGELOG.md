@@ -53,6 +53,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - The model was never told which subagents are in your settings, so it only used them by chance.
+- On Windows, Stop took effect only once the model had answered, if it runs on your computer (Ollama, llama.cpp, LM Studio) or has an address that starts with `http://`. It now works at once, as on macOS and Linux.
+  - On all systems, Stop also no longer waits for a server that cannot be reached. This is fixed in all packages, and for custom tools with such an address too. WebAssembly never had it, as the page itself asks the model.
 - On Linux, a background command in the sandbox, such as a development server, was ended as soon as Kestrel had answered, and so was a language server.
   - This happened where each answer has a thread of its own, as in editors, and is fixed in all packages. macOS and Windows never had it.
 - In Rust, a subagent that a program adds comes before one of the same name in the settings.

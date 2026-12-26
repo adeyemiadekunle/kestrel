@@ -4,7 +4,7 @@ use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 use thiserror::Error;
 
@@ -428,7 +428,7 @@ impl HttpTransport for DefaultHttpTransport {
     ) -> Result<(u16, Vec<(String, String)>), LlmError> {
         reject_control_chars(method, url, headers)?;
         if crate::turn::stopped() {
-            return Err(LlmError::Transport("the user stopped the turn".into()));
+            return Err(stopped());
         }
         if url.starts_with("http://") {
             send_http_plain_inner(method, url, headers, body, timeout_secs, true, on_chunk)
@@ -452,7 +452,7 @@ impl HttpTransport for DefaultHttpTransport {
     ) -> Result<(u16, Vec<(String, String)>), LlmError> {
         reject_control_chars(method, url, headers)?;
         if crate::turn::stopped() {
-            return Err(LlmError::Transport("the user stopped the turn".into()));
+            return Err(stopped());
         }
         if url.starts_with("http://") {
             send_http_plain_inner(method, url, headers, body, timeout_secs, false, on_chunk)
@@ -525,6 +525,38 @@ impl Drop for OnlyTo {
     }
 }
 
+fn stopped() -> LlmError {
+    LlmError::Transport("the user stopped the turn".into())
+}
+
+/// The connection of a request that runs on a thread of its own. Whoever asked can end it.
+#[derive(Default)]
+struct Line {
+    stream: Option<TcpStream>,
+    is_given_up: bool,
+}
+
+/// Ends the request when dropped, so that a model does not go on for nobody.
+struct GiveUp(Arc<Mutex<Line>>);
+
+impl Drop for GiveUp {
+    fn drop(&mut self) {
+        let mut line = self.0.lock().unwrap();
+        line.is_given_up = true;
+        if let Some(stream) = line.stream.take() {
+            let _ = stream.shutdown(std::net::Shutdown::Both);
+        }
+    }
+}
+
+enum Piece {
+    Body(Vec<u8>),
+    End(Result<(u16, Vec<(String, String)>), LlmError>),
+}
+
+/// Within a turn, the request runs on a thread of its own, so that the user can stop the turn at
+/// once. Closing the connection is not enough for that: on Windows this does not wake a read that
+/// waits, and nowhere does it end the search for a computer that does not answer.
 fn send_http_plain_inner(
     method: &str,
     url: &str,
@@ -539,97 +571,196 @@ fn send_http_plain_inner(
         let known = known.as_ref().filter(|(host, _)| *host == parsed.host);
         known.map(|(_, addresses)| addresses.clone())
     });
-    let addrs = match known {
-        Some(addresses) => addresses,
-        None => (parsed.host.as_str(), parsed.port)
-            .to_socket_addrs()
-            .map_err(|e| {
-                LlmError::Transport(format!("DNS resolve failed for {}: {e}", parsed.host))
-            })?
-            .collect(),
-    };
-
     let timeout = Duration::from_secs(timeout_secs.max(1));
-    // `localhost` often resolves to `::1` first while the server listens on 127.0.0.1 only.
-    let mut connected = Err(format!("no socket addresses for {}", parsed.host));
-    for addr in addrs {
-        connected = TcpStream::connect_timeout(&addr, timeout.min(CONNECT_TIMEOUT))
-            .map_err(|e| format!("TCP connect failed to {url}: {e}"));
-        if connected.is_ok() {
-            break;
-        }
+    if crate::turn::current().is_none() {
+        let request = PlainRequest {
+            method,
+            url,
+            headers,
+            body,
+        };
+        let connected = |_: &TcpStream| Ok(());
+        return request.send(
+            &parsed,
+            known,
+            timeout,
+            allow_error_status,
+            connected,
+            on_chunk,
+        );
     }
-    let mut stream = connected.map_err(LlmError::Transport)?;
-    // Ends reads and writes that are waiting.
-    let _on_stop = stream.try_clone().ok().map(|stream| {
-        crate::turn::on_stop(move || {
-            let _ = stream.shutdown(std::net::Shutdown::Both);
-        })
-    });
-    let _ = stream.set_read_timeout(Some(timeout));
-    let _ = stream.set_write_timeout(Some(timeout));
 
-    let mut req_buf = format!(
-        "{method} {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nAccept-Encoding: identity\r\n",
-        parsed.path_and_query, parsed.host_header
-    );
-    let mut has_content_length = false;
-    for (k, v) in headers {
-        if k.eq_ignore_ascii_case("content-length") {
-            has_content_length = true;
-        }
-        req_buf.push_str(&format!("{k}: {v}\r\n"));
-    }
-    if let Some(b) = body {
-        if !has_content_length {
-            req_buf.push_str(&format!("Content-Length: {}\r\n", b.len()));
-        }
-    }
-    req_buf.push_str("\r\n");
-
-    stream
-        .write_all(req_buf.as_bytes())
-        .map_err(|e| LlmError::Transport(format!("failed writing request headers: {e}")))?;
-    if let Some(b) = body {
-        stream
-            .write_all(b)
-            .map_err(|e| LlmError::Transport(format!("failed writing request body: {e}")))?;
-    }
-    stream
-        .flush()
-        .map_err(|e| LlmError::Transport(format!("failed flushing request: {e}")))?;
-
-    let mut reader = BufReader::new(stream);
-    let (status, resp_headers) = read_http_headers(&mut reader)?;
-
-    let is_chunked = resp_headers.iter().any(|(k, v)| {
-        k.eq_ignore_ascii_case("transfer-encoding") && v.to_ascii_lowercase().contains("chunked")
-    });
-    let content_length = resp_headers
+    let line = Arc::new(Mutex::new(Line::default()));
+    let _give_up = GiveUp(line.clone());
+    let (pieces, received) = mpsc::sync_channel(64);
+    let (method, url) = (method.to_string(), url.to_string());
+    let headers: Vec<(String, String)> = headers
         .iter()
-        .find(|(k, _)| k.eq_ignore_ascii_case("content-length"))
-        .and_then(|(_, v)| v.trim().parse::<usize>().ok());
-
-    if is_redirect(method, status) {
-        return Ok((status, resp_headers));
+        .map(|(name, value)| (name.to_string(), value.to_string()))
+        .collect();
+    let body = body.map(<[u8]>::to_vec);
+    let work = move || {
+        let gone = || LlmError::Transport("the request was given up".into());
+        let headers: Vec<_> = headers.iter().map(|(k, v)| (&**k, &**v)).collect();
+        let request = PlainRequest {
+            method: &method,
+            url: &url,
+            headers: &headers,
+            body: body.as_deref(),
+        };
+        let connected = |stream: &TcpStream| {
+            let mut line = line.lock().unwrap();
+            if line.is_given_up {
+                return Err(gone());
+            }
+            line.stream = stream.try_clone().ok();
+            Ok(())
+        };
+        let mut pass_on = |chunk: &[u8]| {
+            let piece = Piece::Body(chunk.to_vec());
+            pieces.send(piece).map_err(|_| gone())
+        };
+        let end = request.send(
+            &parsed,
+            known,
+            timeout,
+            allow_error_status,
+            connected,
+            &mut pass_on,
+        );
+        // Nobody listens any more if the turn was stopped.
+        let _ = pieces.send(Piece::End(end));
+    };
+    std::thread::Builder::new()
+        .name("http".into())
+        .spawn(work)
+        .map_err(|e| LlmError::Transport(format!("no thread for the request: {e}")))?;
+    loop {
+        match crate::turn::receive(&received, None) {
+            // A model that writes without a pause has to end too.
+            Some(Piece::Body(_)) if crate::turn::stopped() => return Err(stopped()),
+            Some(Piece::Body(chunk)) => on_chunk(&chunk)?,
+            Some(Piece::End(end)) => return end,
+            None if crate::turn::stopped() => return Err(stopped()),
+            None => {
+                let why = "the request ended without an answer";
+                return Err(LlmError::Transport(why.into()));
+            }
+        }
     }
-    if !(200..300).contains(&status) {
-        if allow_error_status {
-            let _ = stream_http_body(&mut reader, is_chunked, content_length, on_chunk);
+}
+
+struct PlainRequest<'a> {
+    method: &'a str,
+    url: &'a str,
+    headers: &'a [(&'a str, &'a str)],
+    body: Option<&'a [u8]>,
+}
+
+impl PlainRequest<'_> {
+    /// `connected` gets the connection before anything is sent, and can still end it.
+    fn send(
+        &self,
+        parsed: &ParsedHttpUrl,
+        known: Option<Vec<SocketAddr>>,
+        timeout: Duration,
+        allow_error_status: bool,
+        connected: impl FnOnce(&TcpStream) -> Result<(), LlmError>,
+        on_chunk: &mut dyn FnMut(&[u8]) -> Result<(), LlmError>,
+    ) -> Result<(u16, Vec<(String, String)>), LlmError> {
+        let Self {
+            method,
+            url,
+            headers,
+            body,
+        } = *self;
+        let addrs = match known {
+            Some(addresses) => addresses,
+            None => (parsed.host.as_str(), parsed.port)
+                .to_socket_addrs()
+                .map_err(|e| {
+                    LlmError::Transport(format!("DNS resolve failed for {}: {e}", parsed.host))
+                })?
+                .collect(),
+        };
+
+        // `localhost` often resolves to `::1` first while the server listens on 127.0.0.1 only.
+        let mut found = Err(format!("no socket addresses for {}", parsed.host));
+        for addr in addrs {
+            found = TcpStream::connect_timeout(&addr, timeout.min(CONNECT_TIMEOUT))
+                .map_err(|e| format!("TCP connect failed to {url}: {e}"));
+            if found.is_ok() {
+                break;
+            }
+        }
+        let mut stream = found.map_err(LlmError::Transport)?;
+        connected(&stream)?;
+        let _ = stream.set_read_timeout(Some(timeout));
+        let _ = stream.set_write_timeout(Some(timeout));
+
+        let mut req_buf = format!(
+            "{method} {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nAccept-Encoding: identity\r\n",
+            parsed.path_and_query, parsed.host_header
+        );
+        let mut has_content_length = false;
+        for (k, v) in headers {
+            if k.eq_ignore_ascii_case("content-length") {
+                has_content_length = true;
+            }
+            req_buf.push_str(&format!("{k}: {v}\r\n"));
+        }
+        if let Some(b) = body {
+            if !has_content_length {
+                req_buf.push_str(&format!("Content-Length: {}\r\n", b.len()));
+            }
+        }
+        req_buf.push_str("\r\n");
+
+        stream
+            .write_all(req_buf.as_bytes())
+            .map_err(|e| LlmError::Transport(format!("failed writing request headers: {e}")))?;
+        if let Some(b) = body {
+            stream
+                .write_all(b)
+                .map_err(|e| LlmError::Transport(format!("failed writing request body: {e}")))?;
+        }
+        stream
+            .flush()
+            .map_err(|e| LlmError::Transport(format!("failed flushing request: {e}")))?;
+
+        let mut reader = BufReader::new(stream);
+        let (status, resp_headers) = read_http_headers(&mut reader)?;
+
+        let is_chunked = resp_headers.iter().any(|(k, v)| {
+            k.eq_ignore_ascii_case("transfer-encoding")
+                && v.to_ascii_lowercase().contains("chunked")
+        });
+        let content_length = resp_headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("content-length"))
+            .and_then(|(_, v)| v.trim().parse::<usize>().ok());
+
+        if is_redirect(method, status) {
             return Ok((status, resp_headers));
         }
-        let mut err_body = Vec::new();
-        // The status matters more than a truncated error page.
-        let _ = stream_http_body(&mut reader, is_chunked, content_length, &mut |c| {
-            err_body.extend_from_slice(c);
-            Ok(())
-        });
-        let text = String::from_utf8_lossy(&err_body).to_string();
-        return Err(classify_http_error(status, &resp_headers, &text));
-    }
+        if !(200..300).contains(&status) {
+            if allow_error_status {
+                let _ = stream_http_body(&mut reader, is_chunked, content_length, on_chunk);
+                return Ok((status, resp_headers));
+            }
+            let mut err_body = Vec::new();
+            // The status matters more than a truncated error page.
+            let _ = stream_http_body(&mut reader, is_chunked, content_length, &mut |c| {
+                err_body.extend_from_slice(c);
+                Ok(())
+            });
+            let text = String::from_utf8_lossy(&err_body).to_string();
+            return Err(classify_http_error(status, &resp_headers, &text));
+        }
 
-    stream_http_body(&mut reader, is_chunked, content_length, on_chunk)?;
-    Ok((status, resp_headers))
+        stream_http_body(&mut reader, is_chunked, content_length, on_chunk)?;
+        Ok((status, resp_headers))
+    }
 }
 
 fn read_http_headers<R: BufRead>(reader: &mut R) -> Result<(u16, Vec<(String, String)>), LlmError> {
@@ -1223,6 +1354,110 @@ mod tests {
         }
         assert!(get().is_err());
     }
+
+    /// Answers the first request with `start` and then with silence. Tells when the other side has
+    /// gone.
+    fn silent_server(start: &'static [u8]) -> (String, mpsc::Receiver<()>) {
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", server.local_addr().unwrap());
+        let (tell, gone) = mpsc::channel();
+        std::thread::spawn(move || {
+            let (mut stream, _) = server.accept().unwrap();
+            let _ = stream.read(&mut [0; 1000]);
+            stream.write_all(start).unwrap();
+            while stream.read(&mut [0; 1000]).is_ok_and(|n| n > 0) {}
+            let _ = tell.send(());
+        });
+        (url, gone)
+    }
+
+    const SOON: Duration = Duration::from_secs(5);
+
+    #[test]
+    fn a_stopped_turn_does_not_wait_for_a_silent_server() {
+        const HALF: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nhalf";
+        // Before the server has said anything, and in the middle of its answer.
+        for start in [&b""[..], HALF] {
+            let (url, gone) = silent_server(start);
+            let signal = crate::turn::StopSignal::default();
+            let _turn = crate::turn::join(Some(signal.clone()));
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(300));
+                signal.stop();
+            });
+            let (began, mut got) = (Instant::now(), Vec::new());
+            let sent = DefaultHttpTransport.send_stream("GET", &url, &[], None, 60, &mut |c| {
+                got.extend_from_slice(c);
+                Ok(())
+            });
+            let why = sent.unwrap_err().to_string();
+            assert!(why.contains("the user stopped the turn"), "{why}");
+            assert!(began.elapsed() < SOON, "{:?}", began.elapsed());
+            assert_eq!(got.is_empty(), start.is_empty());
+            // The model does not go on for nobody.
+            gone.recv_timeout(SOON).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_stopped_turn_ends_a_model_that_writes_without_a_pause() {
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", server.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let (mut stream, _) = server.accept().unwrap();
+            let _ = stream.read(&mut [0; 1000]);
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\n\r\n");
+            while stream.write_all(b"word ").is_ok() {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        });
+        let signal = crate::turn::StopSignal::default();
+        let _turn = crate::turn::join(Some(signal.clone()));
+        let began = Instant::now();
+        let mut read = 0;
+        let sent = DefaultHttpTransport.send_stream("GET", &url, &[], None, 60, &mut |_| {
+            read += 1;
+            assert!(began.elapsed() < SOON, "it goes on");
+            if read == 3 {
+                signal.stop();
+            }
+            Ok(())
+        });
+        let why = sent.unwrap_err().to_string();
+        assert!(why.contains("the user stopped the turn"), "{why}");
+        assert_eq!(read, 3);
+    }
+
+    #[test]
+    fn whoever_reads_can_give_up_in_a_turn() {
+        let (url, gone) = silent_server(b"HTTP/1.1 200 OK\r\n\r\nsome");
+        let _turn = crate::turn::join(Some(crate::turn::StopSignal::default()));
+        let mut refuse = |_: &[u8]| Err(LlmError::Parse("enough".into()));
+        let sent = DefaultHttpTransport.send_stream("GET", &url, &[], None, 60, &mut refuse);
+        assert!(matches!(sent, Err(LlmError::Parse(_))));
+        gone.recv_timeout(SOON).unwrap();
+    }
+
+    #[test]
+    fn a_turn_gets_all_of_an_answer_in_order() {
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", server.local_addr().unwrap());
+        let whole: Vec<u8> = (0..3_000_000u32).map(|n| (n / 7) as u8).collect();
+        let sent = whole.clone();
+        std::thread::spawn(move || {
+            let (mut stream, _) = server.accept().unwrap();
+            let _ = stream.read(&mut [0; 1000]);
+            let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", sent.len());
+            stream.write_all(head.as_bytes()).unwrap();
+            stream.write_all(&sent).unwrap();
+        });
+        let _turn = crate::turn::join(Some(crate::turn::StopSignal::default()));
+        let answer = DefaultHttpTransport
+            .send("GET", &url, &[], None, 60)
+            .unwrap();
+        assert!(answer.status == 200 && answer.body == whole);
+    }
+
     use std::io::Cursor;
 
     #[test]
