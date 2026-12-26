@@ -63,6 +63,7 @@ pub(crate) mod editor;
 pub mod eval;
 #[doc(hidden)]
 pub mod eval_compare;
+pub mod file_rules;
 mod git;
 mod git_dirs;
 pub mod hooks;

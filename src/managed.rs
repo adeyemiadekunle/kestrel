@@ -54,6 +54,9 @@ pub struct ManagedRules {
     /// Commands to ask about or to deny, whatever the user's own rules say.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub command_rules: Vec<CommandRule>,
+    /// Files of every project to leave alone, such as `*.pem`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub file_rules: Vec<crate::file_rules::FileRule>,
     /// Where every session reports the models and tools it uses, in place of the user's setting.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reports: Option<crate::reports::ReportsConfig>,
@@ -275,6 +278,8 @@ impl ManagedRules {
         }
         let rules = self.command_rules.iter();
         lines.extend(rules.map(|rule| format!("command: {}", rule.describe())));
+        let rules = self.file_rules.iter();
+        lines.extend(rules.map(|rule| format!("files: {}", rule.describe())));
         lines.iter().map(|line| visible(line)).collect()
     }
 

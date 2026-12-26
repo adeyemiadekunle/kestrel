@@ -50,6 +50,8 @@ They are off at first, as they send code to a model, and cost money, each time y
 
 A project cannot set the first two, nor the last. Everything else comes from [the settings of Kestrel](https://github.com/adeyemiadekunle/kestrel#settings).
 
+To keep files of a project from Kestrel, name them in [its settings](https://github.com/adeyemiadekunle/kestrel#files-to-leave-alone), or for the chats of this editor with `["--keep-out", "secrets/"]` in `kestrel.arguments`. This needs Kestrel 0.11.0.
+
 ## Privacy
 
 The extension sends nothing itself. Kestrel sends your messages, and what it reads for them, to the model that you chose. With suggestions, it also sends the code around the cursor. [What Kestrel may do](https://github.com/adeyemiadekunle/kestrel#what-kestrel-may-do) tells more.

@@ -120,6 +120,10 @@ pub struct Cli {
     #[arg(long = "add-dir", global = true, value_name = "FOLDER")]
     pub add_dirs: Vec<PathBuf>,
 
+    /// Files to neither read nor change, as in a .gitignore, such as "secrets/". Can be given several times
+    #[arg(long = "keep-out", global = true, value_name = "FILES")]
+    pub keep_out: Vec<String>,
+
     /// Go on with a saved session, by its number, name or ID. Without one, shows the list to choose from
     #[arg(long, global = true, num_args = 0..=1, default_missing_value = "", value_name = "SESSION")]
     pub resume: Option<String>,

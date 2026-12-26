@@ -412,6 +412,22 @@ test("other folders can be read, and the end of background commands is told", as
   }
 });
 
+test("files can be kept from Kestrel", async () => {
+  const ws = fs.mkdtempSync(path.join(os.tmpdir(), "kestrel-kept-"));
+  fs.writeFileSync(path.join(ws, "a.pem"), "what it says");
+  const model = await scriptedModel((n) => (n ? { content: "Done." } : toolCall("read_file", { path: "a.pem" })));
+  const client = await KestrelClient.connect({ ...model.options, workspace: ws, keepOut: ["keys/", "*.pem"] });
+  try {
+    await client.prompt("go");
+    assert.match(model.asked[1], /by the rule `\*\.pem`/);
+    assert.doesNotMatch(model.asked[1], /what it says/);
+  } finally {
+    await client.close();
+    model.close();
+    fs.rmSync(ws, { recursive: true, force: true });
+  }
+});
+
 test("an answer fits a schema, and an MCP server can ask", async () => {
   const given = ["a", "b"];
   const replies = [

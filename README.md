@@ -291,6 +291,30 @@ If a command needs more, name it in your own settings: `sandbox_writable = ["~/.
 
 A command with network access can also save packages in the cache of the package manager, where other projects use them. It can send away what it can read, and reach other programs on your computer, so allow only those you know.
 
+#### Files to leave alone
+
+From version 0.11.0 on, you can keep files of a project from Kestrel, or from being changed. Write them as in a `.gitignore`, in your settings or in the `kestrel.toml` of the project:
+
+```toml
+[[file_rules]]
+files = "secrets/"          # neither read nor change
+[[file_rules]]
+files = "/config/prod.*"
+[[file_rules]]
+files = "db/migrations/"
+access = "read-only"        # read, but not change
+```
+
+For one session, use `kestrel --keep-out secrets/ --keep-out "*.pem"`. `kestrel rules` lists the rules. If several fit a file, the strictest one counts.
+
+They hold for all tools, subagents, suggestions, and for commands and language servers in the sandbox. Some things to know:
+
+- **On Windows, and without a sandbox**, a command is only refused if it names such a file. A script can still open it.
+- **What is in the history of Git** stays visible to commands such as `git show`.
+- **On Linux**, commands cannot commit in a repository that has a version of a hidden file, as Git would take the file for deleted. Commit with `!git commit` there.
+- In `node_modules` and `target`, a rule holds for commands only if it names that folder.
+- MCP servers and [hooks](#hooks) are programs of their own, which can open what you can.
+
 #### The sandbox on Windows
 
 It needs no administrator, only [Git for Windows](https://git-scm.com/download/win) and a project on a disk with NTFS. There are differences to the other systems:
@@ -335,6 +359,7 @@ command = "git push *"
 action = "deny"                        # or "ask"
 ```
 
+- From version 0.11.0 on, `[[file_rules]]` keeps [files of all projects](#files-to-leave-alone) from Kestrel, such as `files = "*.pem"`.
 - With `models`, requests only go to the companies' own addresses and those in `base_urls`. For Ollama and other local models, name them, such as `ollama/*`.
 - `web_hosts` limits which websites can be opened. Kestrel still asks the user about each, unless the user allowed it.
 - An empty list, such as `mcp_servers = []`, allows none.
@@ -355,6 +380,18 @@ From version 0.10.0 on, the model can open the web app it works on in a real bro
 - Downloads are not saved, and nothing works in `read-only` mode. In `interactive` mode, Kestrel asks before each click and key.
 
 `browser = false` turns it off, and `browser_path` chooses another browser.
+
+### In a company network
+
+Kestrel uses `curl` for all requests, so it takes the same variables as `curl` and many other programs:
+
+```bash
+export HTTPS_PROXY="http://proxy.example.com:8080"
+export NO_PROXY="localhost,.example.com"
+export CURL_CA_BUNDLE="/path/to/company-certificate.pem"
+```
+
+You need the last one if your company checks encrypted traffic with a certificate of its own, and Kestrel says that the certificate is not trusted. On macOS and Windows, that may work without it, if the certificate is installed on the computer.
 
 ## Settings
 

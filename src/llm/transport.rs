@@ -98,6 +98,11 @@ impl LlmError {
             ])
     }
 
+    /// True when `curl` does not trust the certificate, for which it has the numbers 60 and 77.
+    pub(crate) fn is_untrusted_certificate(&self) -> bool {
+        matches!(self, Self::Transport(why) if why.contains("curl: (60)") || why.contains("curl: (77)"))
+    }
+
     /// True when the provider has no model with this name.
     pub fn is_unknown_model(&self) -> bool {
         matches!(self, Self::HttpStatus { status: 404, .. })

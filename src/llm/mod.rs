@@ -779,6 +779,13 @@ pub(crate) fn advice(err: &LlmError, client: &LlmClient) -> String {
         LlmError::Transport(_) if !crate::turn::stopped() && provider == ProviderKind::Ollama => {
             format!("No answer from Ollama at {base_url}. Start it with `ollama serve`. The reason")
         }
+        _ if err.is_untrusted_certificate() => {
+            format!(
+                "The certificate of {provider} at {base_url} is not trusted here. If your company checks \
+                 encrypted traffic, put the path of its certificate into the variable CURL_CA_BUNDLE. \
+                 The reason"
+            )
+        }
         LlmError::Transport(_) if !crate::turn::stopped() && provider != ProviderKind::Command => {
             format!("No complete answer from {provider} at {base_url}. Check your connection. The reason")
         }

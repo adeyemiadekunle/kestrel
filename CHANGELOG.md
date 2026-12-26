@@ -34,6 +34,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The chat in VS Code shows how much of the context is left**, below the message. Choose it to see what fills the context, and to compact it now, also with what to keep.
   - `kestrel acp` tells every editor how full the context is and what the session cost, in the way of the Agent Client Protocol. Zed, JetBrains IDEs and others decide themselves whether they show it.
 - **Answer questions in your own words in VS Code**, and not only with one of the choices. MCP servers can ask you to type something there too, as in the terminal. Zed and JetBrains IDEs only have choices, and the other packages could do it before.
+- **Files that Kestrel leaves alone.** Name them as in a `.gitignore`, with `[[file_rules]]` in your settings or in those of a project, or with `kestrel --keep-out secrets/`. Kestrel then neither reads nor changes them, or with `access = "read-only"` only reads them. [How it works, and what it cannot do on Windows](README.md#files-to-leave-alone).
+  - The rules hold for all tools, subagents and suggestions, and for commands and language servers in the sandbox. An administrator can set them for everyone on a computer.
+  - They work wherever Kestrel does, also in editors. Python: `keep_out`. Node.js: `keepOut`. Rust: `file_rule`. The GitHub Action: the input `keep-out`. `kestrel serve`: `--keep-out`.
+  - WebAssembly reads no files, so a page decides itself what it sends.
 - **Colours that suit your terminal.** Kestrel asks the terminal for its background and uses darker colours on a light one. `/theme` chooses another: `light`, `dark`, or `light-colorblind` and `dark-colorblind`, which have blue and orange instead of green and red. [How it works](README.md#keys-and-commands).
   - This is for the terminal app and everything else that Kestrel writes to a terminal. The chat in VS Code follows the theme of VS Code, and the other packages show nothing themselves.
 - **Your messages from earlier sessions** come back with `↑` in the terminal app, and `Ctrl+R` searches them. They come from the sessions of the project, so nothing more is kept.
@@ -52,6 +56,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - It follows the colours of your theme, as before. Other editors have a chat of their own, so nothing changes in Zed and JetBrains IDEs, and neither in the other packages.
 
 ### Fixed
+- If a certificate is not trusted, Kestrel says what to do in a [company network](README.md#in-a-company-network). It told you to check your connection before.
 - The model was never told which subagents are in your settings, so it only used them by chance.
 - On Linux, a background command in the sandbox, such as a development server, was ended as soon as Kestrel had answered, and so was a language server.
   - This happened where each answer has a thread of its own, as in editors, and is fixed in all packages. macOS and Windows never had it.

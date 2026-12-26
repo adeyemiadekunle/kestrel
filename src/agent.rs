@@ -3,8 +3,8 @@ use crate::codemode::render_tool_guide;
 use crate::codemode::tool_search::ToolCatalog;
 use crate::config::usd;
 use crate::context::{
-    build_system_prompt, compact_with, deterministic_summary, estimate_request_tokens,
-    prune_old_tool_outputs, shorten_unread, summarize_with_llm, transcript, workspace_state,
+    compact_with, deterministic_summary, estimate_request_tokens, prune_old_tool_outputs,
+    session_system_prompt, shorten_unread, summarize_with_llm, transcript, workspace_state,
 };
 use crate::hooks::{HookEvent, HookedApproval};
 use crate::llm::capabilities::{compaction_threshold, ModelCapabilities, ModelSpec, ProviderKind};
@@ -1707,11 +1707,8 @@ impl AgentHarness {
     }
 
     fn system_prompt(&self) -> String {
-        let mut prompt = build_system_prompt(
-            &self.policy.workspace_root,
-            self.policy.mode,
-            self.config.extra_instructions.as_deref(),
-        );
+        let extra = self.config.extra_instructions.as_deref();
+        let mut prompt = session_system_prompt(&self.policy, extra);
         prompt.push_str(&render_tool_guide(&self.catalog));
         if self.catalog.get("browser").is_some() {
             prompt.push_str(BROWSER_GUIDE);
@@ -2078,6 +2075,7 @@ impl AgentHarness {
         if let Some(state) = workspace_state(
             &self.policy.workspace_root,
             &self.policy.folders,
+            self.policy.file_rules.note(),
             self.memory.recall(user_prompt, 6, &known),
             &self.session.messages,
         ) {
@@ -3685,6 +3683,7 @@ fn retry_wait(err: &LlmError, attempt: usize, is_command: bool) -> Option<u64> {
         LlmError::HttpStatus { status, .. } if matches!(*status, 408 | 500 | 502 | 504) => {
             Some(quick())
         }
+        LlmError::Transport(_) if err.is_untrusted_certificate() => None,
         // A local command is not retried: it may have done part of its work.
         LlmError::Transport(_) if !is_command => Some(quick()),
         _ => None,
@@ -3855,6 +3854,7 @@ impl HarnessSubagentSpawner {
             p.approval = self.policy.approval.clone();
             p.rules = self.policy.rules.clone();
             p.rules_file = self.policy.rules_file.clone();
+            p.file_rules = self.policy.file_rules.clone();
             p.web_hosts = self.policy.web_hosts.clone();
             p.asking = self.policy.asking.clone();
             p

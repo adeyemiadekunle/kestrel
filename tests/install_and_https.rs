@@ -1,7 +1,8 @@
 //! What only shows with the real programs: HTTPS through curl, and the installer.
 #![cfg(unix)]
 
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::Path;
 use std::process::{Child, Command, Output, Stdio};
 use tempfile::TempDir;
@@ -57,7 +58,7 @@ fn https_server(dir: &Path) -> Server {
             "-subj",
             "/CN=127.0.0.1",
             "-addext",
-            "subjectAltName=IP:127.0.0.1",
+            "subjectAltName=IP:127.0.0.1,IP:192.0.2.1",
         ])
         .args(["-keyout", "key.pem", "-out", "cert.pem"])
         .current_dir(dir);
@@ -119,6 +120,56 @@ fn a_model_is_asked_over_https() {
     let unknown = ask("key-\"1\"\\2", false);
     assert!(!unknown.status.success(), "{}", all(&unknown));
     assert!(!dir.path().join("asked.json").exists());
+    assert!(
+        all(&unknown).contains("variable CURL_CA_BUNDLE"),
+        "{}",
+        all(&unknown)
+    );
+    assert!(!all(&unknown).contains("retry"), "{}", all(&unknown));
+}
+
+/// As in a company network: only the proxy knows the way, and a certificate of its own is used.
+#[test]
+fn requests_go_through_a_proxy() {
+    let (dir, home) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let server = https_server(dir.path());
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let proxy = format!("http://{}", listener.local_addr().unwrap());
+    let port = server.1;
+    let proxied = std::thread::spawn(move || {
+        let (mut from, _) = listener.accept().unwrap();
+        let mut head = Vec::new();
+        while !head.ends_with(b"\r\n\r\n") {
+            let mut byte = [0];
+            from.read_exact(&mut byte).unwrap();
+            head.push(byte[0]);
+        }
+        let mut to = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        from.write_all(b"HTTP/1.1 200 OK\r\n\r\n").unwrap();
+        let (mut answers, mut back) = (to.try_clone().unwrap(), from.try_clone().unwrap());
+        std::thread::spawn(move || std::io::copy(&mut from, &mut to));
+        let _ = std::io::copy(&mut answers, &mut back);
+        let _ = back.shutdown(Shutdown::Both);
+        String::from_utf8(head).unwrap()
+    });
+    let out = Command::new(env!("CARGO_BIN_EXE_kestrel"))
+        // This address is for documents, and leads nowhere.
+        .args(["-m", "openai/test", "--base-url", "https://192.0.2.1"])
+        .args(["run", "Hi"])
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap())
+        .env("HOME", home.path())
+        .env("KESTREL_CREDENTIAL_STORE", "file")
+        .env("OPENAI_API_KEY", "key-\"1\"\\2")
+        .env("HTTPS_PROXY", proxy)
+        .env("CURL_CA_BUNDLE", dir.path().join("cert.pem"))
+        .current_dir(home.path())
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(all(&out).contains("It worked é"), "{}", all(&out));
+    let asked = proxied.join().unwrap();
+    assert!(asked.starts_with("CONNECT 192.0.2.1:443 "), "{asked}");
 }
 
 /// Runs the installer with a `curl` that takes the files from a folder.

@@ -4,6 +4,7 @@
 //! the user types on.
 
 use crate::config::HarnessConfig;
+use crate::file_rules::{FileAccess, FileRules};
 use crate::llm::transport::{
     classify_http_error, DefaultHttpTransport, HttpResponse, HttpTransport, LlmError,
 };
@@ -119,7 +120,10 @@ impl Suggestions {
             let transport: Arc<dyn HttpTransport> = Arc::new(Hurry(DefaultHttpTransport));
             options.transport = Some(transport.clone());
             let client = LlmClient::from_spec(&spec, options);
-            let suggester = Suggester::new(client, transport, &root);
+            let mut suggester = Suggester::new(client, transport, &root);
+            for rule in &config.file_rules {
+                suggester.file_rules.add(rule);
+            }
             Some(suggester.with_usage_log(usage_dir))
         };
         Self {
@@ -153,6 +157,7 @@ pub struct Suggester {
     root: PathBuf,
     base_url: String,
     key: Option<String>,
+    file_rules: FileRules,
     /// Where `kestrel usage` finds what this cost.
     usage_dir: Option<PathBuf>,
     spent_usd: Mutex<f64>,
@@ -173,6 +178,7 @@ impl Suggester {
             client,
             transport,
             root: root.to_path_buf(),
+            file_rules: FileRules::managed(),
             usage_dir: None,
             spent_usd: Mutex::new(0.0),
             way: AtomicU8::new(0),
@@ -193,7 +199,7 @@ impl Suggester {
     ) -> Result<Suggestion, LlmError> {
         self.client.check_allowed()?;
         // The same goes for the model of the conversation: it does not see these files either.
-        if crate::secrets::is_env_file(Path::new(&cursor.path)) {
+        if self.is_kept_back(&cursor.path) {
             return Ok(Suggestion::default());
         }
         let spent = *self.spent_usd.lock().unwrap();
@@ -224,10 +230,16 @@ impl Suggester {
         })
     }
 
+    /// Whether no model gets to see this file.
+    fn is_kept_back(&self, path: &str) -> bool {
+        let path = Path::new(path);
+        let inside = path.strip_prefix(&self.root).unwrap_or(path);
+        crate::secrets::is_env_file(path)
+            || self.file_rules.access(inside, false) == Some(FileAccess::None)
+    }
+
     fn without_secrets(&self, mut cursor: Cursor) -> Cursor {
-        cursor
-            .others
-            .retain(|part| !crate::secrets::is_env_file(Path::new(&part.path)));
+        cursor.others.retain(|part| !self.is_kept_back(&part.path));
         let texts = cursor.others.iter_mut().map(|part| &mut part.text);
         for text in texts.chain([&mut cursor.before, &mut cursor.after]) {
             if let Some(redacted) = crate::secrets::redact(text, &self.root) {
@@ -401,6 +413,7 @@ fn read_answer(answer: &Value) -> (String, TokenUsage) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::file_rules::FileRule;
     use crate::llm::ClientOptions;
 
     /// Answers at one address, and has nothing at all others.
@@ -544,7 +557,7 @@ mod tests {
         std::fs::write(dir.path().join(".env"), "API_KEY=made-up-value-12345\n").unwrap();
         let answer = json!({"response": "b()", "prompt_eval_count": 1_000_000});
         let server = server("/api/generate", answer);
-        let suggester = suggester("ollama/coder", "http://o.test", &server, dir.path());
+        let mut suggester = suggester("ollama/coder", "http://o.test", &server, dir.path());
         let mut cursor = cursor();
         cursor.path = "sub/.env.local".into();
         assert_eq!(
@@ -553,12 +566,28 @@ mod tests {
         );
         assert!(server.asked.lock().unwrap().is_empty());
 
+        suggester
+            .file_rules
+            .add(&FileRule::new("/keys/", FileAccess::None).unwrap());
+        for path in ["keys/a.rs".into(), dir.path().join("keys").join("a.rs")] {
+            cursor.path = path.to_string_lossy().into();
+            assert_eq!(
+                suggester.suggest(&cursor, None).unwrap(),
+                Suggestion::default()
+            );
+        }
+        assert!(server.asked.lock().unwrap().is_empty());
+
         cursor.path = "a.rs".into();
         cursor.before = "let k = \"made-up-value-12345\"; let x = ".into();
         cursor.others = vec![Part {
             path: ".env".into(),
             text: "API_KEY=other".into(),
         }];
+        cursor.others.push(Part {
+            path: "keys/b.rs".into(),
+            text: "API_KEY=third".into(),
+        });
         assert_eq!(suggester.suggest(&cursor, Some(1.0)).unwrap().cost_usd, 1.0);
         let sent = server.asked.lock().unwrap()[0].1.to_string();
         assert!(

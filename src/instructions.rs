@@ -65,6 +65,8 @@ pub(crate) fn has(text: &str, file: &str) -> bool {
 /// Collects instructions, and what the user should know about them.
 struct Reader<'a> {
     root: &'a Path,
+    /// The rules for files that the model must not see, if there are any.
+    policy: Option<&'a WorkspacePolicy>,
     /// Links count for what is in here.
     top: &'a Path,
     /// Whether the model has the instructions of this file already.
@@ -77,9 +79,14 @@ struct Reader<'a> {
 }
 
 impl<'a> Reader<'a> {
-    fn new(root: &'a Path, is_known: &'a dyn Fn(&str) -> bool) -> Self {
+    fn new(
+        root: &'a Path,
+        policy: Option<&'a WorkspacePolicy>,
+        is_known: &'a dyn Fn(&str) -> bool,
+    ) -> Self {
         Self {
             root,
+            policy,
             top: folders(root).first().copied().unwrap_or(root),
             is_known,
             found: Vec::new(),
@@ -87,6 +94,10 @@ impl<'a> Reader<'a> {
             read: Vec::new(),
             is_other: false,
         }
+    }
+
+    fn may_read(&self, path: &Path) -> bool {
+        self.policy.is_none_or(|policy| policy.can_read(path))
     }
 
     /// What a file is called: as the tools take it, if it is in the project.
@@ -114,6 +125,11 @@ impl<'a> Reader<'a> {
             ));
             return;
         };
+        if !self.may_read(&real) {
+            self.notes
+                .push(format!("{file} is not used: a rule keeps it from Kestrel"));
+            return;
+        }
         let Ok(text) = std::fs::read_to_string(&real) else {
             return;
         };
@@ -189,6 +205,12 @@ impl<'a> Reader<'a> {
                 continue;
             }
             self.read.push(real.clone());
+            if !self.may_read(&real) {
+                self.notes.push(format!(
+                    "{by} links to @{link}, which is not used: a rule keeps it from Kestrel"
+                ));
+                continue;
+            }
             let Ok(text) = std::fs::read_to_string(&real) else {
                 self.notes.push(format!(
                     "{by} links to @{link}, which is not used: it is not a text"
@@ -241,9 +263,12 @@ fn links(text: &str) -> Vec<String> {
 
 /// The instructions for a project, from the most general to the most specific, and what the user
 /// should know about them.
-pub(crate) fn of_project(root: &Path) -> (Vec<Instructions>, Vec<String>) {
+pub(crate) fn of_project(
+    root: &Path,
+    policy: Option<&WorkspacePolicy>,
+) -> (Vec<Instructions>, Vec<String>) {
     let root = &root.canonical().unwrap_or(root.to_path_buf());
-    let mut reader = Reader::new(root, &|_| false);
+    let mut reader = Reader::new(root, policy, &|_| false);
     for folder in folders(root) {
         for name in FILES {
             reader.add(folder, name, folder);
@@ -261,7 +286,7 @@ pub(crate) fn of_folder(
 ) -> (Vec<Instructions>, Vec<String>) {
     let project = policy.canonical_root.as_path();
     let root = policy.root_of(dir).unwrap_or(project);
-    let mut reader = Reader::new(root, is_known);
+    let mut reader = Reader::new(root, Some(policy), is_known);
     let mut between: Vec<&Path> = dir.ancestors().take_while(|dir| *dir != root).collect();
     if root != project {
         // Those of the project itself are known from the start, but not those of another folder.
@@ -300,6 +325,7 @@ fn is_foreign(root: &Path, dir: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::file_rules::{FileAccess, FileRule};
 
     fn write(root: &Path, path: &str, text: &str) {
         let path = root.join(path);
@@ -332,7 +358,7 @@ mod tests {
         // Relative to the file itself. A circle has an end.
         write(root, "docs/one.md", "ONE @two.md @../CLAUDE.md");
         write(root, "docs/two.md", "TWO");
-        let (found, notes) = of_project(root);
+        let (found, notes) = of_project(root, None);
         assert_eq!(files(&found), ["CLAUDE.md", "docs/one.md", "docs/two.md"]);
         assert!(!found.iter().any(|one| one.text.contains("SECRET")));
         assert_eq!(notes.len(), 2, "{notes:?}");
@@ -351,7 +377,7 @@ mod tests {
         write(place.path(), "secret.md", "SECRET");
         write(root, "CLAUDE.md", "@inner.md");
         std::os::unix::fs::symlink("../secret.md", root.join("inner.md")).unwrap();
-        let (found, notes) = of_project(root);
+        let (found, notes) = of_project(root, None);
         assert_eq!(files(&found), ["CLAUDE.md"]);
         assert!(notes[0].contains("outside of this project"), "{notes:?}");
     }
@@ -365,11 +391,11 @@ mod tests {
         for n in 1..=6 {
             write(root, &format!("{n}.md"), &format!("N{n} @{}.md", n + 1));
         }
-        let (found, _) = of_project(root);
+        let (found, _) = of_project(root, None);
         let wanted = ["CLAUDE.md", "big.md", "1.md", "2.md", "3.md", "4.md"];
         assert_eq!(files(&found), wanted);
         write(root, "big.md", &"a line\n".repeat(9_000));
-        let (found, notes) = of_project(root);
+        let (found, notes) = of_project(root, None);
         assert!(found[1]
             .text
             .contains("Read `big.md` from line 4572 with `read_file`"));
@@ -404,6 +430,16 @@ mod tests {
         assert_eq!(files(&of("web/node_modules/x")), web);
         assert_eq!(files(&of("web/build")), web);
         assert!(of("").is_empty());
+        let mut kept = policy.clone();
+        kept.add_file_rule(&FileRule::new("style.md", FileAccess::None).unwrap());
+        kept.add_file_rule(&FileRule::new("/web/api/", FileAccess::None).unwrap());
+        let (found, notes) = of_folder(&kept, &root.join("web/api"), &none);
+        assert_eq!(files(&found), ["web/AGENTS.md"]);
+        assert_eq!(notes.len(), 2, "{notes:?}");
+        write(root, "AGENTS.md", "@web/style.md");
+        assert_eq!(files(&of_project(root, Some(&kept)).0), ["AGENTS.md"]);
+        assert_eq!(of_project(root, Some(&policy)).0.len(), 2);
+
         let known = |file: &str| file.starts_with("web/A") || file.ends_with("style.md");
         let (rest, _) = of_folder(&policy, &root.join("web/api"), &known);
         assert_eq!(files(&rest), ["web/api/CLAUDE.md"]);

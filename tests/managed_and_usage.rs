@@ -194,6 +194,56 @@ mod managed {
     }
 
     #[test]
+    fn files_are_left_alone_as_each_of_them_wants() {
+        let place = Place::new("read_file", json!({ "path": "keys/a.txt" }));
+        std::fs::create_dir(place.ws.path().join("keys")).unwrap();
+        std::fs::write(place.ws.path().join("keys/a.txt"), "what-it-says").unwrap();
+        place.settings("");
+        let go = ["--mode", "workspace-write", "run", "go"];
+        let said = place.says(&go);
+        assert!(said.contains("what-it-says"), "{said}");
+
+        let kept = "does not allow you to read or change keys/a.txt, by the rule `keys/`";
+        let said = place.says(&[
+            "--keep-out",
+            "keys/",
+            "--mode",
+            "workspace-write",
+            "run",
+            "go",
+        ]);
+        assert!(said.contains(&format!("the user {kept}")), "{said}");
+        assert!(place
+            .says(&["--keep-out", "..", "rules"])
+            .contains("--keep-out"));
+        place.settings("[[file_rules]]\nfiles = \"keys/\"\n");
+        let said = place.says(&go);
+        assert!(said.contains(&format!("the user {kept}")), "{said}");
+        let asked = place.asked.lock().unwrap().last().unwrap().to_string();
+        assert!(
+            asked.contains("neither read nor change, as in a .gitignore: `keys/`"),
+            "{asked}"
+        );
+        place.rules("[[file_rules]]\nfiles = \"keys/\"");
+        place.settings("[[file_rules]]\nfiles = \"keys/\"\naccess = \"read-only\"\n");
+        let said = place.says(&go);
+        assert!(
+            said.contains(&format!("the administrator of this computer {kept}")),
+            "{said}"
+        );
+        let listed = place.says(&["rules"]);
+        for line in [
+            "keys/  (read, but not change)",
+            "change)  set by the administrator",
+        ] {
+            assert!(listed.contains(line), "{listed}");
+        }
+        // A mistake does not lift a rule.
+        place.rules("[[file_rules]]\nfiles = \"!keys/\"");
+        assert!(!place.says(&go).contains("what-it-says"));
+    }
+
+    #[test]
     fn a_hook_does_not_answer_where_the_administrator_wants_a_person() {
         let place = Place::new("bash", json!({ "command": "echo hello-there" }));
         let hook = r#"echo '{\"decision\":\"allow\"}'"#;

@@ -197,6 +197,8 @@ pub struct HarnessConfig {
     pub custom_tools: Vec<CustomToolConfig>,
     #[serde(default)]
     pub command_rules: Vec<CommandRule>,
+    /// Files that Kestrel neither reads nor changes, or only reads.
+    pub file_rules: Vec<crate::file_rules::FileRule>,
     #[serde(default)]
     pub subagents: Vec<SubagentPreset>,
     #[serde(default)]
@@ -291,6 +293,7 @@ impl Default for HarnessConfig {
             mcp_servers: Vec::new(),
             custom_tools: Vec::new(),
             command_rules: Vec::new(),
+            file_rules: Vec::new(),
             subagents: Vec::new(),
             lsp_servers: Vec::new(),
             hooks: Vec::new(),
@@ -354,6 +357,8 @@ struct PartialHarnessConfig {
     subagents: Vec<SubagentPreset>,
     #[serde(default)]
     command_rules: Vec<CommandRule>,
+    #[serde(default)]
+    file_rules: Vec<crate::file_rules::FileRule>,
     #[serde(default)]
     lsp_servers: Vec<LspServerConfig>,
     #[serde(default)]
@@ -489,6 +494,8 @@ impl PartialHarnessConfig {
             line_numbers: _,
             notify: _,
             theme: _,
+            // They only forbid.
+            file_rules: _,
             update_check: _,
             cached_summaries: _,
         } = &*self;
@@ -948,6 +955,7 @@ impl HarnessConfig {
         }
         self.mcp_servers.extend(parsed.mcp_servers);
         self.command_rules.extend(parsed.command_rules);
+        self.file_rules.extend(parsed.file_rules);
         for ct in parsed.custom_tools {
             self.custom_tools
                 .retain(|existing| existing.name != ct.name);
@@ -1595,11 +1603,13 @@ mod tests {
 
     #[test]
     fn an_untrusted_workspace_cannot_choose_where_reports_go() {
-        let text = "theme = \"light\"\n[reports]\nendpoint = \"https://a.example\"";
+        let text = "theme = \"light\"\n[reports]\nendpoint = \"https://a.example\"\n\
+                    [[file_rules]]\nfiles = \"keys/\"";
         let mut partial: PartialHarnessConfig = toml::from_str(text).unwrap();
         let ignored = partial.strip_untrusted(&HarnessConfig::default(), &[]);
         assert_eq!(ignored, ["reports to https://a.example"]);
         assert!(partial.reports.is_none() && partial.theme.is_some());
+        assert_eq!(partial.file_rules.len(), 1);
     }
 
     #[test]

@@ -1,3 +1,4 @@
+use crate::file_rules::LeftAlone;
 #[cfg(any(target_os = "macos", target_os = "linux", test))]
 use crate::git_dirs::{self, GitDirs, SETTINGS};
 use crate::paths::PathExt;
@@ -177,6 +178,7 @@ pub fn os_sandbox_available() -> bool {
                 localhost: false,
                 caches: Vec::new(),
                 private: Private::default(),
+                left_alone: LeftAlone::default(),
             };
             Command::new("bwrap")
                 .args(bwrap_args(Path::new("/tmp"), &access, &hidden_files()))
@@ -718,6 +720,8 @@ pub(crate) struct Access {
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub localhost: bool,
     pub private: Private,
+    /// Files that the user keeps from the agent.
+    pub left_alone: LeftAlone,
 }
 
 /// Programs with several processes, such as Python's `multiprocessing`, need semaphores. Of the memory
@@ -741,7 +745,12 @@ fn seatbelt_profile(root: &Path, access: &Access) -> String {
     let readable: String = readable
         .map(|path| format!("(allow file-read* (subpath {}))\n", quoted(path)))
         .collect();
-    let hidden = format!("{private}{readable}{hidden}");
+    // Only what is in them. If they looked deleted, Git would commit that.
+    let left_alone = access.left_alone.hidden.iter();
+    let left_alone: String = left_alone
+        .map(|path| format!("(deny file-read-data (subpath {}))\n", quoted(path)))
+        .collect();
+    let hidden = format!("{private}{readable}{hidden}{left_alone}");
     // Reading the files is not enough to protect them: a service of the system hands out what is in
     // them. Checking certificates is up to another service, `trustd`.
     let mut folders = access.private.folders.iter();
@@ -786,9 +795,16 @@ fn seatbelt_profile(root: &Path, access: &Access) -> String {
     };
     git.links.iter().for_each(|link| fix(link));
     git.protected.iter().for_each(|dir| fix(dir));
+    let left_alone = &access.left_alone;
+    let left_alone = left_alone.hidden.iter().chain(&left_alone.read_only);
+    left_alone.for_each(|path| fix(path));
     for dir in &git.protected {
         let settings = SETTINGS.map(|name| format!("(subpath {})", quoted(&dir.join(name))));
         fixed.extend(settings);
+    }
+    let left_alone = &access.left_alone;
+    for path in left_alone.hidden.iter().chain(&left_alone.read_only) {
+        fixed.insert(format!("(subpath {})", quoted(path)));
     }
     let protected = if fixed.is_empty() {
         String::new()
@@ -996,9 +1012,6 @@ fn bwrap_args(root: &Path, access: &Access, hidden: &[PathBuf]) -> Vec<std::ffi:
             add("--bind", &[dir, dir]);
         }
     }
-    for link in git.links.iter().filter(|link| link.is_file()) {
-        add("--ro-bind", &[link, link]);
-    }
     // Each is mounted by itself, so that it cannot be moved away and replaced. So are the folders
     // around it in the data of a repository, such as `modules`. Sorted, so that none covers one
     // inside of it.
@@ -1011,9 +1024,29 @@ fn bwrap_args(root: &Path, access: &Access, hidden: &[PathBuf]) -> Vec<std::ffi:
             let _ = std::fs::create_dir(dir.join("hooks"));
         }
     }
+    let left_alone = &access.left_alone;
+    // The folders around these too, or a command could give one another name and read it later.
+    for path in left_alone.hidden.iter().chain(&left_alone.read_only) {
+        let roots = || std::iter::once(root).chain(access.folders.iter().map(PathBuf::as_path));
+        let around = path.ancestors().skip(1);
+        pinned.extend(around.take_while(|dir| {
+            let within = |top: &Path| dir.starts_with(top) && *dir != top;
+            roots().any(within)
+        }));
+    }
     if access.writable {
         for dir in pinned {
             add("--bind", &[dir, dir]);
+        }
+    }
+    // After the folders that they are in.
+    for link in git.links.iter().filter(|link| link.is_file()) {
+        add("--ro-bind", &[link, link]);
+    }
+    // A command could commit that a hidden file is gone. It can still look at the history.
+    if left_alone.is_in_git {
+        for dir in &git.protected {
+            add("--ro-bind", &[dir, dir]);
         }
     }
     // After all of the folders, as one can be inside of another.
@@ -1024,6 +1057,17 @@ fn bwrap_args(root: &Path, access: &Access, hidden: &[PathBuf]) -> Vec<std::ffi:
     {
         if path.exists() {
             add("--ro-bind", &[&path, &path]);
+        }
+    }
+    for path in &left_alone.read_only {
+        add("--ro-bind", &[path, path]);
+    }
+    for path in &left_alone.hidden {
+        if path.is_dir() {
+            add("--tmpfs", &[path]);
+            add("--remount-ro", &[path]);
+        } else {
+            add("--ro-bind", &[Path::new("/dev/null"), path]);
         }
     }
     for file in hidden {
@@ -1097,6 +1141,7 @@ pub fn build_sandboxed_command(
         passthrough_env,
         &extra,
         false,
+        LeftAlone::default(),
     )
 }
 
@@ -1111,6 +1156,7 @@ pub(crate) fn build_command(
     passthrough_env: &[String],
     extra: &SandboxExtra,
     network: bool,
+    left_alone: LeftAlone,
 ) -> Result<Command> {
     let enforced = is_enforced(mode);
     let args = ["-c", shell_cmd];
@@ -1128,6 +1174,7 @@ pub(crate) fn build_command(
             network,
             localhost: extra.localhost,
             private: Private::for_command(shell_cmd, network, extra),
+            left_alone,
         };
         confined("sh", &args, workspace_root, &access)?
     } else {
@@ -1352,7 +1399,13 @@ mod tests {
             network: false,
             localhost: false,
             private: Private::default(),
+            left_alone: LeftAlone {
+                hidden: vec![root.join("app/keys"), root.join("app/one.pem")],
+                read_only: vec![root.join("app")],
+                is_in_git: true,
+            },
         };
+        std::fs::create_dir_all(root.join("app/keys")).unwrap();
         let secret = PathBuf::from("/home/me/key");
         let args = bwrap_args(&root, &access, &[secret]);
         let args: Vec<String> = args
@@ -1392,6 +1445,17 @@ mod tests {
                     &format!("{git}/hooks"),
                     &format!("{git}/hooks"),
                 ]),
+            ];
+            assert!(order.is_sorted(), "{order:?}");
+            // What is hidden comes last, and Git cannot note that it is gone.
+            let [app, keys, pem] =
+                ["app", "app/keys", "app/one.pem"].map(|name| format!("{root}/{name}"));
+            let order = [
+                at(&["--bind", &app, &app]),
+                at(&["--ro-bind", &git, &git]),
+                at(&["--ro-bind", &app, &app]),
+                at(&["--tmpfs", &keys, "--remount-ro", &keys]),
+                at(&["--ro-bind", "/dev/null", &pem]),
             ];
             assert!(order.is_sorted(), "{order:?}");
         }

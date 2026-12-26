@@ -207,6 +207,18 @@ fn the_action_works_in_other_folders_too() {
     );
 
     let (url, sent) = model(replies());
+    let given = [
+        ("INPUT_FOLDERS", folders),
+        ("INPUT_KEEP_OUT", " *.pem\r\n\n a.txt \n"),
+    ];
+    assert!(action(dir.path(), &url, &given).ok);
+    let last = sent.lock().unwrap().last().unwrap().clone();
+    assert!(
+        last.contains("by the rule `a.txt`") && !last.contains("in third"),
+        "{last}"
+    );
+
+    let (url, sent) = model(replies());
     assert!(action(dir.path(), &url, &[]).ok);
     let last = sent.lock().unwrap().last().unwrap().clone();
     assert!(

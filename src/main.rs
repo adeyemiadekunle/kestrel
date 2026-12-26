@@ -6,6 +6,7 @@ use kestrel::cli::{
     SessionsAction, SkillAction, ToolAction, WorktreeAction,
 };
 use kestrel::config::{HarnessConfig, ModelProfile, NO_MODEL};
+use kestrel::file_rules::{FileAccess, FileRule};
 use kestrel::llm::capabilities::{compaction_threshold, ModelSpec, ProviderKind};
 use kestrel::llm::types::ContentPart;
 use kestrel::llm::{
@@ -1731,6 +1732,17 @@ fn cmd_rules(action: Option<&RulesAction>, workspace: &Path, config: &HarnessCon
                 let rule = sanitize_terminal_inline(&rule.describe());
                 println!("{rule}  set by the administrator");
             }
+            let of_admin = &kestrel::managed::rules().file_rules;
+            if !config.file_rules.is_empty() || !of_admin.is_empty() {
+                println!("\nFiles that Kestrel leaves alone:");
+            }
+            for rule in &config.file_rules {
+                println!("{}", sanitize_terminal_inline(&rule.describe()));
+            }
+            for rule in of_admin {
+                let rule = sanitize_terminal_inline(&rule.describe());
+                println!("{rule}  set by the administrator");
+            }
         }
         Some(RulesAction::Add {
             command,
@@ -1810,6 +1822,10 @@ fn load_config(cli: &Cli, workspace: &Path) -> Result<HarnessConfig> {
     let mut config = HarnessConfig::load(cli.config.as_deref(), workspace)?;
     if cli.suggestion_model.is_some() {
         config.suggestion_model = cli.suggestion_model.clone();
+    }
+    for files in &cli.keep_out {
+        let rule = FileRule::new(files, FileAccess::None).context("--keep-out")?;
+        config.file_rules.push(rule);
     }
     for problem in &config.unknown_settings {
         eprintln!("warning: unknown setting in {problem}");
@@ -1920,7 +1936,7 @@ fn build_harness(
     if config.usage_log {
         harness.usage_dir = kestrel::usage::default_dir();
     }
-    let notes = kestrel::context::instruction_notes(workspace);
+    let notes = kestrel::context::session_instruction_notes(&harness.policy);
     harness.notes.extend(notes);
     harness.notes.extend(kestrel::reports::note(config));
     let rules = kestrel::managed::rules();

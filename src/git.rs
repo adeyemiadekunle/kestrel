@@ -35,6 +35,18 @@ fn base(dir: &Path) -> Command {
     cmd
 }
 
+/// Whether Git has a version of this file, or of files in this folder.
+pub(crate) fn knows(path: &Path) -> bool {
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
+        return false;
+    };
+    let mut cmd = base(dir);
+    cmd.args(["--literal-pathspecs", "ls-files", "-z", "--"]);
+    cmd.arg(name)
+        .output()
+        .is_ok_and(|out| out.status.success() && !out.stdout.is_empty())
+}
+
 fn quiet_env(cmd: &mut Command) {
     for (key, _) in std::env::vars_os() {
         if key.to_str().is_some_and(sandbox::is_secret_env_var) {
@@ -142,6 +154,8 @@ pub(crate) fn work(dir: &Path, args: &[&str], env: &[(&str, &Path)]) -> Result<O
             protect_git: false,
             network: false,
             localhost: false,
+            // It brings back what is there, and shows the model nothing.
+            left_alone: Default::default(),
             // Git itself may need a key, as to sign a commit.
             private: sandbox::Private {
                 is_used: true,

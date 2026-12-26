@@ -116,6 +116,7 @@ class KestrelClient {
     if (this.options.baseUrl) args.push("--base-url", String(this.options.baseUrl));
     if (this.options.configPath) args.push("--config", String(this.options.configPath));
     for (const folder of this.options.folders ?? []) args.push(`--add-dir=${folder}`);
+    for (const files of this.options.keepOut ?? []) args.push(`--keep-out=${files}`);
     if (this.options.maxCostUsd != null) args.push("--max-cost", String(this.options.maxCostUsd));
     if (this.options.suggestionModel) args.push("--suggestion-model", String(this.options.suggestionModel));
     if (this.options.thinking) args.push("--thinking", String(this.options.thinking));

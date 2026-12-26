@@ -1,6 +1,7 @@
 //! How subagents start, what they may do, and what the user sees of them.
 
 use kestrel::agent::{AgentConfig, AgentHarness, CollectingEventSink};
+use kestrel::file_rules::{FileAccess, FileRule};
 use kestrel::llm::capabilities::{ModelCapabilities, ModelSpec};
 use kestrel::llm::normalize::PreparedRequest;
 use kestrel::llm::types::{
@@ -207,6 +208,21 @@ fn lists_and_objects_sent_as_text_are_understood() {
 
     let out = h.execute_tool("subagents_parallel", json!({ "tasks": "all of them" }));
     assert!(out.is_error && out.content.contains("must be an array"));
+}
+
+#[test]
+fn subagents_leave_the_same_files_alone() {
+    let dir = repo();
+    let mut h = harness(dir.path());
+    let rule = FileRule::new("/a.txt", FileAccess::None).unwrap();
+    h.policy.add_file_rule(&rule);
+    let calls = json!([["read_file", { "path": "a.txt" }]]);
+    for isolation in ["none", "worktree"] {
+        let task =
+            json!({ "prompt": doing(calls.clone()), "mode": "worker", "isolation": isolation });
+        let said = h.execute_tool("subagent", task).content;
+        assert!(said.contains("by the rule `/a.txt`"), "{isolation}: {said}");
+    }
 }
 
 #[test]

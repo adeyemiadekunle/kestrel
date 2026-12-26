@@ -62,6 +62,7 @@ fn advice(command: &str, output: &str, network: bool, success: bool, ctx: &ToolC
         &["Operation not permitted", "Read-only file system"]
     };
     let is_refused = refusals.iter().any(|refusal| output.contains(refusal));
+    let no_commit = output.contains(".lock': Read-only file system");
     if crate::sandbox::lacked_keys(output) {
         advice.push_str(
             "\n[Commands cannot read the keys in places such as ~/.ssh, ~/.aws or the macOS Keychain. If this one \
@@ -73,6 +74,11 @@ fn advice(command: &str, output: &str, network: bool, success: bool, ctx: &ToolC
             "\n[This program starts a sandbox of its own, which cannot be done in the one that commands run in \
              already. Switch its own off: `swift build --disable-sandbox`, and for `xcodebuild` \
              `-IDEPackageSupportDisableManifestSandbox=1 -IDEPackageSupportDisablePluginExecutionSandbox=1`.]",
+        );
+    } else if cfg!(target_os = "linux") && no_commit && !policy.file_rules.is_empty() {
+        advice.push_str(
+            "\n[Git cannot change anything here, because the user keeps some files of this repository from \
+             commands, and Git would take them for deleted. Tell the user what to run, such as `!git commit`.]",
         );
     } else if is_refused && crate::git_dirs::is_part(root) {
         advice.push_str(&format!(

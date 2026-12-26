@@ -1,4 +1,5 @@
 use crate::llm::types::ToolDefinition;
+use crate::policy::WorkspacePolicy;
 use crate::tools::search_tools::walk_files;
 use crate::tools::{Tool, ToolContext, ToolOutput};
 use regex::Regex;
@@ -119,6 +120,25 @@ type SymbolList = Vec<(usize, SymbolKind, String)>;
 type FileRecord = (String, String, SymbolList);
 
 pub fn build_repo_map(root: &Path, query: Option<&str>, max_tokens: usize) -> String {
+    map_of(root, query, max_tokens, &|_| true)
+}
+
+/// The same without the files that a rule hides from the agent.
+pub fn build_visible_repo_map(
+    policy: &WorkspacePolicy,
+    root: &Path,
+    query: Option<&str>,
+    max_tokens: usize,
+) -> String {
+    map_of(root, query, max_tokens, &|path| policy.can_read(path))
+}
+
+fn map_of(
+    root: &Path,
+    query: Option<&str>,
+    max_tokens: usize,
+    can_read: &dyn Fn(&Path) -> bool,
+) -> String {
     let mut file_records: Vec<FileRecord> = Vec::new();
     let query_terms: Vec<String> = query
         .unwrap_or("")
@@ -130,7 +150,7 @@ pub fn build_repo_map(root: &Path, query: Option<&str>, max_tokens: usize) -> St
     // In a project with more files than can be read, those named in the query come first, then
     // those closest to the top.
     let mut entries: Vec<_> = walk_files(root, false, false)
-        .filter(|entry| is_supported_ext(entry.path()))
+        .filter(|entry| is_supported_ext(entry.path()) && can_read(entry.path()))
         .collect();
     entries.sort_by_cached_key(|entry| {
         let path = entry.path().strip_prefix(root).unwrap_or(entry.path());
@@ -296,6 +316,11 @@ impl Tool for RepoMapTool {
             .get("max_tokens")
             .and_then(|v| v.as_u64())
             .unwrap_or(1024) as usize;
-        ToolOutput::ok(build_repo_map(&root, query, max_tokens))
+        ToolOutput::ok(build_visible_repo_map(
+            &ctx.policy,
+            &root,
+            query,
+            max_tokens,
+        ))
     }
 }

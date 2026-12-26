@@ -1,5 +1,6 @@
 use crate::llm::types::ToolDefinition;
 use crate::paths::PathExt;
+use crate::policy::WorkspacePolicy;
 use crate::tools::{truncate_output, Tool, ToolContext, ToolOutput};
 use globset::{Glob, GlobMatcher};
 use ignore::{DirEntry, WalkBuilder};
@@ -57,14 +58,18 @@ fn searched(args: &Value, ctx: &ToolContext) -> anyhow::Result<Vec<PathBuf>> {
     Ok(roots)
 }
 
-/// The files below each of these folders, with the folder.
-fn all_files(
-    roots: &[PathBuf],
+/// The files below each of these folders, with the folder. Without those that the user keeps from
+/// the model.
+fn all_files<'a>(
+    roots: &'a [PathBuf],
+    policy: &'a WorkspacePolicy,
     include_hidden: bool,
     include_ignored: bool,
-) -> impl Iterator<Item = (&PathBuf, DirEntry)> {
+) -> impl Iterator<Item = (&'a PathBuf, DirEntry)> {
     roots.iter().flat_map(move |root| {
-        walk_files(root, include_hidden, include_ignored).map(move |entry| (root, entry))
+        walk_files(root, include_hidden, include_ignored)
+            .filter(|entry| policy.can_read(entry.path()))
+            .map(move |entry| (root, entry))
     })
 }
 
@@ -135,7 +140,7 @@ impl Tool for ListDirTool {
             .build()
             .flatten()
         {
-            if entry.depth() == 0 {
+            if entry.depth() == 0 || !ctx.policy.can_read(entry.path()) {
                 continue;
             }
             let rel = entry
@@ -203,7 +208,7 @@ impl Tool for GlobFilesTool {
         };
 
         let find = |hidden: bool| {
-            all_files(&roots, hidden, include_ignored(&args))
+            all_files(&roots, &ctx.policy, hidden, include_ignored(&args))
                 .filter_map(|(root, entry)| {
                     let path = entry.path().strip_prefix(root).unwrap_or(entry.path());
                     let rel = path.slashed();
@@ -289,7 +294,7 @@ impl Tool for GrepSearchTool {
         let include = args.get("include").and_then(Value::as_str).unwrap_or("");
         let search = |hidden: bool, only_hidden: bool| {
             let mut results = Vec::new();
-            for (root, entry) in all_files(&roots, hidden, include_ignored(&args)) {
+            for (root, entry) in all_files(&roots, &ctx.policy, hidden, include_ignored(&args)) {
                 let is_hidden = || {
                     let below = entry.path().strip_prefix(root).unwrap_or(entry.path());
                     let mut parts = below.components();
