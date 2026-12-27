@@ -19,6 +19,9 @@ max_steps = 50
 # Stop when a session, with its subagents, has cost this many US dollars. Kestrel estimates that from
 # list prices, unless the provider reports it. `--max-cost` and `/limit` change it.
 # max_cost_usd = 5
+# Daily and 30-day rolling monthly spending caps across sessions on this computer, in US dollars.
+# max_cost_usd_per_day = 25
+# max_cost_usd_per_month = 200
 # Note on this computer what each request used and cost, for `kestrel usage` (default true). It is
 # sent to nobody
 # usage_log = false
@@ -85,6 +88,8 @@ stream = true
 # sandbox_passthrough_env = ["CI", "JAVA_HOME"]
 # Compact the conversation at this many tokens (default 200000, at most 80% of the model's window)
 # compact_at_tokens = 600000
+# Proactively compact between turns when context exceeds 85% of compact_at_tokens (default false).
+# pre_compact = true
 # Turn off skills by name, or all that come with Kestrel
 # disabled_skills = ["testing"]
 # builtin_skills = false
