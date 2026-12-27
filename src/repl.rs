@@ -192,7 +192,10 @@ fn run_turn(
         Ok(_) => "Kestrel is done",
     });
     let mut unsent = control.take_unsent();
-    if harness.was_stopped || result.is_err() {
+    if harness.was_stopped
+        || result.is_err()
+        || harness.outcome != crate::agent::TurnOutcome::Finished
+    {
         let (commands, prompts) = queued.drain(..).partition(|line| line.starts_with('/'));
         *queued = commands;
         unsent.extend::<VecDeque<String>>(prompts);

@@ -666,7 +666,11 @@ impl Session {
                 let wanted = choice.to_lowercase();
                 let is_wanted = |name: &String| name.to_lowercase() == wanted;
                 let named = all.find(|session| session.name.as_ref().is_some_and(is_wanted));
-                named.map_or(by_id, Ok)
+                named.ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "no session matching '{choice}' in this project (run `kestrel sessions` to list saved sessions)"
+                    )
+                })
             }
         }
     }

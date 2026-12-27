@@ -285,21 +285,46 @@ pub fn no_model_message() -> String {
     }
 }
 
+/// Friendly display name and API key creation URL shown in first-run onboarding (`6f`).
+fn provider_onboarding_info(provider: ProviderKind) -> (&'static str, &'static str) {
+    match provider.as_str() {
+        "anthropic" => (
+            "Anthropic (Claude)",
+            "https://console.anthropic.com/settings/keys",
+        ),
+        "openai" => ("OpenAI (GPT)", "https://platform.openai.com/api-keys"),
+        "gemini" => ("Google Gemini", "https://aistudio.google.com/apikey"),
+        "deepseek" => ("DeepSeek", "https://platform.deepseek.com/api_keys"),
+        "openrouter" => ("OpenRouter", "https://openrouter.ai/keys"),
+        "grok" | "xai" => ("xAI (Grok)", "https://console.x.ai"),
+        "nvidia" => ("NVIDIA NIM", "https://build.nvidia.com"),
+        "meta" => ("Meta Llama", "https://llama.developer.meta.com"),
+        other => (other, ""),
+    }
+}
+
 /// First run: lets the user pick a provider, takes its key and makes one of its models the
-/// default. Returns that model, or `None` to go on with the offline demo.
+/// default. Returns that model, or `None` to run the isolated offline demo.
 pub fn first_run_setup(config_path: &std::path::Path) -> Result<Option<String>> {
     println!("Welcome to Kestrel. No model is set up yet. Which provider do you want to use?\n");
     let providers: Vec<ProviderKind> = keyed_providers().filter(|p| is_offered(*p)).collect();
     for (i, p) in providers.iter().enumerate() {
+        let (label, url) = provider_onboarding_info(*p);
         let found = key_source(*p, &effective_base_url(*p, None))
-            .map(|s| format!("  (key found: {s})"))
-            .unwrap_or_default();
-        println!("  {}. {p}{found}", i + 1);
+            .map(|s| format!("  [key ready: {s}]"))
+            .unwrap_or_else(|| {
+                if url.is_empty() {
+                    String::new()
+                } else {
+                    format!("  — get a key at {url}")
+                }
+            });
+        println!("  {}. {:<20}{found}", i + 1, label);
     }
     let local = providers.len() + 1;
-    println!("  {local}. ollama  (models on this computer, without a key)");
+    println!("  {local}. Ollama (local)       — run models on this computer, no API key needed");
     let provider = loop {
-        let answer = ask("\nNumber, or Enter for the offline demo: ")?;
+        let answer = ask("\nChoose 1–9 (or press Enter to run the isolated offline demo): ")?;
         if answer.is_empty() {
             return Ok(None);
         }
@@ -316,13 +341,17 @@ pub fn first_run_setup(config_path: &std::path::Path) -> Result<Option<String>> 
         }
         match by_number.or_else(|| parse_provider(&answer).ok()) {
             Some(p) if providers.contains(&p) => break p,
-            _ => println!("Please type a number from 1 to {local}."),
+            _ => println!("Please type a number from 1 to {local}, or press Enter for the demo."),
         }
     };
     let base_url = effective_base_url(provider, None);
     let live = if key_source(provider, &base_url).is_some() {
         Vec::new()
     } else {
+        let (label, url) = provider_onboarding_info(provider);
+        if !url.is_empty() {
+            println!("Get an API key for {label} at: {url}");
+        }
         match prompt_until_saved(provider, &base_url)? {
             Some(models) => models,
             None => return Ok(None),
