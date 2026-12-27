@@ -37,6 +37,9 @@ inputs:
   folders:
     description: Other folders to work in too, one on each line, such as a second checkout. Relative to the working directory.
     default: ''
+  keep-out:
+    description: Files that Kestrel neither reads nor changes, as in a .gitignore, one on each line, such as secrets/ or *.pem.
+    default: ''
   schema:
     description: A JSON Schema, if the answer has to be JSON that fits it. A file in the project, or the schema itself.
     default: ''
@@ -81,6 +84,7 @@ runs:
         INPUT_SANDBOX: ${{ inputs.sandbox }}
         INPUT_DIRECTORY: ${{ inputs.working-directory }}
         INPUT_FOLDERS: ${{ inputs.folders }}
+        INPUT_KEEP_OUT: ${{ inputs.keep-out }}
         INPUT_SCHEMA: ${{ inputs.schema }}
         INPUT_SUMMARY: ${{ inputs.summary }}
         INPUT_VERSION: ${{ inputs.version }}

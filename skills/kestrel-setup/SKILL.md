@@ -29,6 +29,18 @@ endpoint = "https://collector.example.com"
 headers = { Authorization = "Bearer ${REPORTS_KEY}" }
 ```
 
+**Files to leave alone** are named as in a `.gitignore`. Without `access`, Kestrel neither reads nor changes them:
+
+```toml
+[[file_rules]]
+files = "secrets/"
+[[file_rules]]
+files = "db/migrations/"
+access = "read-only"
+```
+
+**In a company network**, Kestrel takes `HTTPS_PROXY`, `NO_PROXY`, and `CURL_CA_BUNDLE` for a certificate of the company, as `curl` does.
+
 **Rules of an administrator** can forbid models, commands, websites, MCP servers or plugins, whatever the user's settings say. `kestrel doctor` shows them. Only the administrator can change them: tell the user, and do not look for a way around them.
 
 **Updates**: `kestrel update` looks for a newer version and shows how to install it. `update_check = true` tells the user about new ones once a day. **Tab completion**: `kestrel completions zsh`, `bash`, `fish` or `powershell` prints what the shell has to run, such as `eval "$(kestrel completions zsh)"` in `~/.zshrc`.

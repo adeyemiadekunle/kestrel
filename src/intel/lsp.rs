@@ -1,5 +1,6 @@
+use crate::file_rules::LeftAlone;
 use crate::intel::diagnostics::run_workspace_diagnostics;
-use crate::intel::repo_map::build_repo_map;
+use crate::intel::repo_map::build_visible_repo_map;
 use crate::llm::types::ToolDefinition;
 use crate::paths::PathExt;
 use crate::policy::{ActionKind, PermissionMode, WorkspacePolicy};
@@ -267,6 +268,7 @@ impl LspSession {
         timeout: Duration,
         confined: bool,
         only_reads: bool,
+        left_alone: LeftAlone,
     ) -> Result<Self> {
         let program = crate::process::to_start(&cfg.command);
         let mut cmd = if confined {
@@ -278,6 +280,7 @@ impl LspSession {
                 protect_git: true,
                 network: false,
                 localhost: false,
+                left_alone,
                 private: sandbox::Private::for_command("", false, &Default::default()),
             };
             let args: Vec<&str> = cfg.args.iter().map(String::as_str).collect();
@@ -635,12 +638,15 @@ impl LspManager {
             policy.check_action(&ActionKind::ShellCommand(command.trim().to_string()))?;
         }
 
+        let policy = self.policy.as_ref();
+        let left_alone = policy.map(|p| p.file_rules.look(p.roots()));
         let started = Arc::new(LspSession::start(
             cfg,
             &self.workspace_root,
             self.timeout,
             confined,
             only_reads,
+            left_alone.unwrap_or_default(),
         )?);
         sessions.insert((language, only_reads), started.clone());
         Ok(started)
@@ -919,7 +925,8 @@ impl Tool for LspDefinitionTool {
                 ToolOutput::ok(serde_json::to_string_pretty(&locs).unwrap_or_else(|_| "[]".into()))
             }
             Err(e) => {
-                let fallback = build_repo_map(&ctx.policy.canonical_root, None, 400);
+                let fallback =
+                    build_visible_repo_map(&ctx.policy, &ctx.policy.canonical_root, None, 400);
                 ToolOutput::ok(
                     serde_json::to_string_pretty(&json!({
                         "lsp_available": false,
@@ -1076,7 +1083,8 @@ impl Tool for LspSymbolsTool {
                 ToolOutput::ok(serde_json::to_string_pretty(&syms).unwrap_or_else(|_| "[]".into()))
             }
             Err(e) => {
-                let fallback = build_repo_map(&ctx.policy.canonical_root, None, 400);
+                let fallback =
+                    build_visible_repo_map(&ctx.policy, &ctx.policy.canonical_root, None, 400);
                 ToolOutput::ok(
                     serde_json::to_string_pretty(&json!({
                         "lsp_available": false,

@@ -11,6 +11,8 @@ export interface KestrelConnectOptions {
   configPath?: string;
   /** Other folders to work in, as in the workspace. Relative to the folder this program runs in. */
   folders?: string[];
+  /** Files that Kestrel neither reads nor changes, as in a `.gitignore`, such as `["secrets/", "*.pem"]`. */
+  keepOut?: string[];
   binaryPath?: string;
   env?: Record<string, string | undefined>;
   /**

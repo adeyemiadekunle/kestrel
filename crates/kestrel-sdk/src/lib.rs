@@ -11,9 +11,10 @@ pub use kestrel::agent::{
 pub use kestrel::commands::{CommandRegistry, CommandSource, SlashCommand};
 pub use kestrel::config::{CatalogItem, HarnessConfig, ModelProfile};
 pub use kestrel::context::ContextPart;
+pub use kestrel::file_rules::{FileAccess, FileRule};
 pub use kestrel::hooks::{AuditEntry, AuditLogger, HookConfig, HookEvent, HookRunner};
 pub use kestrel::intel::lsp::{LspManager, LspServerConfig};
-use kestrel::intel::repo_map::build_repo_map;
+use kestrel::intel::repo_map::build_visible_repo_map;
 pub use kestrel::llm::capabilities::{
     builtin_model_catalog, ModelCapabilities, ModelSpec, ProviderKind, ToolCallMode,
 };
@@ -143,6 +144,7 @@ pub struct HeadlessHarnessBuilder {
     max_steps: Option<usize>,
     max_cost_usd: Option<f64>,
     folders: Vec<PathBuf>,
+    file_rules: Vec<FileRule>,
     suggestion_model: Option<String>,
     compact_at_tokens: Option<usize>,
     stream: Option<bool>,
@@ -177,6 +179,7 @@ impl HeadlessHarnessBuilder {
             max_steps: None,
             max_cost_usd: None,
             folders: Vec::new(),
+            file_rules: Vec::new(),
             suggestion_model: None,
             compact_at_tokens: None,
             stream: None,
@@ -242,6 +245,13 @@ impl HeadlessHarnessBuilder {
     /// workspace. Can be called several times.
     pub fn folder(mut self, folder: impl Into<PathBuf>) -> Self {
         self.folders.push(folder.into());
+        self
+    }
+
+    /// Keeps the agent, with its subagents and commands, from reading or changing some files, such as
+    /// `FileRule::new("secrets/", FileAccess::None)`. Can be called several times.
+    pub fn file_rule(mut self, rule: FileRule) -> Self {
+        self.file_rules.push(rule);
         self
     }
 
@@ -465,6 +475,9 @@ impl HeadlessHarnessBuilder {
         policy.use_config(&config);
         for folder in &self.folders {
             policy.add_folder(folder)?;
+        }
+        for rule in &self.file_rules {
+            policy.add_file_rule(rule);
         }
         if let Some(answer) = self.on_question {
             policy.approval = Arc::new(AnswerHandler::new(policy.approval.clone(), answer));
@@ -780,7 +793,8 @@ impl HeadlessHarness {
 
     /// Generates a ranked multi-language repository symbol map.
     pub fn repo_map(&self, query: Option<&str>, max_tokens: usize) -> String {
-        build_repo_map(&self.inner.policy.canonical_root, query, max_tokens)
+        let policy = &self.inner.policy;
+        build_visible_repo_map(policy, &policy.canonical_root, query, max_tokens)
     }
 
     /// Reverts the last turn's file edits.
@@ -1077,6 +1091,7 @@ return { mem, custom };
         let mut sdk = HeadlessHarness::builder(tmp.path())
             .model("mock://echo")
             .folder(one.path())
+            .file_rule(FileRule::new("*.key", FileAccess::None).unwrap())
             .build()
             .unwrap();
         let read = |sdk: &HeadlessHarness, dir: &TempDir| {
@@ -1086,6 +1101,14 @@ return { mem, custom };
                 .content
         };
         assert!(read(&sdk, &one).contains("in the first"));
+        std::fs::write(one.path().join("a.key"), "what it says").unwrap();
+        let path = one.path().join("a.key");
+        let kept = sdk.inner.execute_tool("read_file", json!({ "path": path }));
+        assert!(
+            kept.content.contains("by the rule `*.key`"),
+            "{}",
+            kept.content
+        );
         assert!(!read(&sdk, &two).contains("in the second"));
         sdk.add_folder(two.path()).unwrap();
         assert!(read(&sdk, &two).contains("in the second"));

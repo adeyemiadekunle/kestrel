@@ -234,6 +234,7 @@ class KestrelClient:
         env: Optional[Dict[str, str]] = None,
         timeout: Optional[float] = 120.0,
         folders: Optional[Sequence[Union[str, "os.PathLike[str]"]]] = None,
+        keep_out: Optional[Sequence[str]] = None,
         max_cost_usd: Optional[float] = None,
         suggestion_model: Optional[str] = None,
         thinking: Optional[str] = None,
@@ -245,6 +246,9 @@ class KestrelClient:
 
         `folders` are other folders to work in, as in the workspace. They are relative to the
         folder that this program runs in.
+
+        `keep_out` are files that Kestrel neither reads nor changes, as in a `.gitignore`, such as
+        ["secrets/", "*.pem"].
 
         `max_cost_usd` stops the session, with its subagents, when it has cost that much. The
         cost is estimated from list prices.
@@ -273,6 +277,7 @@ class KestrelClient:
         self._extra_env = dict(env or {})
         self._timeout = timeout
         self._folders = [os.fspath(folder) for folder in folders or []]
+        self._keep_out = list(keep_out or [])
         self._max_cost_usd = max_cost_usd
         self._suggestion_model = suggestion_model
         self._thinking = thinking
@@ -321,6 +326,8 @@ class KestrelClient:
             args.extend(["--config", str(self._config_path)])
         for folder in self._folders:
             args.append(f"--add-dir={folder}")
+        for files in self._keep_out:
+            args.append(f"--keep-out={files}")
         if self._max_cost_usd is not None:
             args.extend(["--max-cost", str(self._max_cost_usd)])
         if self._suggestion_model:

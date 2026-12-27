@@ -2,7 +2,7 @@ use crate::agent::{AgentHarness, CollectingEventSink, EventSink, HarnessEvent};
 use crate::checkpoint::CheckpointManager;
 use crate::commands::CommandRegistry;
 use crate::intel::diagnostics::run_workspace_diagnostics;
-use crate::intel::repo_map::build_repo_map;
+use crate::intel::repo_map::build_visible_repo_map;
 use crate::llm::capabilities::{builtin_model_catalog, ModelSpec, ProviderKind};
 use crate::llm::types::{ContentPart, ToolDefinition};
 use crate::llm::{list_provider_models, live_providers, ClientOptions};
@@ -733,7 +733,8 @@ fn answer_shared_rpc(state: &SharedRpcState, method: &str, params: &Value) -> Rp
         }
         "intel.repo_map" => {
             let max_tokens = number(params, "max_tokens", 1024) as usize;
-            let map = build_repo_map(root, optional_text(params, "query"), max_tokens);
+            let query = optional_text(params, "query");
+            let map = build_visible_repo_map(&state.policy, root, query, max_tokens);
             json!({ "repo_map": map })
         }
         "intel.diagnostics" => {

@@ -3,7 +3,7 @@ use crate::llm::types::{
     ToolDefinition,
 };
 use crate::llm::LlmClient;
-use crate::policy::PermissionMode;
+use crate::policy::{PermissionMode, WorkspacePolicy};
 use crate::tools::truncate_output;
 use anyhow::Result;
 use std::path::{Path, PathBuf};
@@ -11,12 +11,31 @@ use std::path::{Path, PathBuf};
 /// What the user should know about the instruction files of a project: which ones are not used, and
 /// which ones the model only gets a part of.
 pub fn instruction_notes(workspace_root: &Path) -> Vec<String> {
-    crate::instructions::of_project(workspace_root).1
+    crate::instructions::of_project(workspace_root, None).1
+}
+
+/// The same for a session, whose rules can keep files from the model.
+pub fn session_instruction_notes(policy: &WorkspacePolicy) -> Vec<String> {
+    crate::instructions::of_project(&policy.workspace_root, Some(policy)).1
 }
 
 /// Builds the system prompt for the workspace, OS, permission mode, and any project instruction files (`AGENTS.md`, `KESTREL.md`, `CLAUDE.md`, `.kestrel/instructions.md`, `.harness/instructions.md`).
 pub fn build_system_prompt(
     workspace_root: &Path,
+    mode: PermissionMode,
+    extra_instructions: Option<&str>,
+) -> String {
+    system_prompt(workspace_root, None, mode, extra_instructions)
+}
+
+/// The same for a session, whose rules can keep files from the model.
+pub(crate) fn session_system_prompt(policy: &WorkspacePolicy, extra: Option<&str>) -> String {
+    system_prompt(&policy.workspace_root, Some(policy), policy.mode, extra)
+}
+
+fn system_prompt(
+    workspace_root: &Path,
+    policy: Option<&WorkspacePolicy>,
     mode: PermissionMode,
     extra_instructions: Option<&str>,
 ) -> String {
@@ -54,7 +73,7 @@ pub fn build_system_prompt(
         mode.as_str()
     );
 
-    for one in crate::instructions::of_project(workspace_root).0 {
+    for one in crate::instructions::of_project(workspace_root, policy).0 {
         prompt.push_str(&one.block());
     }
 
@@ -137,6 +156,7 @@ const STATE_TAG: &str = "<workspace_state>";
 pub fn workspace_state(
     workspace_root: &Path,
     folders: &[PathBuf],
+    file_rules: Option<String>,
     memories: Option<String>,
     messages: &[Message],
 ) -> Option<String> {
@@ -167,6 +187,7 @@ pub fn workspace_state(
         }
         facts.push('\n');
     }
+    facts.push_str(&file_rules.unwrap_or_default());
     if let Some(memories) = memories {
         facts.push_str(memories.trim());
         facts.push('\n');

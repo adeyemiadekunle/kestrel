@@ -109,6 +109,15 @@ fallback_models = ["openai/gpt-6.2-sol", "ollama/qwen4:35b-a3b"]
 # command = "git push *"
 # action = "ask"
 
+# Files to leave alone, as in a .gitignore. `access` is "none" (neither read nor change, the default)
+# or "read-only".
+# [[file_rules]]
+# files = "secrets/"
+#
+# [[file_rules]]
+# files = "db/migrations/"
+# access = "read-only"
+
 # Optional MCP servers. Their tools are found with tool_search; Kestrel asks before using their skills
 # [[mcp_servers]]
 # name = "filesystem"

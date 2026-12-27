@@ -1,3 +1,4 @@
+use crate::file_rules::{FileRule, FileRules};
 use crate::paths::PathExt;
 use crate::rules::{CommandRule, RuleAction};
 use crate::sandbox::{SandboxExtra, SandboxMode};
@@ -483,6 +484,8 @@ pub struct WorkspacePolicy {
     pub rules: Arc<RwLock<Vec<CommandRule>>>,
     /// The settings file that new rules and websites are saved in.
     pub rules_file: Option<PathBuf>,
+    /// Files to leave alone. See [`Self::add_file_rule`].
+    pub(crate) file_rules: FileRules,
     /// Websites that may be opened without asking, such as `docs.rs`, `*.python.org` or `*`.
     pub web_hosts: Arc<RwLock<Vec<String>>>,
     /// Held during a question about a website, so that the answer counts for others that wait.
@@ -510,6 +513,7 @@ impl WorkspacePolicy {
             approval: Arc::new(StdinApprovalHandler::default()),
             rules: Default::default(),
             rules_file: None,
+            file_rules: FileRules::managed(),
             web_hosts: Default::default(),
             asking: Default::default(),
             notes: Vec::new(),
@@ -562,9 +566,57 @@ impl WorkspacePolicy {
         Ok(real)
     }
 
+    /// Keeps the agent, with its subagents and commands, from reading or changing some files.
+    pub fn add_file_rule(&mut self, rule: &FileRule) {
+        self.file_rules.add(rule);
+    }
+
+    /// The rules for files, with those of the administrator.
+    pub fn file_rules(&self) -> impl Iterator<Item = &FileRule> {
+        self.file_rules.iter()
+    }
+
+    /// Fails if a rule keeps the agent from reading a file, or from changing it with `to_change`.
+    /// `path` is where the file really is.
+    fn check_file(&self, path: &Path, to_change: bool) -> Result<()> {
+        if self.file_rules.is_empty() {
+            return Ok(());
+        }
+        let root = self.root_of(path).unwrap_or(&self.canonical_root);
+        let inside = path.strip_prefix(root).unwrap_or(path);
+        let why = self.file_rules.refusal(inside, path.is_dir(), to_change);
+        why.map_or(Ok(()), |why| Err(anyhow::anyhow!(why)))
+    }
+
+    /// Whether the agent may see what is in a file or folder that was found in the project.
+    pub(crate) fn can_read(&self, path: &Path) -> bool {
+        self.check_file(path, false).is_ok()
+    }
+
+    /// Without a sandbox that keeps a command from these files, at least one that names them does not
+    /// run.
+    fn check_files_in(&self, command: &str) -> Result<()> {
+        let is_kept = crate::sandbox::is_enforced(self.sandbox_mode) && !cfg!(windows);
+        if self.file_rules.is_empty() || is_kept {
+            return Ok(());
+        }
+        let ends = |c: char| c.is_whitespace() || "\"'`;|&<>()=,:".contains(c);
+        let names = command
+            .split(ends)
+            .filter(|word| word.contains(['/', '\\', '.']));
+        for name in names {
+            let path = lexical_normalize(&self.canonical_root.join(name));
+            if path.exists() {
+                self.check_file(&path, false)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Whether a tool may prepare a change to this file. In interactive mode, `ask_to_write` has to
     /// follow, once it is clear what changes.
     pub fn may_write(&self, path: &Path) -> Result<()> {
+        self.check_file(path, true)?;
         if self.mode == PermissionMode::Interactive && !self.is_in_git_folder(path) {
             return Ok(());
         }
@@ -620,6 +672,9 @@ impl WorkspacePolicy {
         self.sandbox_extra.readable = config.sandbox_readable.clone();
         self.sandbox_extra.localhost = config.sandbox_localhost;
         self.rules = Arc::new(RwLock::new(config.command_rules.clone()));
+        for rule in &config.file_rules {
+            self.file_rules.add(rule);
+        }
         self.web_hosts = Arc::new(RwLock::new(config.web_hosts.clone()));
         self.rules_file = Some(crate::config::HarnessConfig::default_user_config_path(
             &self.workspace_root,
@@ -643,6 +698,7 @@ impl WorkspacePolicy {
             &self.sandbox_passthrough_env,
             &self.sandbox_extra,
             network,
+            self.file_rules.look(self.roots()),
         )
     }
 
@@ -672,6 +728,7 @@ impl WorkspacePolicy {
             bail!("shell command blocked in read-only mode: {command}");
         }
         let managed = crate::managed::rules().check_command(command, &self.canonical_root)?;
+        self.check_files_in(command)?;
         // Without a sandbox, every command has it.
         let network = network && crate::sandbox::is_enforced(self.sandbox_mode);
         let rule = {
@@ -789,6 +846,20 @@ impl WorkspacePolicy {
     /// of one of the other folders.
     /// Handles not-yet-created files by canonicalizing the deepest existing ancestor.
     pub fn resolve_workspace_path(&self, raw_path: &str) -> Result<PathBuf> {
+        let path = self.place_of(raw_path)?;
+        self.check_file(&path, false)?;
+        // A rule can also be about the name of a link.
+        let named = lexical_normalize(&self.workspace_root.join(raw_path));
+        let inside = named.strip_prefix(&self.workspace_root);
+        if let Ok(inside) = inside.or_else(|_| named.strip_prefix(&self.canonical_root)) {
+            if let Some(why) = self.file_rules.refusal(inside, path.is_dir(), false) {
+                bail!(why);
+            }
+        }
+        Ok(path)
+    }
+
+    fn place_of(&self, raw_path: &str) -> Result<PathBuf> {
         let p = Path::new(raw_path);
         let joined = if p.is_absolute() {
             p.to_path_buf()
@@ -855,8 +926,11 @@ impl WorkspacePolicy {
     }
 
     pub fn check_action(&self, action: &ActionKind) -> Result<()> {
+        if let ActionKind::WriteFile(path) = action {
+            self.check_file(path, true)?;
+        }
         match action {
-            ActionKind::ReadFile(_) => Ok(()),
+            ActionKind::ReadFile(path) => self.check_file(path, false),
             // Its settings and hooks can name programs, which the user's next Git command would
             // start outside of the sandbox. The sandbox keeps commands from them too.
             ActionKind::WriteFile(path) if self.is_in_git_folder(path) => {
@@ -903,7 +977,7 @@ impl WorkspacePolicy {
 /// project can hold links to anywhere.
 pub(crate) fn inside(root: &Path, path: &Path) -> Option<PathBuf> {
     let policy = WorkspacePolicy::new(root.to_path_buf(), PermissionMode::ReadOnly).ok()?;
-    policy.resolve_workspace_path(&path.to_string_lossy()).ok()
+    policy.place_of(&path.to_string_lossy()).ok()
 }
 
 /// Whether an entry of `web_hosts` stands for this website.

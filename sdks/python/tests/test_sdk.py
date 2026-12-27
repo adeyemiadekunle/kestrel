@@ -266,6 +266,22 @@ for line in sys.stdin:
                 client.prompt("go on")
                 self.assertIn("ended with exit code 3", asked[-1])
 
+    def test_files_can_be_kept_from_kestrel(self) -> None:
+        with tempfile.TemporaryDirectory() as ws:
+            pathlib.Path(ws, "a.pem").write_text("what it says")
+            steps = [tool_call("read_file", {"path": "a.pem"}), {"content": "Done."}]
+            with scripted_model(lambda n: steps[min(n, 1)]) as (url, asked), KestrelClient(
+                workspace=ws,
+                model="openai/a",
+                base_url=url,
+                api_key="test-key",
+                binary_path=resolve_kestrel_binary(),
+                keep_out=["keys/", "*.pem"],
+            ) as client:
+                client.prompt("go")
+                self.assertIn("by the rule `*.pem`", asked[1])
+                self.assertNotIn("what it says", asked[1])
+
     def test_suggestions(self) -> None:
         with tempfile.TemporaryDirectory() as ws, scripted_model(lambda _: {"text": "b();"}) as (
             url,

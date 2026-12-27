@@ -70,6 +70,10 @@ while IFS= read -r folder; do
   folder=$(printf '%s' "$folder" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
   [ -z "$folder" ] || args+=("--add-dir=$folder")
 done <<<"${INPUT_FOLDERS:-}"
+while IFS= read -r files; do
+  files=$(printf '%s' "$files" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
+  [ -z "$files" ] || args+=("--keep-out=$files")
+done <<<"${INPUT_KEEP_OUT:-}"
 [ -z "$INPUT_MAX_STEPS" ] || args+=(--max-steps "$INPUT_MAX_STEPS")
 
 input="$work/input"

@@ -136,6 +136,8 @@ for (const row of (await client.usageReport()).by_model) {
 
 If an administrator has set rules for the computer, they hold for your program too, and `(await client.info()).administrator_rules` lists them.
 
+From version 0.11.0 on, the option `keepOut: ["secrets/", "*.pem"]` keeps [files from Kestrel](https://github.com/adeyemiadekunle/kestrel#files-to-leave-alone), so that it neither reads nor changes them.
+
 From version 0.11.0 on, Kestrel can [report its work](https://github.com/adeyemiadekunle/kestrel#reports-for-your-company) to the OpenTelemetry collector of your company, without anything of the conversations. This is a setting, so your program does not change. `(await client.info()).reports_to` is the address, or `null`.
 
 ## Several folders, and background commands
