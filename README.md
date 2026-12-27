@@ -29,6 +29,14 @@ cargo install kestrel-code --locked
 
 Kestrel uses `curl` to reach the models. macOS and Windows have it, and so do most Linux systems.
 
+### Desktop app
+
+[Kestrel Desktop](https://github.com/kunemi-group/kestrel-desktop) is an app for macOS, Windows and Linux with Kestrel built in. Download the file for your computer from its [latest release](https://github.com/kunemi-group/kestrel-desktop/releases/latest): `.dmg` for macOS, `.exe` for Windows, and `.AppImage`, `.deb` or `.rpm` for Linux.
+
+It is not signed with an Apple or Microsoft certificate, so your computer warns you the first time. On macOS, open the app once, then go to System Settings, Privacy & Security, and choose Open Anyway. On Windows, choose More info, then Run anyway. Commands also need the shell of [Git for Windows](https://git-scm.com/download/win) there.
+
+It uses the same sessions, settings and keys as the terminal.
+
 ### Updates
 
 From version 0.10.0 on, `kestrel update` looks for a newer version, and shows the command to install it. It installs nothing itself. To be told about new versions when you open Kestrel in a terminal, set `update_check = true` in your settings. It then asks GitHub at most once a day, and sends nothing but its own version.
