@@ -204,7 +204,7 @@ for line in sys.stdin:
             config = pathlib.Path(ws, "settings.toml")
             command, args = json.dumps(sys.executable), json.dumps([str(server)])
             config.write_text(
-                f'[[mcp_servers]]\nname = "files"\ncommand = {command}\nargs = {args}\n'
+                f'[[mcp_servers]]\nname = "files"\ncommand = {command}\nargs = {args}\ntrusted = true\n'
             )
             with KestrelClient(
                 workspace=ws,

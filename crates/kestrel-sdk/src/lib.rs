@@ -1179,7 +1179,7 @@ return { mem, custom };
 
         let ws = TempDir::new().unwrap();
         let settings = ws.path().join("settings.toml");
-        let text = format!("[[mcp_servers]]\nname = \"docs\"\nurl = \"{url}\"\n");
+        let text = format!("[[mcp_servers]]\nname = \"docs\"\nurl = \"{url}\"\ntrusted = true\n");
         std::fs::write(&settings, text).unwrap();
         let build = || {
             HeadlessHarness::builder(ws.path())
@@ -1192,6 +1192,7 @@ return { mem, custom };
                 name: "mine".into(),
                 url: Some(url),
                 headers: [("Authorization".to_string(), key.to_string())].into(),
+                trusted: true,
                 ..Default::default()
             })
             .mcp_server(McpServerConfig {
