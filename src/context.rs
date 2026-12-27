@@ -39,14 +39,23 @@ fn system_prompt(
     mode: PermissionMode,
     extra_instructions: Option<&str>,
 ) -> String {
-    let changes = if mode == PermissionMode::ReadOnly {
-        "- You may only read here. Say exactly what you would change, and where."
+    let work_section = if mode == PermissionMode::ReadOnly {
+        "Read-only mode:\n\
+         - You may only inspect files and search here. Do not attempt to edit files or run \
+         mutating commands; describe exactly what you would change and where.\n"
+            .to_string()
     } else {
-        "- Make the smallest change that does the job, in the style of the code around it. Leave \
+        "When you make a change:\n\
+         - Make the smallest change that does the job, in the style of the code around it. Leave \
          unrelated code alone.\n\
          - Check your work: run the tests, the build or the program with `bash`, and fix what you broke.\n\
          - When something fails, read the error and fix its cause. If an approach fails twice, \
-         take a different one."
+         take a different one.\n\
+         - Before you finish, go through the user's request again and do every part of it, also the \
+         small rules.\n\
+         - Then report briefly what you changed, how you checked it, and what is left. Only state \
+         what you saw yourself.\n"
+            .to_string()
     };
     let mut prompt = format!(
         "You are Kestrel, a coding agent. You help the user with their project through tools.\n\
@@ -62,12 +71,7 @@ fn system_prompt(
          - Look before you act: find code with `grep_search` and `glob_files`, and read it with \
          `read_file`. Do not guess what a file contains.\n\
          - Make calls that do not depend on each other together, in one reply.\n\n\
-         When you make a change:\n\
-         {changes}\n\
-         - Before you finish, go through the user's request again and do every part of it, also the \
-         small rules.\n\
-         - Then report briefly what you changed, how you checked it, and what is left. Only state \
-         what you saw yourself.\n",
+         {work_section}",
         workspace_root.display(),
         std::env::consts::OS,
         mode.as_str()
@@ -88,10 +92,46 @@ fn system_prompt(
     prompt
 }
 
-/// Whether a message asks something, in any place. A `?` inside a word is part of a link or code.
+/// Whether a message asks something in prose (ignoring `?` inside fenced code blocks, inline
+/// code spans, or inside identifiers/URLs) (`1j`).
 pub fn has_question(text: &str) -> bool {
-    let mut chars = text.chars().peekable();
+    let mut in_fence = false;
+    let mut fence_char = '`';
+    let mut fence_len = 0usize;
+    let mut prose = String::with_capacity(text.len());
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        if !in_fence {
+            let fc = trimmed.chars().next();
+            if matches!(fc, Some('`') | Some('~')) {
+                let ch = fc.unwrap();
+                let count = trimmed.chars().take_while(|&c| c == ch).count();
+                if count >= 3 {
+                    in_fence = true;
+                    fence_char = ch;
+                    fence_len = count;
+                    continue;
+                }
+            }
+            prose.push_str(line);
+            prose.push('\n');
+        } else {
+            let count = trimmed.chars().take_while(|&c| c == fence_char).count();
+            if count >= fence_len && trimmed[count * fence_char.len_utf8()..].trim().is_empty() {
+                in_fence = false;
+            }
+        }
+    }
+    let mut chars = prose.chars().peekable();
+    let mut in_inline_code = false;
     while let Some(c) = chars.next() {
+        if c == '`' {
+            in_inline_code = !in_inline_code;
+            continue;
+        }
+        if in_inline_code {
+            continue;
+        }
         let ends = chars
             .peek()
             .is_none_or(|next| !next.is_alphanumeric() && *next != '.');
@@ -421,6 +461,19 @@ pub(crate) const USER_TAG: &str = "<user_message>";
 fn user_words(messages: &[Message]) -> Vec<String> {
     let mut words = Vec::new();
     for msg in messages.iter().filter(|m| m.role == Role::User) {
+        let image_count = msg
+            .parts
+            .iter()
+            .filter(|part| matches!(part, ContentPart::Image { .. }))
+            .count();
+        let image_note = if image_count > 0 {
+            format!(
+                "[User attached {image_count} image{} here; omitted after context compaction]",
+                if image_count == 1 { "" } else { "s" }
+            )
+        } else {
+            String::new()
+        };
         let mut texts = msg.parts.iter().filter_map(|part| match part {
             ContentPart::Text { text } => Some(text),
             _ => None,
@@ -434,7 +487,16 @@ fn user_words(messages: &[Message]) -> Vec<String> {
                     && !first.starts_with("[harness]")
                     && !first.starts_with(TOOL_IMAGES) =>
             {
-                words.push(format!("{USER_TAG}\n{first}\n</user_message>"));
+                if image_note.is_empty() {
+                    words.push(format!("{USER_TAG}\n{first}\n</user_message>"));
+                } else {
+                    words.push(format!(
+                        "{USER_TAG}\n{first}\n{image_note}\n</user_message>"
+                    ));
+                }
+            }
+            _ if !image_note.is_empty() => {
+                words.push(format!("{USER_TAG}\n{image_note}\n</user_message>"));
             }
             _ => {}
         }
@@ -474,7 +536,7 @@ pub fn compact_conversation(
     user_budget: usize,
 ) -> Result<Vec<Message>> {
     compact_with(messages, keep_recent, user_budget, |old| match client {
-        Some(client) => summarize_with_llm(client, old, None, &mut TokenUsage::default()),
+        Some(client) => summarize_with_llm(client, old, None, false, &mut TokenUsage::default()),
         None => Ok(deterministic_summary(old)),
     })
 }
@@ -616,6 +678,7 @@ pub(crate) fn summarize_with_llm(
     client: &LlmClient,
     old_messages: &[Message],
     focus: Option<&str>,
+    stream: bool,
     used: &mut TokenUsage,
 ) -> Result<String> {
     // The summarizer is often a smaller model. Two characters per token is a cautious reading, and
@@ -632,11 +695,15 @@ pub(crate) fn summarize_with_llm(
             Message::user(transcript),
         ],
     );
-    req.stream = false;
+    req.stream = stream && client.capabilities.supports_streaming;
     // Leaves room for models that think before they answer.
     req.max_tokens = Some(8192);
 
-    let (resp, _) = client.complete(&req, None)?;
+    let mut noop = |_ev: crate::llm::types::StreamEvent| {};
+    let cb = req
+        .stream
+        .then_some(&mut noop as &mut dyn FnMut(crate::llm::types::StreamEvent));
+    let (resp, _) = client.complete(&req, cb)?;
     *used = resp.usage;
     let out = resp.message.text_content();
     // A connection that was cut can look like the regular end of a reply.

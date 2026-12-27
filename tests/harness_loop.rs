@@ -1225,3 +1225,111 @@ fn undo_notice_survives_session_save_and_resume() {
         "model was not told about persisted undo after resume: {sent}"
     );
 }
+
+#[test]
+fn turn_resilience_tool_validation_clipping_and_bash_promotion() {
+    use kestrel::context::{compact_conversation, has_question};
+    use kestrel::llm::types::{ContentPart, Message, Role};
+
+    // 1j: `?` inside fenced code blocks or inline code does not look like a user question.
+    assert!(!has_question(
+        "Fix this code:\n```rust\nlet x = File::open(p)?;\n```\nThanks."
+    ));
+    assert!(!has_question("Change `foo?: string` to required."));
+    assert!(has_question("Why does `File::open(p)?` fail here?"));
+
+    // 1g: Compaction leaves an explicit placeholder for attached images.
+    let mut img_msg = Message::user("Look at this screenshot");
+    img_msg.parts.push(ContentPart::Image {
+        media_type: "image/png".into(),
+        data_base64: "AAAA".into(),
+    });
+    let history = vec![
+        Message::system("sys"),
+        img_msg,
+        Message::assistant_text("I see it."),
+        Message::user("Now fix it"),
+        Message::assistant_text("Done."),
+    ];
+    let compacted = compact_conversation(None, &history, 2, 10_000).unwrap();
+    let compacted_text: String = compacted
+        .iter()
+        .map(all_text)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        compacted_text.contains("[User attached 1 image here; omitted after context compaction]"),
+        "{compacted_text}"
+    );
+
+    let dir = TempDir::new().unwrap();
+    let minified = format!("{}NEEDLE_TOKEN{}", "a".repeat(1200), "b".repeat(1200));
+    std::fs::write(dir.path().join("min.js"), &minified).unwrap();
+    std::fs::write(dir.path().join("lines.txt"), "one\ntwo\nthree\n").unwrap();
+
+    let (_p, h) = harness(dir.path(), vec![], AgentConfig::default());
+
+    // 1i: Unknown tool arguments are rejected with valid parameter list.
+    let bad = h.execute_tool("read_file", json!({ "path": "lines.txt", "offset": 1 }));
+    assert!(bad.is_error, "{}", bad.content);
+    assert!(
+        bad.content.contains("unknown argument(s)") && bad.content.contains("start_line"),
+        "{}",
+        bad.content
+    );
+
+    // 1n: read_file rejects end_line < start_line.
+    let bad_range = h.execute_tool(
+        "read_file",
+        json!({ "path": "lines.txt", "start_line": 3, "end_line": 1 }),
+    );
+    assert!(bad_range.is_error, "{}", bad_range.content);
+
+    // 1k: grep_search clips minified lines around the match.
+    let grep = h.execute_tool("grep_search", json!({ "pattern": "NEEDLE_TOKEN" }));
+    assert!(!grep.is_error, "{}", grep.content);
+    assert!(grep.content.contains("NEEDLE_TOKEN"), "{}", grep.content);
+    assert!(
+        grep.content.contains("chars omitted"),
+        "expected long minified line to be clipped: {}",
+        grep.content
+    );
+    assert!(grep.content.len() < 700, "len={}", grep.content.len());
+
+    // 1d: Non-interactive env vars (`GIT_EDITOR=true`, `PAGER=cat`) are set in bash.
+    let env_out = h.execute_tool(
+        "bash",
+        json!({ "command": "printf '%s|%s|%s' \"$GIT_EDITOR\" \"$PAGER\" \"$GIT_TERMINAL_PROMPT\"" }),
+    );
+    assert!(!env_out.is_error, "{}", env_out.content);
+    assert!(
+        env_out.content.contains("true|cat|0"),
+        "{}",
+        env_out.content
+    );
+
+    // 3c: Interactive bash promotion moves timed-out command to BackgroundTaskManager alive.
+    h.tasks.set_promote_timed_out_bash(true);
+    let promoted = h.execute_tool(
+        "bash",
+        json!({ "command": "echo first_line; sleep 2; echo second_line", "timeout_secs": 1 }),
+    );
+    assert!(!promoted.is_error, "{}", promoted.content);
+    assert!(
+        promoted.content.contains("moved to background task"),
+        "{}",
+        promoted.content
+    );
+    let tasks = h.tasks.list();
+    assert_eq!(tasks.len(), 1);
+    let task_id = tasks[0].id.clone();
+    // Wait for the promoted command to finish and verify continued output was captured.
+    std::thread::sleep(std::time::Duration::from_millis(1600));
+    let (summary, log_tail) = h.tasks.output(&task_id, 50).unwrap();
+    assert!(
+        log_tail.contains("first_line") && log_tail.contains("second_line"),
+        "summary={summary:?}, tail={log_tail}"
+    );
+    h.tasks.stop_all();
+    let _ = Role::User;
+}

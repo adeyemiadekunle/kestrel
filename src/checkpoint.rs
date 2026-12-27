@@ -141,6 +141,9 @@ pub struct CheckpointManager {
     seen: Mutex<HashMap<PathBuf, (u64, usize)>>,
     clock: AtomicUsize,
     watch: ProjectWatch,
+    /// Post-command snapshot reused as the baseline for a subsequent `bash` call in the same turn
+    /// when no file tool edited the workspace in between, halving full-tree walks (`5i`).
+    last_state: Mutex<Option<ProjectState>>,
     told_unwatched: AtomicBool,
     /// Whether anything changed since it was saved, and the folder it was saved in.
     is_unsaved: AtomicBool,
@@ -221,6 +224,7 @@ impl CheckpointManager {
     /// Notes a finished edit, which now needs checking. `known` is the new content, unless the
     /// file held changes that the model has not seen.
     pub fn mark_edited(&self, path: &Path, known: Option<&[u8]>) {
+        *self.last_state.lock().unwrap() = None;
         if let Some(bytes) = known {
             self.mark_seen(path, bytes);
         }
@@ -291,6 +295,43 @@ impl CheckpointManager {
         self.watch.look(&policy.canonical_root, &policy.folders)
     }
 
+    /// Returns a recent cached post-command snapshot if valid (same roots, <5s old, and no file
+    /// tool writes since), otherwise scans the workspace freshly (`5i`).
+    pub(crate) fn project_state_for_command(
+        &self,
+        policy: &WorkspacePolicy,
+    ) -> Option<ProjectState> {
+        let cached = self.last_state.lock().unwrap().take();
+        if let Some(state) = cached {
+            if state.matches_roots(&policy.canonical_root, &policy.folders)
+                && state
+                    .taken()
+                    .elapsed()
+                    .is_ok_and(|age| age < std::time::Duration::from_secs(5))
+            {
+                return Some(state);
+            }
+        }
+        self.project_state(policy)
+    }
+
+    /// Invalidates any cached post-command workspace snapshot.
+    pub(crate) fn invalidate_state_cache(&self) {
+        *self.last_state.lock().unwrap() = None;
+    }
+
+    /// Paths modified during the active turn (for partial subagent error reports, `1e`).
+    pub(crate) fn current_turn_edited_files(&self) -> Vec<PathBuf> {
+        let turns = self.turns.lock().unwrap();
+        let Some(turn) = turns.last() else {
+            return Vec::new();
+        };
+        let mut files: BTreeSet<PathBuf> = turn.snapshots.keys().cloned().collect();
+        files.extend(turn.during_commands.iter().cloned());
+        files.extend(turn.left_as.keys().cloned());
+        files.into_iter().collect()
+    }
+
     /// Notes what a command changed since `before` as edits, and lists it. `None` if the project
     /// is too large to tell.
     pub(crate) fn mark_changed_since(
@@ -335,6 +376,7 @@ impl CheckpointManager {
             self.mark_edited(path, None);
             self.with_turn(|turn| turn.during_commands.insert(path.clone()));
         }
+        *self.last_state.lock().unwrap() = Some(now);
         Some(changes)
     }
 
@@ -400,6 +442,7 @@ impl CheckpointManager {
     /// The same, with a number above those that the session knows. Turns that changed nothing are
     /// not saved, so theirs would be given again.
     pub(crate) fn begin_turn_after(&self, known: usize) -> usize {
+        self.invalidate_state_cache();
         let mut guard = self.turns.lock().unwrap();
         // Turns that were undone or not saved leave gaps.
         let last = guard.iter().map(|turn| turn.turn_index).max();
@@ -413,6 +456,7 @@ impl CheckpointManager {
 
     /// Starts a nested transactional savepoint (used by `code_execute` atomic/dry-run).
     pub fn begin_savepoint(&self) -> usize {
+        self.invalidate_state_cache();
         let mut sp_guard = self.savepoints.lock().unwrap();
         sp_guard.push(BTreeMap::new());
         sp_guard.len()
@@ -457,6 +501,7 @@ impl CheckpointManager {
     }
 
     pub(crate) fn roll_back(&self) -> Result<Undone> {
+        self.invalidate_state_cache();
         let popped = {
             let mut sp_guard = self.savepoints.lock().unwrap();
             sp_guard.pop()
@@ -695,6 +740,7 @@ impl CheckpointManager {
 
     /// The same, and says which files may have held work of the user, and where copies of it are.
     pub fn undo(&self) -> Result<Undone> {
+        self.invalidate_state_cache();
         let turns = self.turns.lock().unwrap();
         let Some(idx) = turns.iter().rposition(TurnCheckpoint::did_something) else {
             return Ok(Undone::default());
@@ -715,6 +761,7 @@ impl CheckpointManager {
 
     /// Undoes this turn and all after it. Returns the files, and what the user should know.
     pub(crate) fn undo_since(&self, turn: usize) -> (Vec<PathBuf>, Vec<String>) {
+        self.invalidate_state_cache();
         let mut restored = BTreeSet::new();
         let mut notes = Vec::new();
         let mut end = self.turns.lock().unwrap().len();
@@ -846,6 +893,7 @@ impl CheckpointManager {
     /// Does again what was undone last, and returns the files. Leaves files alone that have changed
     /// since, and says so.
     pub fn redo(&self) -> Result<Vec<PathBuf>> {
+        self.invalidate_state_cache();
         self.is_unsaved.store(true, Ordering::Relaxed);
         let Some(UndoneTurn { mut turn, held }) = self.undone.lock().unwrap().pop() else {
             return Ok(Vec::new());

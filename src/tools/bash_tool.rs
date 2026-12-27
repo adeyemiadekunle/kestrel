@@ -207,7 +207,7 @@ impl Tool for BashTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: "bash".into(),
-            description: "Run a shell command in the workspace: tests, builds, git and other programs. To read, search or change files, use the tools for that. For a server or watcher, use task_start.".into(),
+            description: "Run a shell command in the workspace: tests, builds, git and other programs. Each call runs in a fresh shell (cwd and env vars do not persist between calls). To read, search or change files, use the tools for that. For a server or watcher, use task_start.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -254,10 +254,61 @@ impl Tool for BashTool {
             Err(e) => return ToolOutput::err(e.to_string()),
         };
         let root = &ctx.policy.canonical_root;
-        let before = ctx.checkpoints.project_state(&ctx.policy);
-        let run = match run_captured(command, None, Duration::from_secs(timeout_secs)) {
-            Ok(r) => r,
-            Err(e) => return ToolOutput::err(format!("failed spawning command: {e}")),
+        let before = ctx.checkpoints.project_state_for_command(&ctx.policy);
+        let run = if ctx.tasks.promotes_timed_out_bash() {
+            match crate::process::run_captured_or_keep(command, Duration::from_secs(timeout_secs)) {
+                Ok(crate::process::CapturedOrRunning::Finished(r)) => r,
+                Ok(crate::process::CapturedOrRunning::Running(running)) => {
+                    let partial_out = strip_ansi_escapes(&running.stdout_so_far);
+                    let partial_err = strip_ansi_escapes(&running.stderr_so_far);
+                    let hook = ctx.gate.when_task_ends(&ctx.policy.canonical_root);
+                    match ctx.tasks.adopt_running(&ctx.policy, cmd, running, hook) {
+                        Ok(summary) => {
+                            let mut combined = String::new();
+                            if !partial_out.trim().is_empty() {
+                                combined.push_str(&partial_out);
+                            }
+                            if !partial_err.trim().is_empty() {
+                                if !combined.is_empty() && !combined.ends_with('\n') {
+                                    combined.push('\n');
+                                }
+                                combined.push_str("[stderr]\n");
+                                combined.push_str(&partial_err);
+                            }
+                            if combined.trim().is_empty() {
+                                combined = "(no output yet)".into();
+                            }
+                            let mut content = format!(
+                                "status: running in background (task_id: {}, pid: {})\n{}\n\
+                                 [Still running after {timeout_secs}s — moved to background task `{}` (log: {}). \
+                                 Use `task_output` / `task_status` to check progress or `task_stop` to cancel.]",
+                                summary.id,
+                                summary.pid,
+                                truncate_keeping_all(&combined, 24_000, 400, root),
+                                summary.id,
+                                summary.log_path.display(),
+                            );
+                            if looks_interactive_editor_hang(cmd, &combined) {
+                                content.push_str(
+                                    "\n[This command may be waiting for an interactive editor or prompt; pass non-interactive flags such as `-m`, `--no-edit`, or `-y`, and stop the task if it is stuck.]",
+                                );
+                            }
+                            return ToolOutput::ok(content);
+                        }
+                        Err(e) => {
+                            return ToolOutput::err(format!(
+                                "command timed out after {timeout_secs}s and could not be promoted to a background task: {e}"
+                            ));
+                        }
+                    }
+                }
+                Err(e) => return ToolOutput::err(format!("failed spawning command: {e}")),
+            }
+        } else {
+            match run_captured(command, None, Duration::from_secs(timeout_secs)) {
+                Ok(r) => r,
+                Err(e) => return ToolOutput::err(format!("failed spawning command: {e}")),
+            }
         };
 
         let mut combined = String::new();
@@ -277,14 +328,22 @@ impl Tool for BashTool {
             );
         }
         if !run.stdout.trim().is_empty() {
-            combined.push_str(&run.stdout);
+            if run.timed_out {
+                combined.push_str(&strip_ansi_escapes(&run.stdout));
+            } else {
+                combined.push_str(&run.stdout);
+            }
         }
         if !run.stderr.trim().is_empty() {
             if !combined.is_empty() && !combined.ends_with('\n') {
                 combined.push('\n');
             }
             combined.push_str("[stderr]\n");
-            combined.push_str(&run.stderr);
+            if run.timed_out {
+                combined.push_str(&strip_ansi_escapes(&run.stderr));
+            } else {
+                combined.push_str(&run.stderr);
+            }
         }
         if combined.trim().is_empty() {
             combined = "(no output)".into();
@@ -303,15 +362,22 @@ impl Tool for BashTool {
             }
         }
         if run.timed_out {
-            let more = if timeout_secs < MAX_TIMEOUT_SECS {
-                format!("set `timeout_secs` higher (at most {MAX_TIMEOUT_SECS}), or ")
+            if looks_interactive_editor_hang(cmd, &combined) {
+                content.push_str(
+                    "\n[It timed out and looks like an interactive editor, pager, or prompt. \
+                     Re-run with non-interactive flags (e.g. `git commit -m ...`, `--no-edit`, `-y`) instead of raising `timeout_secs`.]",
+                );
             } else {
-                String::new()
-            };
-            content.push_str(&format!(
-                "\n[It was stopped at its time limit, and may have been working. If it needs longer, {more}run it \
-                 with the task_start tool, which has no limit.]"
-            ));
+                let more = if timeout_secs < MAX_TIMEOUT_SECS {
+                    format!("set `timeout_secs` higher (at most {MAX_TIMEOUT_SECS}), or ")
+                } else {
+                    String::new()
+                };
+                content.push_str(&format!(
+                    "\n[It was stopped at its time limit, and may have been working. If it needs longer, {more}run it \
+                     with the task_start tool, which has no limit.]"
+                ));
+            }
         }
         let failed = !run.success() || hides_failure(cmd);
         if failed {
@@ -335,6 +401,64 @@ impl Tool for BashTool {
             extra_parts: Vec::new(),
         }
     }
+}
+
+/// Strips ANSI CSI/OSC escape sequences (e.g. from `vi`, `less`, or progress spinners) so
+/// timed-out output stays legible for the model (`1d`).
+fn strip_ansi_escapes(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            match chars.peek().copied() {
+                Some('[') => {
+                    chars.next();
+                    for ch in chars.by_ref() {
+                        if ('@'..='~').contains(&ch) {
+                            break;
+                        }
+                    }
+                }
+                Some(']') => {
+                    chars.next();
+                    while let Some(ch) = chars.next() {
+                        if ch == '\x07' || (ch == '\x1b' && chars.peek() == Some(&'\\')) {
+                            if ch == '\x1b' {
+                                chars.next();
+                            }
+                            break;
+                        }
+                    }
+                }
+                Some(_) => {
+                    chars.next();
+                }
+                None => {}
+            }
+        } else if c != '\r' {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Detects commands that likely stalled waiting for an interactive editor, pager, or prompt (`1d`).
+fn looks_interactive_editor_hang(cmd: &str, output: &str) -> bool {
+    let lower = cmd.to_ascii_lowercase();
+    let is_editor_cmd = lower.contains("git commit")
+        && !lower.contains(" -m")
+        && !lower.contains("--message")
+        && !lower.contains("--no-edit")
+        || lower.contains("git rebase -i")
+        || lower.contains("git rebase --interactive")
+        || lower
+            .split_whitespace()
+            .any(|tok| matches!(tok, "vi" | "vim" | "nvim" | "nano" | "less" | "more"));
+    let out_lower = output.to_ascii_lowercase();
+    is_editor_cmd
+        || out_lower.contains("waiting for your editor")
+        || out_lower.contains("terminal is not fully functional")
+        || out_lower.contains("entering ex mode")
 }
 
 #[cfg(test)]

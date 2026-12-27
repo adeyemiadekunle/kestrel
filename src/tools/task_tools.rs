@@ -9,7 +9,7 @@ impl Tool for TaskStartTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: "task_start".into(),
-            description: "Start a non-blocking sandboxed background shell task (dev server, file watcher, long build) with ring-buffered + .kestrel/tasks/<id>.log capture and automatic cleanup when Kestrel exits.".into(),
+            description: "Start a non-blocking sandboxed background shell task (dev server, file watcher, long build) with ring-buffered + .kestrel/tasks/<id>.log capture. Tasks are automatically stopped when Kestrel exits (in `kestrel run`, pass `--keep-tasks` to leave them running).".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
