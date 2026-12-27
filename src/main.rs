@@ -121,11 +121,21 @@ fn main() -> Result<()> {
         Some(Commands::Login {
             provider,
             no_verify,
+            oauth,
+            device_code,
+            no_browser,
         }) => {
             if cli.api_key.is_some() {
                 anyhow::bail!("don't pass the key as an argument, where other programs can see it; type it at the prompt or pipe it in");
             }
-            return kestrel::auth::login(provider, cli.base_url.as_deref(), *no_verify);
+            return kestrel::auth::login_with_options(
+                provider,
+                cli.base_url.as_deref(),
+                *no_verify,
+                *oauth,
+                *device_code,
+                *no_browser,
+            );
         }
         Some(Commands::Auth { action }) => {
             if cli.api_key.is_some() {
@@ -136,7 +146,17 @@ fn main() -> Result<()> {
                 AuthAction::Login {
                     provider,
                     no_verify,
-                } => kestrel::auth::login(provider, base_url, *no_verify),
+                    oauth,
+                    device_code,
+                    no_browser,
+                } => kestrel::auth::login_with_options(
+                    provider,
+                    base_url,
+                    *no_verify,
+                    *oauth,
+                    *device_code,
+                    *no_browser,
+                ),
                 AuthAction::List => {
                     kestrel::auth::print_sources();
                     Ok(())

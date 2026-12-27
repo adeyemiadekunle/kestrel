@@ -161,8 +161,50 @@ fn is_offered(provider: ProviderKind) -> bool {
         && check_address(provider, &effective_base_url(provider, None)).is_ok()
 }
 
-/// `kestrel auth login`.
+/// `kestrel auth login` (API key flow).
 pub fn login(name: &str, base_url: Option<&str>, no_verify: bool) -> Result<()> {
+    login_with_options(name, base_url, no_verify, false, false, false)
+}
+
+/// `kestrel auth login` / `kestrel login` with optional OpenAI/ChatGPT OAuth (`3a`).
+pub fn login_with_options(
+    name: &str,
+    base_url: Option<&str>,
+    no_verify: bool,
+    oauth: bool,
+    device_code: bool,
+    no_browser: bool,
+) -> Result<()> {
+    let wants_chatgpt = name.eq_ignore_ascii_case("chatgpt") || oauth || device_code;
+    if wants_chatgpt {
+        let is_openai = name.eq_ignore_ascii_case("chatgpt")
+            || matches!(
+                ProviderKind::from_prefix(name),
+                Some(ProviderKind::OpenAi | ProviderKind::OpenAiResponses)
+            );
+        if !is_openai {
+            bail!(
+                "OAuth sign-in is only supported for OpenAI / ChatGPT (`kestrel login openai --oauth`). \
+                 For {name}, sign in with an API key using `kestrel login {name}`."
+            );
+        }
+        let base_url = effective_base_url(ProviderKind::OpenAi, base_url);
+        let cfg = crate::openai_oauth::OpenAiOAuthConfig {
+            no_browser,
+            ..Default::default()
+        };
+        let saved = if device_code {
+            crate::openai_oauth::login_device_code(&base_url, &cfg)?
+        } else {
+            crate::openai_oauth::login_pkce(&base_url, &cfg)?
+        };
+        println!("Signed in with ChatGPT (saved in {}).", saved.location);
+        if let Some(var) = overriding_variable(ProviderKind::OpenAi) {
+            println!("Note: {var} is also set in your environment and takes precedence.");
+        }
+        return Ok(());
+    }
+
     let provider = parse_provider(name)?;
     if provider == ProviderKind::OpenAiCompatible && base_url.is_none() {
         bail!("say which server the key is for with --base-url");
@@ -187,14 +229,24 @@ pub fn login(name: &str, base_url: Option<&str>, no_verify: bool) -> Result<()> 
 
 /// `kestrel auth logout`.
 pub fn logout(name: &str, base_url: Option<&str>) -> Result<()> {
-    let provider = parse_provider(name)?;
-    let removed = credentials::remove(provider, base_url)?;
+    let provider = if name.eq_ignore_ascii_case("chatgpt") {
+        ProviderKind::OpenAi
+    } else {
+        parse_provider(name)?
+    };
+    let mut removed = credentials::remove(provider, base_url)?;
+    if matches!(
+        provider,
+        ProviderKind::OpenAi | ProviderKind::OpenAiResponses
+    ) {
+        removed.extend(crate::openai_oauth::logout(base_url)?);
+    }
     if removed.is_empty() {
-        println!("No saved key for {provider}.");
+        println!("No saved key or OAuth session for {provider}.");
     }
     for k in removed {
         println!(
-            "Removed the {} key for {} from {}.",
+            "Removed the {} credential for {} from {}.",
             k.provider, k.base_url, k.location
         );
     }
