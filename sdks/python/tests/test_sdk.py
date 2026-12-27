@@ -367,6 +367,18 @@ for line in sys.stdin:
                 self.assertEqual(client.info()["session_id"], session)
                 with self.assertRaisesRegex(KestrelRpcError, "no message 9"):
                     client.rewind(9)
+                self.assertEqual(client.pin_session(copy), "first")
+                self.assertTrue(client.sessions()[0]["pinned"])
+                client.archive_session(copy)
+                self.assertEqual([s["session_id"] for s in client.sessions()], [session])
+                self.assertEqual([s["session_id"] for s in client.sessions(archived=True)], [copy])
+                with tempfile.TemporaryDirectory() as other:
+                    self.assertEqual(len(client.add_folder(other)), 1)
+                    self.assertEqual(client.remove_folder(other), [])
+                    moved = client.move_session(copy, other)
+                    self.assertTrue(pathlib.Path(other, f".kestrel/sessions/{moved}.json").exists())
+                with self.assertRaisesRegex(KestrelRpcError, "is open"):
+                    client.delete_session(session)
 
     def test_thinking_level(self) -> None:
         def answer(n: int) -> dict:

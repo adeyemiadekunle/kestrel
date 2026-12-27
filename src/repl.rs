@@ -402,6 +402,7 @@ fn handle_slash_command(
                  /tokens               Show the tokens used, and what fills the context\n\
                  /usage [days]         Show what all sessions have used and cost\n\
                  /add-dir [folder]     Work in another folder too, or list those you added\n\
+                 /remove-dir <folder>  Leave a folder that you added\n\
                  /limit <dollars>      Stop when this session has cost that much; /limit off\n\
                  /thinking <level>     How much the model thinks: low, medium, high, xhigh, max or default\n\
                  /save                 Save session to .kestrel/sessions/\n\
@@ -410,6 +411,8 @@ fn handle_slash_command(
                  /rewind [number]      List your messages, or go back to before one\n\
                  /fork                 Keep a copy of the conversation as it is now\n\
                  /rename <name>        Give this session a name\n\
+                 /pin [number]         Keep a session at the top of the list, or no longer\n\
+                 /archive [number]     Take a session out of the list\n\
                  /export [file]        Write the conversation to a Markdown file\n\
                  /edit [text]          Write a message in your editor ($EDITOR)\n\
                  !<command>            Run a command yourself; the model sees its output\n\

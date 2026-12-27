@@ -573,6 +573,18 @@ test("sessions can go back, be copied, saved, found and exported", async () => {
     assert.equal(await client.resume("mine"), "Mine");
     assert.equal((await client.info()).session_id, session);
     await assert.rejects(client.rewind(9), /no message 9/);
+    assert.equal(await client.pinSession(copy), "first");
+    assert.equal((await client.sessions())[0].pinned, true);
+    await client.archiveSession(copy);
+    assert.deepEqual((await client.sessions()).map((s) => s.session_id), [session]);
+    assert.deepEqual((await client.sessions("", { archived: true })).map((s) => s.session_id), [copy]);
+    const other = fs.mkdtempSync(path.join(os.tmpdir(), "kestrel-other-"));
+    assert.equal((await client.addFolder(other)).length, 1);
+    assert.deepEqual(await client.removeFolder(other), []);
+    const moved = await client.moveSession(copy, other);
+    assert.ok(fs.existsSync(path.join(other, ".kestrel", "sessions", `${moved}.json`)));
+    fs.rmSync(other, { recursive: true });
+    await assert.rejects(client.deleteSession(session), /is open/);
   } finally {
     await client.close();
     model.close();

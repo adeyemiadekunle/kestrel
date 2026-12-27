@@ -488,9 +488,14 @@ fn main() -> Result<()> {
     harness.save_each_step = !matches!(cli.command, Some(Commands::Serve { .. }));
     if harness.save_each_step {
         harness.undo_dir = kestrel::undo_store::default_dir();
+        harness.folder_store = Some(Default::default());
     }
     if let Some(loaded) = earlier {
         harness.resume(loaded);
+        // What is typed now counts more than what was chosen in the session.
+        if cli.thinking.is_some() {
+            harness.set_thinking_level(cli.thinking);
+        }
     }
     if matches!(cli.command, None | Some(Commands::Tui | Commands::Repl)) {
         tell_about_updates(&mut harness, &config);
@@ -627,13 +632,58 @@ fn cmd_sessions(action: &SessionsAction, workspace: &Path) -> Result<()> {
             }
         }
         SessionsAction::Rename { session, name } => {
-            let mut session = Session::find(workspace, session)?;
-            session.rename(name)?;
-            session.save()?;
-            match &session.name {
+            let id = Session::find(workspace, session)?.id;
+            Session::set_name(workspace, &id, name)?;
+            match Session::load(workspace, &id)?.name {
                 Some(name) => println!("The session is called {name} now."),
                 None => println!("The session has no name any more."),
             }
+        }
+        SessionsAction::Archived => match kestrel::session::archived_list(workspace)? {
+            Some(list) => {
+                println!("{list}\n\nBring one back: kestrel sessions archive --undo <name or ID>")
+            }
+            None => println!("No session of this project is archived."),
+        },
+        SessionsAction::Pin { session, undo } => {
+            let session = Session::find(workspace, session)?;
+            Session::set_pinned(workspace, &session.id, !undo)?;
+            let what = if *undo { "No longer pinned" } else { "Pinned" };
+            println!("{what}: {}", title_of(&session));
+        }
+        SessionsAction::Archive { session, undo } => {
+            let session = Session::find(workspace, session)?;
+            Session::set_archived(workspace, &session.id, !undo)?;
+            let what = if *undo {
+                "In the list again"
+            } else {
+                "Archived"
+            };
+            println!("{what}: {}", title_of(&session));
+        }
+        SessionsAction::Delete { session, yes } => {
+            let session = Session::find(workspace, session)?;
+            let title = title_of(&session);
+            if !yes {
+                if !(std::io::stdin().is_terminal() && std::io::stdout().is_terminal()) {
+                    anyhow::bail!("this deletes \"{title}\" for good; say so with --yes");
+                }
+                let question = format!("Delete \"{title}\" for good? [y/N] ");
+                let answer = kestrel::auth::ask(&question)?.to_lowercase();
+                if !matches!(answer.as_str(), "y" | "yes") {
+                    println!("It stays.");
+                    return Ok(());
+                }
+            }
+            Session::delete(workspace, &session.id)?;
+            println!("Deleted: {title}");
+        }
+        SessionsAction::Move { session, folder } => {
+            let session = Session::find(workspace, session)?;
+            let folder = std::env::current_dir()?.join(folder);
+            let id = Session::move_to(workspace, &session.id, &folder)?;
+            println!("Moved: {}", title_of(&session));
+            println!("Go on with it there: kestrel --resume {id}");
         }
         SessionsAction::Export { session, file } => {
             let session = Session::find(workspace, session)?;
@@ -648,6 +698,11 @@ fn cmd_sessions(action: &SessionsAction, workspace: &Path) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// On one line, and without what could change the terminal.
+fn title_of(session: &Session) -> String {
+    sanitize_terminal_inline(&session.title().unwrap_or_else(|| session.id.clone()))
 }
 
 fn choose_session(workspace: &Path) -> Result<Session> {
@@ -2002,6 +2057,7 @@ fn open_for_editor(
     let mut harness = build_harness(cli, &config, client, workspace, Some(approval))?;
     harness.save_each_step = true;
     harness.undo_dir = kestrel::undo_store::default_dir();
+    harness.folder_store = Some(Default::default());
     for note in &harness.notes {
         eprintln!("note: {note}");
     }

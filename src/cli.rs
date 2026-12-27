@@ -752,6 +752,39 @@ pub enum SessionsAction {
         /// An empty one takes the name away
         name: String,
     },
+    /// List the sessions that were archived
+    Archived,
+    /// Keep a session at the top of the list
+    Pin {
+        /// Its number, name or ID
+        session: String,
+        /// No longer
+        #[arg(long)]
+        undo: bool,
+    },
+    /// Take a session out of the list. The next message in it brings it back
+    Archive {
+        /// Its number, name or ID
+        session: String,
+        /// Bring it back into the list
+        #[arg(long)]
+        undo: bool,
+    },
+    /// Delete a session for good
+    Delete {
+        /// Its number, name or ID
+        session: String,
+        /// Do not ask
+        #[arg(long, short)]
+        yes: bool,
+    },
+    /// Move a session to another project. The files of this one stay where they are
+    Move {
+        /// Its number, name or ID
+        session: String,
+        /// The folder of the other project
+        folder: std::path::PathBuf,
+    },
     /// Write a conversation to a Markdown file
     Export {
         /// Its number, name or ID

@@ -784,10 +784,37 @@ class KestrelClient:
         """Saves this session in the project, with a name if you give one, and returns its ID."""
         return str(self.rpc("session.save", {"name": name})["session_id"])
 
-    def sessions(self, query: Optional[str] = None) -> List[Dict[str, Any]]:
-        """The saved sessions of the project, the last used first, or those in which all words of
-        `query` were said."""
-        return list(self.rpc("session.list", {"query": query})["sessions"])
+    def sessions(self, query: Optional[str] = None, *, archived: bool = False) -> List[Dict[str, Any]]:
+        """The saved sessions of the project, the last used first after those that are `pinned`, or
+        those in which all words of `query` were said. With `archived`, only those that were
+        archived."""
+        return list(self.rpc("session.list", {"query": query, "archived": archived})["sessions"])
+
+    def pin_session(self, session: str, on: bool = True) -> str:
+        """Puts a saved session at the top of the list, or no longer. Returns what it is about."""
+        return str(self.rpc("session.pin", {"session": session, "on": on})["title"])
+
+    def archive_session(self, session: str, on: bool = True) -> str:
+        """Takes a saved session out of the list, or brings it back. Returns what it is about."""
+        return str(self.rpc("session.archive", {"session": session, "on": on})["title"])
+
+    def delete_session(self, session: str) -> None:
+        """Deletes a saved session for good. Not this one, or one that is open elsewhere."""
+        self.rpc("session.delete", {"session": session})
+
+    def move_session(self, session: str, folder: str) -> str:
+        """Moves a saved session to another project, and returns its ID there. Files stay where they
+        are."""
+        params = {"session": session, "folder": folder}
+        return str(self.rpc("session.move", params)["session_id"])
+
+    def add_folder(self, folder: str) -> List[str]:
+        """Lets the model work in another folder too. Returns all that were added."""
+        return list(self.rpc("session.add_folder", {"folder": folder})["folders"])
+
+    def remove_folder(self, folder: str) -> List[str]:
+        """Leaves a folder that was added. Returns the others."""
+        return list(self.rpc("session.remove_folder", {"folder": folder})["folders"])
 
     def usage_report(self, days: int = 30, *, only_here: bool = False) -> Dict[str, Any]:
         """What Kestrel has used and cost on this computer in the last `days`, in all projects or
@@ -952,8 +979,28 @@ class AsyncKestrelClient:
     async def save(self, name: Optional[str] = None) -> str:
         return await asyncio.to_thread(self._sync.save, name)
 
-    async def sessions(self, query: Optional[str] = None) -> List[Dict[str, Any]]:
-        return await asyncio.to_thread(self._sync.sessions, query)
+    async def sessions(
+        self, query: Optional[str] = None, *, archived: bool = False
+    ) -> List[Dict[str, Any]]:
+        return await asyncio.to_thread(self._sync.sessions, query, archived=archived)
+
+    async def pin_session(self, session: str, on: bool = True) -> str:
+        return await asyncio.to_thread(self._sync.pin_session, session, on)
+
+    async def archive_session(self, session: str, on: bool = True) -> str:
+        return await asyncio.to_thread(self._sync.archive_session, session, on)
+
+    async def delete_session(self, session: str) -> None:
+        await asyncio.to_thread(self._sync.delete_session, session)
+
+    async def move_session(self, session: str, folder: str) -> str:
+        return await asyncio.to_thread(self._sync.move_session, session, folder)
+
+    async def add_folder(self, folder: str) -> List[str]:
+        return await asyncio.to_thread(self._sync.add_folder, folder)
+
+    async def remove_folder(self, folder: str) -> List[str]:
+        return await asyncio.to_thread(self._sync.remove_folder, folder)
 
     async def usage_report(
         self, days: int = 30, *, only_here: bool = False

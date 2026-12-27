@@ -20,6 +20,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex, RwLock};
 use std::time::Duration;
@@ -703,7 +704,10 @@ fn answer_shared_rpc(state: &SharedRpcState, method: &str, params: &Value) -> Rp
             let words = text(params, "query");
             let found = match words.trim().is_empty() {
                 true => {
-                    let all = crate::session::Session::overview(root)?.into_iter();
+                    let all = match flag(params, "archived", false) {
+                        true => crate::session::Session::archived(root)?.into_iter(),
+                        false => crate::session::Session::overview(root)?.into_iter(),
+                    };
                     all.map(|session| (session, None)).collect::<Vec<_>>()
                 }
                 false => {
@@ -720,6 +724,8 @@ fn answer_shared_rpc(state: &SharedRpcState, method: &str, params: &Value) -> Rp
                     "turns_completed": session.turns,
                     "modified": crate::acp::iso_time(time.unwrap_or_default().as_secs()),
                     "is_copy": session.is_copy,
+                    "pinned": session.pinned,
+                    "archived": session.archived,
                     "excerpt": excerpt,
                 })
             });
@@ -943,6 +949,30 @@ fn answer_session_rpc(
             json!({ "session_id": harness.session.id, "title": title })
         }
         "session.export" => json!({ "markdown": harness.session.to_markdown() }),
+        "session.pin" => {
+            let on = flag(&params, "on", true);
+            json!({ "title": harness.pin_session(text(&params, "session"), on)? })
+        }
+        "session.archive" => {
+            let on = flag(&params, "on", true);
+            json!({ "title": harness.archive_session(text(&params, "session"), on)? })
+        }
+        "session.delete" => {
+            harness.delete_session(text(&params, "session"))?;
+            json!({})
+        }
+        "session.move" => {
+            let folder = Path::new(text(&params, "folder"));
+            json!({ "session_id": harness.move_session(text(&params, "session"), folder)? })
+        }
+        "session.add_folder" => {
+            harness.add_folder(Path::new(text(&params, "folder")))?;
+            json!({ "folders": harness.policy.folders })
+        }
+        "session.remove_folder" => {
+            harness.remove_folder(Path::new(text(&params, "folder")));
+            json!({ "folders": harness.policy.folders })
+        }
         "codemode.exec" => {
             let _guard = InFlightGuard::new(in_flight);
             let out = harness.execute_code(params);
@@ -993,6 +1023,12 @@ fn refused_now(method: &str) -> RpcError {
         | "session.save"
         | "session.resume"
         | "session.export"
+        | "session.pin"
+        | "session.archive"
+        | "session.delete"
+        | "session.move"
+        | "session.add_folder"
+        | "session.remove_folder"
         | "tools.register"
         | "codemode.exec" => "",
         _ => return RpcError::unknown(method),

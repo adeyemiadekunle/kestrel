@@ -6,7 +6,7 @@
 - See each change in the chat, and choose **Compare** to see it in VS Code.
 - Allow or deny what needs your approval, in the message box. Questions of the model are there too, and with Kestrel 0.11.0 or newer you can answer them in your own words.
 - Select code and choose **Add the Selection to the Chat** from its menu to ask about it. You can add files and paste images too.
-- Change the mode in the message box and the model below it, and go on with earlier chats.
+- Change the mode in the message box and the model below it, and go on with earlier chats. You can also rename, archive and delete them in the list.
 - See below the message how much of the context is left, before Kestrel replaces older messages with a summary. Choose it to see what fills the context, and to make room now. This needs Kestrel 0.11.0 or newer.
 - Work in all folders of the window in one chat, and see when a background command has ended. This needs Kestrel 0.11.0 or newer.
 - Type `/` for commands, such as `/undo` and `/review`.

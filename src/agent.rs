@@ -823,6 +823,13 @@ pub struct AgentHarness {
     /// The folder for what `/undo` needs after this program has ended. Not one that commands can
     /// write to, as undoing writes what is there into the project. `None` keeps nothing.
     pub undo_dir: Option<std::path::PathBuf>,
+    /// Where the folders are noted that the user adds to a session, so that it has them again later.
+    /// `None` does not do that.
+    pub folder_store: Option<crate::manage_sessions::SessionFolders>,
+    /// Those of this session.
+    pub(crate) session_folders: Vec<std::path::PathBuf>,
+    /// How much the model thinks in a session for which the user did not choose that.
+    usual_thinking: (Option<ThinkingLevel>, Option<u32>),
     browser: Arc<crate::browser::BrowserSlot>,
     /// Keeps other Kestrels from saving this session too.
     open_session: Option<Arc<crate::session::OpenSession>>,
@@ -948,6 +955,7 @@ impl AgentHarness {
             config.max_subagent_depth > 0,
             Vec::new(),
         );
+        let usual_thinking = (config.thinking_level, config.thinking_budget_tokens);
         Self {
             client,
             router,
@@ -998,6 +1006,9 @@ impl AgentHarness {
             notes,
             save_each_step: false,
             undo_dir: None,
+            folder_store: None,
+            session_folders: Vec::new(),
+            usual_thinking,
             open_session: None,
             usage_now: Default::default(),
         }
@@ -1246,6 +1257,14 @@ impl AgentHarness {
         *self.vm_state.lock().unwrap() = earlier.vm_state.clone();
         self.save_undo();
         self.session_end = Default::default();
+        self.change_folders(&earlier.id);
+        if earlier.thinking.is_some() || self.session.thinking.is_some() {
+            // Else the choice for the session before would go on.
+            let usual = (earlier.thinking.is_none()).then_some(self.usual_thinking);
+            let (level, budget) = usual.unwrap_or((earlier.thinking, None));
+            self.config.thinking_level = level;
+            self.config.thinking_budget_tokens = budget;
+        }
         let missing = earlier.folders.iter();
         let missing = missing.filter(|dir| self.policy.root_of(dir).is_none());
         for folder in missing {
@@ -1265,6 +1284,7 @@ impl AgentHarness {
             // Whoever saves last would undo what the other one did.
             let root = self.session.workspace_root.clone();
             self.session.id = Session::new("", root).id;
+            self.keep_folders(&self.session.id);
             self.claim_session();
             self.notes.push(COPY_NOTE.into());
         }
@@ -1319,6 +1339,7 @@ impl AgentHarness {
         let copy = self.session.as_copy();
         copy.save()?;
         self.save_undo_of(&copy.id);
+        self.keep_folders(&copy.id);
         Ok(copy.id)
     }
 
@@ -1473,6 +1494,7 @@ impl AgentHarness {
             self.session.workspace_root.clone(),
         );
         new.after_clear = true;
+        new.thinking = self.session.thinking;
         self.session_end = Default::default();
         let old = std::mem::replace(&mut self.session, new);
         self.forget_what_was_sent();
@@ -1481,6 +1503,7 @@ impl AgentHarness {
         // Saved after the old one, so that `--continue` finds it.
         old.save()?;
         self.session.save()?;
+        self.keep_folders(&self.session.id);
         self.save_undo();
         Ok(())
     }
@@ -2081,6 +2104,15 @@ impl AgentHarness {
         ) {
             context_blocks.push_str(&format!("\n{state}\n"));
         }
+        if let Some(before) = self.session.moved_from.take() {
+            context_blocks.push_str(&format!(
+                "\n[harness] The user moved this conversation to another project. Until now, it was \
+                 about the files in {}. The project is {} now, so look before you count on what you \
+                 know.\n",
+                crate::policy::visible(&before.to_string_lossy()),
+                self.policy.canonical_root.display()
+            ));
+        }
         for (what, files) in std::mem::take(&mut self.undone) {
             if files.is_empty() {
                 continue;
@@ -2635,6 +2667,7 @@ impl AgentHarness {
     /// Changes how much the model thinks from the next request on. `None` for what the settings say.
     /// The next request then costs more, as companies keep their cache for one level.
     pub fn set_thinking_level(&mut self, level: Option<ThinkingLevel>) {
+        self.session.thinking = level;
         self.config.thinking_level = level;
         self.config.thinking_budget_tokens = None;
     }

@@ -2,17 +2,19 @@
 
 use crate::agent::AgentHarness;
 use crate::checkpoint::CheckpointManager;
-use crate::config::{usd, HarnessConfig, ModelProfile};
+use crate::config::{usd, HarnessConfig, ModelProfile, ProjectFolder};
 use crate::context::ContextPart;
 use crate::llm::capabilities::ModelSpec;
 use crate::llm::types::TokenUsage;
 use crate::memory::MemoryStore;
+use crate::paths::PathExt;
 use crate::policy::{visible, PermissionMode};
-use crate::session::PlanStep;
+use crate::session::{PlanStep, Session};
 use crate::tasks::BackgroundTaskManager;
 use crate::tools::memory_tools::{place, shown};
 use crate::turn::TurnControl;
 use anyhow::Result;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 /// The numbers that a turn changes, as of its last step.
@@ -240,12 +242,15 @@ pub(crate) fn run(
         }),
         "/fork" => fork(harness),
         "/rename" => rename(harness, arg),
+        "/pin" => pin(harness, arg),
+        "/archive" => archive(harness, arg),
         "/export" => export(harness, arg),
         "/undo" => undo(harness),
         "/redo" => redo(harness),
         "/mode" => Ok(set_mode(harness, arg)),
         "/limit" => limit(harness, arg),
         "/add-dir" => add_folder(harness, arg),
+        "/remove-dir" => remove_folder(harness, arg),
         "/thinking" => thinking(harness, arg),
         "/models" if sub == Some("add") => add_model(harness, config, arg),
         "/models" if sub == Some("remove") => remove_model(harness, config, arg),
@@ -397,6 +402,28 @@ pub(crate) fn rename(harness: &mut AgentHarness, name: &str) -> Result<String> {
     ))
 }
 
+/// Puts a session at the top of the list, or no longer if it is there. Without a number or name, it
+/// is this one.
+fn pin(harness: &mut AgentHarness, choice: &str) -> Result<String> {
+    let on = match choice {
+        "" => !harness.session.pinned,
+        choice => !Session::find(&harness.policy.workspace_root, choice)?.pinned,
+    };
+    let title = visible(&harness.pin_session(choice, on)?);
+    Ok(match on {
+        true => format!("Pinned: {title}. /pin again takes it back."),
+        false => format!("No longer pinned: {title}"),
+    })
+}
+
+fn archive(harness: &mut AgentHarness, choice: &str) -> Result<String> {
+    let title = visible(&harness.archive_session(choice, true)?);
+    Ok(format!(
+        "Archived: {title}. /sessions no longer lists it, but `kestrel sessions archived` does. The \
+         next message in it brings it back."
+    ))
+}
+
 /// Writes the conversation to a file, by default one in the project that is named after it.
 pub(crate) fn export(harness: &AgentHarness, file: &str) -> Result<String> {
     if !harness.session.has_messages() {
@@ -544,10 +571,20 @@ pub(crate) fn add_folder(harness: &mut AgentHarness, arg: &str) -> Result<String
             list.collect::<String>()
         ));
     }
-    let quoted = |mark: char| arg.strip_prefix(mark)?.strip_suffix(mark);
-    let folder = quoted('"').or_else(|| quoted('\'')).unwrap_or(arg);
+    let (for_project, folder) = folder_of(arg);
     let before = harness.policy.folders.len();
-    let real = harness.policy.add_folder(std::path::Path::new(folder))?;
+    let real = harness.add_folder(Path::new(folder))?;
+    if for_project {
+        let (path, added) = project_folder(harness, &real);
+        HarnessConfig::add_project_folder(&path, &added)?;
+        harness.leave_folder_to_settings(&real);
+        return Ok(format!(
+            "Every session of this project now works in {} too, with the same permissions as in \
+             the project. /remove-dir --project {} ends that.",
+            real.display(),
+            real.display()
+        ));
+    }
     if harness.policy.folders.len() == before {
         return Ok(format!(
             "Kestrel works in {} already.",
@@ -556,9 +593,44 @@ pub(crate) fn add_folder(harness: &mut AgentHarness, arg: &str) -> Result<String
     }
     Ok(format!(
         "Kestrel now works in {} too, for this session, with the same permissions as in the \
-         project. For every session, name it under `folders` in your settings.",
+         project. For every session of this project: /add-dir --project {}",
+        real.display(),
         real.display()
     ))
+}
+
+/// Whether the folder is for all sessions of the project, and which one it is.
+fn folder_of(arg: &str) -> (bool, &str) {
+    let rest = arg.strip_prefix("--project ").map(str::trim);
+    let folder = rest.unwrap_or(arg);
+    let quoted = |mark: char| folder.strip_prefix(mark)?.strip_suffix(mark);
+    let folder = quoted('"').or_else(|| quoted('\'')).unwrap_or(folder);
+    (rest.is_some(), folder)
+}
+
+fn project_folder(harness: &AgentHarness, folder: &Path) -> (PathBuf, ProjectFolder) {
+    let project = harness.policy.canonical_root.clone();
+    let path = HarnessConfig::default_user_config_path(&project, false);
+    let folder = folder.to_path_buf();
+    (path, ProjectFolder { project, folder })
+}
+
+pub(crate) fn remove_folder(harness: &mut AgentHarness, arg: &str) -> Result<String> {
+    let arg = arg.trim();
+    if arg.is_empty() {
+        return Ok("Usage: /remove-dir <folder>. /add-dir lists them.".into());
+    }
+    let (for_project, folder) = folder_of(arg);
+    let folder = Path::new(folder);
+    let shown = folder.display();
+    let real = harness.policy.workspace_root.join(folder).canonical();
+    let (path, added) = project_folder(harness, &real.unwrap_or_else(|_| folder.into()));
+    let is_forgotten = for_project && HarnessConfig::remove_project_folder(&path, &added)?;
+    let is_removed = harness.remove_folder(folder);
+    if !is_removed && !is_forgotten {
+        anyhow::bail!("Kestrel does not work in {shown}. /add-dir lists the folders");
+    }
+    Ok(format!("Kestrel no longer works in {shown}."))
 }
 
 fn add_model(harness: &mut AgentHarness, config: &mut HarnessConfig, arg: &str) -> Result<String> {

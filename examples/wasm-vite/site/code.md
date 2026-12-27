@@ -52,7 +52,7 @@ fn main() -> anyhow::Result<()> {
 
 From version 0.10.0 on, `.on_question(|question| …)` lets the model and MCP servers ask your user something, and `.max_cost_usd(2.0)` stops a session when it has cost that much. `turn.outcome` says whether it did. `.thinking_level(ThinkingLevel::High)` sets how much the model thinks, and `set_thinking_level` changes it between prompts.
 
-From version 0.10.0 on, `rewind(1, false)` goes back to before the last message, with the files, and `earlier_messages()` lists where you can go. `fork()` saves a copy of the conversation, `save_session(Some("name"))` saves this one, and `sessions()`, `search_sessions("words")` and `resume_session("name")` find it again. `export_markdown()` gives the conversation as a document.
+From version 0.10.0 on, `rewind(1, false)` goes back to before the last message, with the files, and `earlier_messages()` lists where you can go. `fork()` saves a copy of the conversation, `save_session(Some("name"))` saves this one, and `sessions()`, `search_sessions("words")` and `resume_session("name")` find it again. `export_markdown()` gives the conversation as a document. From version 0.11.0 on, `pin_session`, `archive_session`, `delete_session` and `move_session` keep the saved ones in order.
 
 From version 0.10.0 on, the model can also [try web apps in a browser](../docs/#trying-web-apps), here and in the Node.js and Python packages. Nobody may be there to answer its question about `localhost`, so allow it in the settings.
 
@@ -64,7 +64,7 @@ From version 0.10.0 on, `note_usage(true)` on the builder adds what your program
 
 From version 0.11.0 on, `suggest(&cursor)` suggests code at the cursor of an editor. Choose the model with `suggestion_model("deepseek/deepseek-flash")` on the builder, or in the settings.
 
-From version 0.11.0 on, `.folder("../api")` on the builder lets a session [work in another folder too](../docs/#work-in-several-folders), and `add_folder` adds one between prompts. `on_task_end(|task| …)` tells you when a background command of the model has ended.
+From version 0.11.0 on, `.folder("../api")` on the builder lets a session [work in another folder too](../docs/#work-in-several-folders), and `add_folder` and `remove_folder` change them between prompts. `on_task_end(|task| …)` tells you when a background command of the model has ended.
 
 From version 0.11.0 on, `.file_rule(FileRule::new("secrets/", FileAccess::None)?)` on the builder keeps [files from the agent](../docs/#files-to-leave-alone), with its subagents and commands.
 

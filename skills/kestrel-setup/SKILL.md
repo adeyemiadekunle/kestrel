@@ -94,7 +94,7 @@ Other events are `PreToolUse`, `PrePrompt`, `TurnFinished`, `SessionStart`, `Ses
 
 Add `required = true` to a hook that guards something, so that nothing goes through if the hook itself fails.
 
-**More folders**: `folders = ["../api"]` lets every session work in another folder too. The user can type `/add-dir ../api` for one session. This gives Kestrel more to change, so set it only if the user agrees.
+**More folders**: `folders = ["../api"]` lets every session work in another folder too. The user can type `/add-dir ../api` for one session, or `/add-dir --project ../api` for all of this project. This gives Kestrel more to change, so set it only if the user agrees.
 
 **The sandbox** keeps commands in the project. `sandbox_writable = ["~/.gradle"]` lets them write to another folder, `sandbox_readable = ["~/.ssh"]` lets them read a folder with keys (`"~/Library/Keychains"` for the macOS Keychain), and `sandbox_localhost = true` lets tests start a server on macOS. These loosen a protection, so set them only if the user agrees.
 

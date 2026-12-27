@@ -9,6 +9,7 @@ const path = require("node:path");
 const test = require("node:test");
 const { changedLines } = require("../src/changes.js");
 const { Chat } = require("../src/chat.js");
+const { chooseChat } = require("../src/chats.js");
 const { Connection } = require("../src/connection.js");
 const { placeIn, placeOf, readLink } = require("../src/places.js");
 const { findProgram } = require("../src/program.js");
@@ -315,6 +316,51 @@ test("it is told why Kestrel ended", async (t) => {
   await assert.rejects(missing.initialize("0"), /ENOENT/);
 });
 
+test("earlier chats can be renamed, archived, brought back and deleted", async (t) => {
+  const { chat, connection, cwd } = await chatWith(t, () => ({ content: "Done." }));
+  await chat.start();
+  await chat.send("first");
+  const { id } = chat;
+  chat.close();
+
+  const on = {};
+  const list = { show() {}, dispose() {}, selectedItems: [] };
+  for (const name of ["TriggerButton", "TriggerItemButton", "Accept", "Hide"]) {
+    list[`onDid${name}`] = (listener) => (on[name] = listener);
+  }
+  const window = {
+    createQuickPick: () => list,
+    showInputBox: async () => "Mine",
+    showWarningMessage: async (_text, _how, yes) => yes,
+  };
+  const chosen = chooseChat({ window, ThemeIcon: class {} }, connection, cwd, "another");
+  const shows = async (...labels) => {
+    const now = () => list.items?.map(({ label }) => label).join();
+    for (let i = 0; i < 200 && now() !== labels.join(); i++) await new Promise((done) => setTimeout(done, 50));
+    assert.equal(now(), labels.join());
+  };
+  const press = (tooltip) => {
+    const item = list.items[0];
+    on.TriggerItemButton({ item, button: item.buttons.find((button) => button.tooltip === tooltip) });
+  };
+  await shows("first");
+  press("Rename");
+  await shows("Mine");
+  press("Archive");
+  await shows();
+  on.TriggerButton();
+  await shows("Mine");
+  press("Bring back");
+  await shows();
+  on.TriggerButton();
+  await shows("Mine");
+  list.selectedItems = [list.items[0]];
+  press("Delete");
+  await shows();
+  on.Accept();
+  assert.equal((await chosen).sessionId, id);
+});
+
 test("only a full path is started, wherever a project puts a program", (t) => {
   const [home, project] = [folder(t), folder(t)];
   const { platform } = process;
@@ -345,7 +391,9 @@ test("a chat works in the other folders of the window too", async (t) => {
   const chat = new Chat(connection, cwd, [other]);
   await chat.start();
   await chat.send("Read it", [{ path: file }]);
-  assert.ok(asked[0].messages.at(-1).content.includes(file), asked[0].messages.at(-1).content);
+  // The model gets paths with `/`, also on Windows.
+  const { content } = asked[0].messages.at(-1);
+  assert.ok(content.includes(file.replaceAll("\\", "/")), content);
   assert.match(JSON.stringify(asked[1].messages), /from the other folder/);
   // It is opened again without being told of them by Kestrel.
   chat.close();

@@ -48,6 +48,10 @@ pub struct SessionInfo {
     pub modified: SystemTime,
     /// Whether it was kept as it was, while the conversation went on elsewhere.
     pub is_copy: bool,
+    /// Whether the user wants it at the top of the list.
+    pub pinned: bool,
+    /// Whether the user took it out of the list.
+    pub archived: bool,
 }
 
 impl std::fmt::Display for SessionInfo {
@@ -56,8 +60,9 @@ impl std::fmt::Display for SessionInfo {
         let clean = crate::policy::visible;
         write!(
             f,
-            "{:<13} {}{}  ({}, {})",
+            "{:<13} {}{}{}  ({}, {})",
             age(self.modified),
+            if self.pinned { "pinned: " } else { "" },
             if self.is_copy { "copy: " } else { "" },
             clean(&self.title),
             clean(&self.model),
@@ -82,16 +87,24 @@ fn age(time: SystemTime) -> String {
 /// The numbered list of sessions that `--resume` and `/sessions` show.
 pub fn session_list(workspace_root: &Path) -> Result<Option<String>> {
     let sessions = Session::overview(workspace_root)?;
-    let lines = sessions.iter().take(20).enumerate();
-    let mut lines: Vec<_> = lines
-        .map(|(i, session)| format!("{:>3}. {session}", i + 1))
-        .collect();
-    if sessions.len() > lines.len() {
-        lines.push(format!("     and {} older", sessions.len() - lines.len()));
-    }
-    Ok((!lines.is_empty()).then(|| lines.join("\n")))
+    let numbers = sessions.iter().enumerate();
+    Ok(numbered(numbers.map(|(i, s)| format!("{:>3}. {s}", i + 1))))
 }
 
+/// The list of the sessions that were archived. They have no numbers, but names and IDs.
+pub fn archived_list(workspace_root: &Path) -> Result<Option<String>> {
+    let sessions = Session::archived(workspace_root)?;
+    Ok(numbered(sessions.iter().map(|s| format!("  {s}"))))
+}
+
+fn numbered(all: impl ExactSizeIterator<Item = String>) -> Option<String> {
+    let count = all.len();
+    let mut lines: Vec<_> = all.take(20).collect();
+    if count > lines.len() {
+        lines.push(format!("     and {} older", count - lines.len()));
+    }
+    (!lines.is_empty()).then(|| lines.join("\n"))
+}
 /// The numbered list of sessions in which all of these words were said, or that have them in their
 /// name. The numbers are those of [`session_list`].
 pub fn search_list(workspace_root: &Path, words: &str) -> Result<Option<String>> {
@@ -175,6 +188,18 @@ pub struct Session {
     /// Whether it was kept as it was, while the conversation went on elsewhere.
     #[serde(default)]
     pub is_copy: bool,
+    /// Whether the user wants it at the top of the list.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pinned: bool,
+    /// Whether the user took it out of the list. The next message brings it back.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub archived: bool,
+    /// How much the model thinks, if the user chose that for this session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking: Option<crate::llm::thinking::ThinkingLevel>,
+    /// The project it was in before, until the model has heard of that.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) moved_from: Option<PathBuf>,
     /// The user's messages in order, also those that a summary has replaced.
     #[serde(default)]
     pub(crate) own: Vec<OwnMessage>,
@@ -297,6 +322,7 @@ impl Session {
 
     /// Notes that the last message is the user's, and which turn it started.
     pub(crate) fn note_own(&mut self, turn: Option<usize>) {
+        self.archived = false;
         if let Some(text) = self.messages.last().and_then(own_text) {
             let hash = hash_of(text);
             self.own.push(OwnMessage {
@@ -374,6 +400,7 @@ impl Session {
         Self {
             id,
             is_copy: true,
+            pinned: false,
             ..self.clone()
         }
     }
@@ -439,7 +466,8 @@ impl Session {
         let sessions = Self::by_time(workspace_root)?;
         let mut sessions = sessions
             .iter()
-            .filter_map(|(_, id)| Self::load(workspace_root, id).ok());
+            .filter_map(|(_, id)| Self::load(workspace_root, id).ok())
+            .filter(|session| !session.archived);
         Ok(sessions.find(|s| s.has_messages() || s.after_clear))
     }
 
@@ -485,6 +513,10 @@ impl Session {
             name: None,
             folders: Vec::new(),
             is_copy: false,
+            pinned: false,
+            archived: false,
+            thinking: None,
+            moved_from: None,
             own: Vec::new(),
         }
     }
@@ -503,8 +535,23 @@ impl Session {
         })
     }
 
-    /// The sessions of this project in which something was said, the last used first.
+    /// The sessions of this project in which something was said: those that are pinned, and then the
+    /// others, the last used first. Those that were archived are not there.
     pub fn overview(workspace_root: &Path) -> Result<Vec<SessionInfo>> {
+        let mut found = Self::infos(workspace_root)?;
+        found.retain(|session| !session.archived);
+        found.sort_by_key(|session| !session.pinned);
+        Ok(found)
+    }
+
+    /// The sessions of this project that were archived, the last used first.
+    pub fn archived(workspace_root: &Path) -> Result<Vec<SessionInfo>> {
+        let mut found = Self::infos(workspace_root)?;
+        found.retain(|session| session.archived);
+        Ok(found)
+    }
+
+    fn infos(workspace_root: &Path) -> Result<Vec<SessionInfo>> {
         let mut found = Vec::new();
         for (modified, id) in Self::by_time(workspace_root)? {
             let Ok(session) = Self::load(workspace_root, &id) else {
@@ -518,6 +565,8 @@ impl Session {
                     turns: session.turns_completed,
                     modified,
                     is_copy: session.is_copy,
+                    pinned: session.pinned,
+                    archived: session.archived,
                 });
             }
         }
@@ -768,12 +817,21 @@ impl OpenSession {
     /// `None` if another program has it open. Two that save the same one would lose the turns of
     /// each other.
     pub fn claim(workspace_root: &Path, id: &str) -> Option<std::sync::Arc<Self>> {
+        Self::take(workspace_root, id, true)
+    }
+
+    /// The same, but also `None` if this program has it open itself.
+    pub fn claim_unused(workspace_root: &Path, id: &str) -> Option<std::sync::Arc<Self>> {
+        Self::take(workspace_root, id, false)
+    }
+
+    fn take(workspace_root: &Path, id: &str, again: bool) -> Option<std::sync::Arc<Self>> {
         type Known = BTreeMap<(PathBuf, String), std::sync::Weak<OpenSession>>;
         static OPEN: std::sync::Mutex<Known> = std::sync::Mutex::new(BTreeMap::new());
         let mut open = OPEN.lock().unwrap();
         let key = (workspace_root.to_path_buf(), id.to_string());
         if let Some(known) = open.get(&key).and_then(std::sync::Weak::upgrade) {
-            return Some(known);
+            return again.then_some(known);
         }
         let lock = Session::check_id(id)
             .ok()

@@ -9,9 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - **Work in several folders in one session**, such as a website and the service behind it: `kestrel --add-dir ../api`, `/add-dir ../api`, or `folders` in your settings. Kestrel reads, searches, changes and checks files there, runs commands, and takes changes back, with the same permissions as in the project. [How it works](README.md#work-in-several-folders).
+  - `/add-dir --project ../api` adds it to every session of the project, and `/remove-dir` takes one away. A session has its folders again when you go on with it.
   - Your home folder and folders with keys cannot be added, and a project cannot add any by itself.
   - VS Code uses all folders of the window. `kestrel acp` takes `additionalDirectories` from other editors.
-  - Python and Node.js: `folders`. Rust: `folder` and `add_folder`. The GitHub Action: the input `folders`. `kestrel serve`: `--add-dir`.
+  - Python and Node.js: `folders`. Rust: `folder`, `add_folder` and `remove_folder`. Python has the last two too, and Node.js `addFolder` and `removeFolder`. The GitHub Action: the input `folders`. `kestrel serve`: `--add-dir`.
+- **Keep your sessions in order**: pin one to the top of the list, archive it, delete it for good, or move it to another project. [How it works](README.md#keep-sessions-in-order).
+  - The terminal has `/pin` and `/archive`, and `kestrel sessions` also has `pin`, `archive`, `archived`, `delete` and `move`. An archived session is no longer in the list, and the next message in it brings it back.
+  - VS Code: buttons in the list of earlier chats, to rename, archive and delete them. Other editors can do this too if they support it, as `kestrel acp` takes `session/set_title`, `session/delete`, and the draft of `session/archive`.
+  - Python, Node.js and Rust: `pin_session`, `archive_session`, `delete_session` and `move_session`, with the names of each language. `kestrel serve`: `session.pin`, `session.archive`, `session.delete` and `session.move`.
+- **A session remembers how much the model should think**, if you chose that for it with `/thinking`, in an editor, or in a program.
 - **Five more events for hooks**: `PermissionRequest`, which can allow or refuse something in your place, `PreCompact`, `SubagentFinished`, `TaskFinished` and `SessionEnd`. [All of them, and how to write a hook](README.md#hooks).
   - They work wherever Kestrel does. A hook cannot allow what an administrator wants you to be asked about.
 - **Kestrel tells you when a background command has ended**, also while it waits for your next message. In the terminal, you get a notification if you do something else. The model hears of it with your next message, so this costs nothing.
@@ -57,7 +63,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - If a certificate is not trusted, Kestrel says what to do in a [company network](README.md#in-a-company-network). It told you to check your connection before.
+- `kestrel sessions rename` no longer moves the session to the top of the list, and says so if the session is open elsewhere, where the name got lost.
 - The model was never told which subagents are in your settings, so it only used them by chance.
+- On Windows, Stop took effect only once the model had answered, if it runs on your computer (Ollama, llama.cpp, LM Studio) or has an address that starts with `http://`. It now works at once, as on macOS and Linux.
+  - On all systems, Stop also no longer waits for a server that cannot be reached. This is fixed in all packages, and for custom tools with such an address too. WebAssembly never had it, as the page itself asks the model.
 - On Linux, a background command in the sandbox, such as a development server, was ended as soon as Kestrel had answered, and so was a language server.
   - This happened where each answer has a thread of its own, as in editors, and is fixed in all packages. macOS and Windows never had it.
 - In Rust, a subagent that a program adds comes before one of the same name in the settings.

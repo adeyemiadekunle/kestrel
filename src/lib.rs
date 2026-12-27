@@ -72,6 +72,7 @@ pub mod images;
 mod instructions;
 pub mod intel;
 pub mod llm;
+pub mod manage_sessions;
 pub mod managed;
 pub(crate) mod markdown;
 pub mod mcp;

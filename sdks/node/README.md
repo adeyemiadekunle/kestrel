@@ -122,6 +122,8 @@ console.log(await client.exportMarkdown()); // the conversation as a document
 
 `client.messages()` lists the messages you can go back to. `rewind(1, { keepFiles: true })` leaves the files as they are.
 
+From version 0.11.0 on, `pinSession`, `archiveSession`, `deleteSession` and `moveSession` take the ID or name of a saved session, and `client.sessions("", { archived: true })` lists the archived ones.
+
 ## What it has used and cost
 
 This needs Kestrel 0.10.0. `client.usageReport({ days: 7 })` adds up what Kestrel has used on this computer, by model, project and day, with your own programs. `onlyHere: true` leaves the other projects out:
@@ -151,6 +153,8 @@ const client = await KestrelClient.connect({
 ```
 
 The model hears of it with the next prompt. Over HTTP, start the daemon with `--add-dir ../api`. It cannot tell you when a command ends.
+
+`addFolder` and `removeFolder` change the folders between prompts.
 
 ## Suggest code at a cursor
 

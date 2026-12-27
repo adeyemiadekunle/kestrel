@@ -142,6 +142,10 @@ export interface SessionSummary {
   modified: string;
   /** Whether it was kept as it was, while the conversation went on elsewhere. */
   is_copy: boolean;
+  /** Whether it is at the top of the list. From Kestrel 0.11.0 on. */
+  pinned?: boolean;
+  /** From Kestrel 0.11.0 on. */
+  archived?: boolean;
   /** What was said around the first word of the query. */
   excerpt: string | null;
 }
@@ -369,7 +373,19 @@ export class KestrelClient {
   /** Saves this session in the project, with a name if you give one, and returns its ID. */
   save(name?: string): Promise<string>;
   /** The saved sessions, the last used first, or those in which all words of `query` were said. */
-  sessions(query?: string): Promise<SessionSummary[]>;
+  sessions(query?: string, opts?: { archived?: boolean }): Promise<SessionSummary[]>;
+  /** Puts a saved session at the top of the list, or no longer. Returns what it is about. */
+  pinSession(session: string, on?: boolean): Promise<string>;
+  /** Takes a saved session out of the list, or brings it back. Returns what it is about. */
+  archiveSession(session: string, on?: boolean): Promise<string>;
+  /** Deletes a saved session for good. Not this one, or one that is open elsewhere. */
+  deleteSession(session: string): Promise<void>;
+  /** Moves a saved session to another project, and returns its ID there. Files stay where they are. */
+  moveSession(session: string, folder: string): Promise<string>;
+  /** Lets the model work in another folder too. Returns all that were added. */
+  addFolder(folder: string): Promise<string[]>;
+  /** Leaves a folder that was added. Returns the others. */
+  removeFolder(folder: string): Promise<string[]>;
   /** What Kestrel has used and cost on this computer, in the last 30 days unless you say more. */
   usageReport(opts?: { days?: number; onlyHere?: boolean }): Promise<UsageReport>;
   /** Suggests code at the cursor, with the `suggestionModel`. It works during a prompt too. */

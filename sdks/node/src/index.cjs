@@ -470,8 +470,32 @@ class KestrelClient {
     return (await this.rpc("session.save", { name })).session_id;
   }
 
-  async sessions(query) {
-    return (await this.rpc("session.list", { query })).sessions;
+  async sessions(query, opts = {}) {
+    return (await this.rpc("session.list", { query, archived: opts.archived ?? false })).sessions;
+  }
+
+  async pinSession(session, on = true) {
+    return (await this.rpc("session.pin", { session, on })).title;
+  }
+
+  async archiveSession(session, on = true) {
+    return (await this.rpc("session.archive", { session, on })).title;
+  }
+
+  async deleteSession(session) {
+    await this.rpc("session.delete", { session });
+  }
+
+  async moveSession(session, folder) {
+    return (await this.rpc("session.move", { session, folder })).session_id;
+  }
+
+  async addFolder(folder) {
+    return (await this.rpc("session.add_folder", { folder })).folders;
+  }
+
+  async removeFolder(folder) {
+    return (await this.rpc("session.remove_folder", { folder })).folders;
   }
 
   async usageReport(opts = {}) {

@@ -45,6 +45,10 @@ A `?` marks what you can leave out.
 | `session.save` | `name?` | `session_id`, `name` |
 | `session.resume` | `session`: its ID or name | `session_id`, `title` |
 | `session.export` | | `markdown` |
+| `session.pin`, `session.archive` | `session`: its ID or name, `on?` (default true) | `title`. From version 0.11.0 on |
+| `session.delete` | `session`: any but the open one | From version 0.11.0 on |
+| `session.move` | `session`: any but the open one, `folder`: the other project | `session_id` there. From version 0.11.0 on |
+| `session.add_folder`, `session.remove_folder` | `folder` | `folders`: those besides the project. From version 0.11.0 on |
 | `codemode.exec` | `code`, `dry_run?`, `atomic?` | `content`, `is_error` |
 
 `usage` and `estimated_cost_usd` count the whole session. Kestrel saves a session only if you ask for it with `session.save` or `session.fork`, and keeps it up to date when you go on with another one. `session.set_execution_mode` does nothing any more, and is only there for old programs.
@@ -55,7 +59,7 @@ A `?` marks what you can leave out.
 |---|---|---|
 | `harness.info` | | `version`, `session_id`, `model`, `permission_mode`, `workspace`, `administrator_rules` (one line for each), and from version 0.11.0 on `reports_to` (where [reports](https://github.com/adeyemiadekunle/kestrel#reports-for-your-company) go, or `null`) |
 | `models.list` | `provider?` | `models` |
-| `session.list` | `query?`: words that were said | `sessions`: the saved ones, each with `session_id`, `title`, `model`, `turns_completed`, `modified`, `is_copy`, `excerpt` |
+| `session.list` | `query?`: words that were said, `archived?`: only the archived ones, from version 0.11.0 on | `sessions`: the saved ones, each with `session_id`, `title`, `model`, `turns_completed`, `modified`, `is_copy`, `excerpt`, and from version 0.11.0 on `pinned` and `archived` |
 | `usage.report` | `days?` (default 30, up to 366), `here?`: only this project | `total`, `sessions`, and `by_model`, `by_project` and `by_day` with a `name`, `requests`, tokens and `cost_usd` |
 | `code.suggest` | `before`, `after?`: the text of the file on both sides of the cursor, `path?`, `others?`: parts of other files as `{"path", "text"}` | `text` to insert, or null, `cost_usd`, `model`. From version 0.11.0 on. It needs a [`suggestion_model`](../docs/#suggestions-while-you-type), and does not wait for a running turn |
 | `skills.list` | `query?` | `skills` |

@@ -87,12 +87,13 @@ Add `--json-events` for output that other programs can read, or `--image shot.pn
 | `/sessions`, `/resume <number>` | List earlier sessions, and go on with one. `/sessions <words>` finds those in which the words were said |
 | `/rewind`, `/rewind <number>` | List your messages, and go back to before one. Its text is in the input box again, to change and send |
 | `/fork`, `/rename <name>` | Keep a copy of the conversation as it is, or give the session a name |
+| `/pin`, `/archive` | [Keep this session at the top of the list](#keep-sessions-in-order), or take it out of the list, from version 0.11.0 on |
 | `/export <file>` | Write the conversation to a Markdown file |
 | `Ctrl+G` or `/edit` | Write the message in your editor, the one in `$VISUAL` or `$EDITOR` |
 | `!<command>` | Run a command yourself. The model sees it and its output with your next message |
 | `/model <model> --default` | Change the model, and keep it for the next start |
 | `/mode <mode>` | Change what Kestrel may do |
-| `/add-dir <folder>` | [Work in another folder too](#work-in-several-folders), or list those you added, from version 0.11.0 on |
+| `/add-dir <folder>` | [Work in another folder too](#work-in-several-folders), or list those you added, from version 0.11.0 on. `/remove-dir <folder>` leaves one |
 | `/limit <dollars>` | Stop when this session has cost that much; `/limit off` removes the limit |
 | `/theme`, `/theme <name>` | List the [colors](#colors), or change them, from version 0.11.0 on |
 | `/usage`, `/usage <days>` | Show what all sessions on this computer have used and cost |
@@ -116,6 +117,20 @@ When Kestrel asks for approval, `y` allows it once, `a` for this session, `s` sa
 
 `/rewind`, `/fork`, `/rename`, `/export`, `/edit`, `kestrel sessions search` and `!<command>` are new in version 0.10.0.
 
+### Keep sessions in order
+
+From version 0.11.0 on, `kestrel sessions` does more than list them. Each of these takes the number, the name or the ID of a session:
+
+| | |
+|---|---|
+| `kestrel sessions pin 3` | Keeps it at the top of the list |
+| `kestrel sessions archive 3` | Takes it out of the list. The next message in it brings it back |
+| `kestrel sessions archived` | Lists the archived ones |
+| `kestrel sessions delete 3` | Deletes it for good, after asking you |
+| `kestrel sessions move 3 ../api` | Moves it to another project. Your files stay where they are, so `/undo` cannot take back what was done before |
+
+`pin` and `archive` go back with `--undo`. A session that is open somewhere has to be closed first. In the terminal app, `/pin` and `/archive` are for the session you are in, or for another one by its number.
+
 ### Colors
 
 From version 0.11.0 on, Kestrel uses darker colors on a light background. It asks your terminal which one it has. Choose one yourself with `/theme <name>`, or `theme = "light"` in your settings:
@@ -137,11 +152,11 @@ From version 0.11.0 on, one session can work in more folders than the project, s
 kestrel --add-dir ../api --add-dir ~/shared
 ```
 
-`/add-dir ../api` adds one while you work, and `folders = ["../api"]` in your settings adds it to every session. Kestrel then reads, searches and changes files there, runs commands, checks its edits and takes them back with `/undo`, with the same permissions as in the project.
+`/add-dir ../api` adds one while you work, `/add-dir --project ../api` adds it to every session of this project, and `folders = ["../api"]` in your settings to those of all projects. `/remove-dir` takes one away. Kestrel then reads, searches and changes files there, runs commands, checks its edits and takes them back with `/undo`, with the same permissions as in the project.
 
 - Settings, hooks, skills and MCP servers only come from the project. The `AGENTS.md` of an added folder counts when the model opens a file there.
 - Your home folder and folders with keys, such as `~/.ssh`, cannot be added. A project's own `kestrel.toml` cannot add any until you run `kestrel trust` there.
-- A session that you go on with later does not get its folders back by itself. Kestrel tells you which ones there were.
+- A session that you go on with later has the folders again that you added with `/add-dir`. Kestrel tells you which ones there were if you named them in another way.
 - Subagents that work in a Git worktree of their own only have the project.
 
 In VS Code, a chat works in all folders of the window. Other editors can name more folders too, if they support it.
