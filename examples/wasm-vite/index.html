@@ -40,7 +40,8 @@
           "url": "https://kunemi.com"
         },
         "sameAs": [
-          "https://github.com/kunemi-group/kestrel"
+          "https://github.com/kunemi-group/kestrel",
+          "https://github.com/kunemi-group/kestrel-desktop"
         ]
       }
     </script>
@@ -106,6 +107,25 @@
         so nothing touches your computer. <span id="loaded"></span>
       </p>
 
+      <section class="part" id="desktop">
+        <h2>Kestrel Desktop</h2>
+        <div>
+          <p>
+            The same agent as an app for macOS, Windows and Linux. Let it work on one thing while you
+            read another, see each change beside the conversation, and go on in the terminal with the
+            same sessions.
+          </p>
+          <p><a class="action" href="https://github.com/kunemi-group/kestrel-desktop/releases/latest">Download the app</a></p>
+        </div>
+        <figure>
+          <picture>
+            <source srcset="/desktop-dark.webp" media="(prefers-color-scheme: dark)" />
+            <img src="/desktop-light.webp" width="2176" height="1280" loading="lazy" alt="Kestrel Desktop with the list of sessions, a conversation about the total in a shop's checkout, and the changed files. Kestrel asks whether it may run npm install." />
+          </picture>
+          <figcaption>Kestrel has fixed the total, and asks before it installs a package. The project is an example.</figcaption>
+        </figure>
+      </section>
+
       <section class="part">
         <h2>You stay in charge</h2>
         <dl>
@@ -161,7 +181,7 @@
             <source srcset="/vscode-dark.webp" media="(prefers-color-scheme: dark)" />
             <img src="/vscode-light.webp" width="1712" height="971" loading="lazy" alt="The chat beside the code. Kestrel has added a function, shown next to the file as it was before, and asks whether it may run the tests." />
           </picture>
-          <figcaption>Kestrel shows its change, and asks before it runs the tests. This is Antigravity, an editor made from VS Code, with the chat as it looks from version 0.11.0 on.</figcaption>
+          <figcaption>Kestrel shows its change, and asks before it runs the tests. This is Antigravity, an editor made from VS Code, with the chat of version 0.11.0.</figcaption>
         </figure>
       </section>
 
@@ -197,7 +217,12 @@
       <section class="part" id="install">
         <h2>Install Kestrel</h2>
         <div>
-          <h3>macOS and Linux</h3>
+          <h3>Desktop app</h3>
+          <p>
+            <a href="https://github.com/kunemi-group/kestrel-desktop/releases/latest">Download it</a> for macOS,
+            Windows or Linux. It has Kestrel built in. <a href="./docs/#desktop-app">Open it the first time</a>
+          </p>
+          <h3>Terminal, on macOS and Linux</h3>
           <div class="command">
             <code>curl -fsSL https://raw.githubusercontent.com/<wbr>kunemi-group/<wbr>kestrel/<wbr>main/<wbr>scripts/<wbr>install.sh | sh</code>
             <button type="button" class="copy">Copy</button>
