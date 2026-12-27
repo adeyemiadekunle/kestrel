@@ -2,6 +2,7 @@ import init, { WasmHarness } from "@kestrel-code/wasm";
 import wasmUrl from "@kestrel-code/wasm/kestrel_wasm_bg.wasm?url";
 import { Agent, type Listener } from "./agent.ts";
 import { demoModel } from "./demo-model.ts";
+import { showDownload } from "./download.ts";
 import { providerModel, readyProviders, THINKING_LEVELS, type Model } from "./models.ts";
 import * as openRouter from "./openrouter.ts";
 import { PROJECT } from "./project.ts";
@@ -439,6 +440,7 @@ $("terminal").addEventListener("click", (event) => {
   const selecting = getSelection()?.toString();
   if (!selecting && !(event.target as Element).closest("a, button, summary")) input.focus();
 });
+void showDownload($("download"), $("other-files"));
 for (const button of document.querySelectorAll<HTMLElement>(".copy")) {
   const command = button.previousElementSibling as HTMLElement;
   button.addEventListener("click", async () => {
