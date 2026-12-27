@@ -591,7 +591,12 @@ impl HeadlessHarness {
 
     /// Lets the session work in another folder too, from the next turn on. Returns where it is.
     pub fn add_folder(&mut self, folder: impl AsRef<Path>) -> Result<PathBuf> {
-        self.inner.policy.add_folder(folder.as_ref())
+        self.inner.add_folder(folder.as_ref())
+    }
+
+    /// Leaves a folder that was added. Returns whether it was there.
+    pub fn remove_folder(&mut self, folder: impl AsRef<Path>) -> bool {
+        self.inner.remove_folder(folder.as_ref())
     }
 
     /// The folders that the session works in besides the workspace.
@@ -833,6 +838,34 @@ impl HeadlessHarness {
     /// The saved sessions of this project, the last used first.
     pub fn sessions(&self) -> Result<Vec<SessionInfo>> {
         Session::overview(&self.inner.policy.workspace_root)
+    }
+
+    /// The saved sessions of this project that were archived. [`Self::sessions`] leaves them out.
+    pub fn archived_sessions(&self) -> Result<Vec<SessionInfo>> {
+        Session::archived(&self.inner.policy.workspace_root)
+    }
+
+    /// Puts a saved session at the top of the list, or no longer, by its ID or name. Returns what it
+    /// is about.
+    pub fn pin_session(&mut self, session: &str, on: bool) -> Result<String> {
+        self.inner.pin_session(session, on)
+    }
+
+    /// Takes a saved session out of the list, or brings it back. The next message in it does that
+    /// too.
+    pub fn archive_session(&mut self, session: &str, on: bool) -> Result<String> {
+        self.inner.archive_session(session, on)
+    }
+
+    /// Deletes a saved session for good. Not this one, or one that is open elsewhere.
+    pub fn delete_session(&mut self, session: &str) -> Result<()> {
+        self.inner.delete_session(session)
+    }
+
+    /// Moves a saved session to another project, and returns its ID there. Files stay where they
+    /// are. Not this session, or one that is open elsewhere.
+    pub fn move_session(&mut self, session: &str, folder: impl AsRef<Path>) -> Result<String> {
+        self.inner.move_session(session, folder.as_ref())
     }
 
     /// The saved sessions in which all of these words were said.

@@ -109,6 +109,9 @@ pub struct HarnessConfig {
     /// Other folders to work in like in the project, such as `../shared`.
     #[serde(default)]
     pub folders: Vec<String>,
+    /// Folders to work in too, each for one project.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub project_folders: Vec<ProjectFolder>,
     /// Folders outside of the project that commands may write to, such as `~/.gradle`.
     #[serde(default)]
     pub sandbox_writable: Vec<String>,
@@ -260,6 +263,7 @@ impl Default for HarnessConfig {
             sandbox_mode: SandboxMode::Auto,
             sandbox_passthrough_env: Vec::new(),
             folders: Vec::new(),
+            project_folders: Vec::new(),
             sandbox_writable: Vec::new(),
             sandbox_readable: Vec::new(),
             sandbox_localhost: false,
@@ -313,6 +317,8 @@ struct PartialHarnessConfig {
     sandbox_passthrough_env: Vec<String>,
     #[serde(default)]
     folders: Vec<String>,
+    #[serde(default)]
+    project_folders: Vec<ProjectFolder>,
     #[serde(default)]
     sandbox_writable: Vec<String>,
     #[serde(default)]
@@ -454,6 +460,7 @@ impl PartialHarnessConfig {
             sandbox_mode: _,
             sandbox_passthrough_env: _,
             folders: _,
+            project_folders: _,
             sandbox_writable: _,
             sandbox_readable: _,
             sandbox_localhost: _,
@@ -559,6 +566,9 @@ impl PartialHarnessConfig {
         ] {
             let folders = std::mem::take(folders).into_iter();
             ignored.extend(folders.map(|folder| format!("{label}: {folder}")));
+        }
+        for added in std::mem::take(&mut self.project_folders) {
+            ignored.push(format!("project_folders: {}", added.folder.display()));
         }
         let localhost = &mut self.sandbox_localhost;
         if localhost
@@ -932,6 +942,7 @@ impl HarnessConfig {
             self.sandbox_passthrough_env = parsed.sandbox_passthrough_env;
         }
         self.folders.extend(parsed.folders);
+        self.project_folders.extend(parsed.project_folders);
         self.sandbox_writable.extend(parsed.sandbox_writable);
         self.sandbox_readable.extend(parsed.sandbox_readable);
         if let Some(localhost) = parsed.sandbox_localhost {
@@ -1042,6 +1053,15 @@ impl HarnessConfig {
                 && text(old, "project") == project.as_deref()
                 && exact == rule.exact
         })
+    }
+
+    /// Lets every session of a project work in another folder too.
+    pub fn add_project_folder(path: &Path, added: &ProjectFolder) -> Result<()> {
+        put_in_list(path, "project_folders", added, |old| added.is_same(old))
+    }
+
+    pub fn remove_project_folder(path: &Path, added: &ProjectFolder) -> Result<bool> {
+        remove_from_list(path, "project_folders", |old| added.is_same(old))
     }
 
     /// Lets a website be opened without asking, in all projects.
@@ -1511,6 +1531,20 @@ fn write_document(path: &Path, doc: &toml_edit::DocumentMut) -> Result<()> {
 
 fn text<'a>(item: &'a dyn toml_edit::TableLike, key: &str) -> Option<&'a str> {
     item.get(key)?.as_str()
+}
+
+/// A folder that the sessions of one project work in too.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectFolder {
+    pub project: PathBuf,
+    pub folder: PathBuf,
+}
+
+impl ProjectFolder {
+    fn is_same(&self, old: &dyn toml_edit::TableLike) -> bool {
+        text(old, "project") == Some(&self.project.to_string_lossy())
+            && text(old, "folder") == Some(&self.folder.to_string_lossy())
+    }
 }
 
 /// Puts an entry in a list of the settings file, in place of those that are the `same`. A list can

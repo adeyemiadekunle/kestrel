@@ -1134,3 +1134,59 @@ fn the_user_sees_what_changes_in_a_file_before_allowing_it() {
     let (out, asked, _) = change(&yes, "write_file", hook);
     assert!(out.is_error && asked.is_empty(), "{asked:?}");
 }
+
+#[test]
+fn an_editor_can_rename_archive_and_delete_sessions() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut editor = Editor::new(|_, _| Message::assistant_text("done"));
+    let (_, hello) = editor.reply("initialize", json!({ "protocolVersion": 1 }));
+    let can = &hello["result"]["agentCapabilities"]["sessionCapabilities"];
+    assert!(
+        can["delete"].is_object() && can["title"].is_object(),
+        "{can}"
+    );
+    let mut open = Vec::new();
+    for text in ["first", "second"] {
+        let id = editor.open(dir.path());
+        let sent = editor.prompt(&id, text);
+        editor.until(|m| m["id"] == sent && m["method"].is_null());
+        open.push(id);
+    }
+    let titles = |editor: &mut Editor, archived: &str| -> Vec<String> {
+        let params = json!({ "cwd": dir.path(), "archived": archived });
+        let (_, list) = editor.reply("session/list", params);
+        let all = list["result"]["sessions"].as_array().unwrap().clone();
+        let title = |s: &Value| s["title"].as_str().unwrap().to_string();
+        all.iter().map(title).collect()
+    };
+    let id = json!({ "sessionId": open[0] });
+    let title = |title: &str| json!({ "sessionId": open[0], "title": title });
+    let (_, named) = editor.reply("session/set_title", title(" Mine  now "));
+    assert_eq!(named["result"]["title"], "Mine now");
+    assert!(editor.reply("session/set_title", title(" ")).1["error"].is_object());
+
+    assert_eq!(
+        editor.reply("session/archive", id.clone()).1["result"],
+        json!({})
+    );
+    assert_eq!(titles(&mut editor, "exclude"), ["second"]);
+    assert_eq!(titles(&mut editor, "only"), ["Mine now"]);
+    assert_eq!(titles(&mut editor, "include").len(), 2);
+    // Archiving has closed it, and it can still be renamed.
+    let (_, named) = editor.reply("session/set_title", title("Yours"));
+    assert_eq!(named["result"]["title"], "Yours");
+    editor.reply("session/unarchive", id);
+
+    let empty = editor.open(dir.path());
+    editor.reply("session/delete", json!({ "sessionId": empty }));
+    let sent = editor.prompt(&empty, "hello");
+    let gone = editor.until(|m| m["id"] == sent && m["method"].is_null());
+    assert!(gone.last().unwrap()["error"].is_object(), "{gone:?}");
+
+    // One that is open, or that is not there, can be deleted too.
+    for id in [open[1].as_str(), open[1].as_str(), "sess-none"] {
+        let (_, gone) = editor.reply("session/delete", json!({ "sessionId": id }));
+        assert_eq!(gone["result"], json!({}), "{gone}");
+    }
+    assert_eq!(titles(&mut editor, "include"), ["Yours"]);
+}

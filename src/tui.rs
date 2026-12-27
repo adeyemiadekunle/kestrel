@@ -346,6 +346,7 @@ const COMMANDS: &[(&str, &str)] = &[
         "Show what all sessions have used and cost: /usage <days>",
     ),
     ("/add-dir", "Work in another folder too: /add-dir <folder>"),
+    ("/remove-dir", "Leave a folder that you added"),
     (
         "/limit",
         "Stop when this session has cost that much: /limit <dollars>",
@@ -370,6 +371,14 @@ const COMMANDS: &[(&str, &str)] = &[
     ),
     ("/fork", "Keep a copy of the conversation as it is now"),
     ("/rename", "Give this session a name: /rename <name>"),
+    (
+        "/pin",
+        "Keep this session at the top of the list, or /pin <number>",
+    ),
+    (
+        "/archive",
+        "Take this session out of the list, or /archive <number>",
+    ),
     ("/export", "Write the conversation to a Markdown file"),
     ("/edit", "Write the message in your editor, as with Ctrl+G"),
     ("/theme", "Change the colors: /theme <name>, such as light"),

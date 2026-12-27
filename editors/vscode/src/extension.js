@@ -4,6 +4,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vscode = require("vscode");
 const { Chat } = require("./chat.js");
+const { chooseChat } = require("./chats.js");
 const { Connection } = require("./connection.js");
 const { placeIn, readLink } = require("./places.js");
 const { findProgram } = require("./program.js");
@@ -336,14 +337,7 @@ class ChatView {
       return;
     }
     const { cwd, id } = this.chat;
-    const { sessions } = await this.connection.request("session/list", { cwd });
-    const picks = sessions.map(({ sessionId, title, updatedAt }) => ({
-      label: title || "Without a name",
-      description: `${new Date(updatedAt).toLocaleString()}${sessionId === id ? ", open now" : ""}`,
-      sessionId,
-    }));
-    const placeHolder = picks.length ? "Go on with an earlier chat of this project" : "No earlier chats in this project";
-    const pick = await vscode.window.showQuickPick(picks, { placeHolder, matchOnDescription: true });
+    const pick = await chooseChat(vscode, this.connection, cwd, id);
     if (!pick || pick.sessionId === id || !(await this.mayLeave())) return;
     await this.open({ id: pick.sessionId, title: pick.label, folder: cwd });
     await this.focus();

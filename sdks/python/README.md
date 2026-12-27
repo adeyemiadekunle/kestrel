@@ -103,6 +103,8 @@ print(client.export_markdown())     # the conversation as a document
 
 `client.messages()` lists the messages you can go back to. `rewind(1, keep_files=True)` leaves the files as they are.
 
+From version 0.11.0 on, `pin_session`, `archive_session`, `delete_session` and `move_session` take the ID or name of a saved session, and `client.sessions(archived=True)` lists the archived ones.
+
 ## What it has used and cost
 
 This needs Kestrel 0.10.0. `client.usage_report(days=7)` adds up what Kestrel has used on this computer, by model, project and day, with your own programs. `only_here=True` leaves the other projects out:
@@ -128,6 +130,8 @@ client = KestrelClient(workspace=".", folders=["../api"], on_task_end=ended)
 ```
 
 The model hears of it with the next prompt. Over HTTP, start the daemon with `--add-dir ../api`. It cannot tell you when a command ends.
+
+`add_folder` and `remove_folder` change the folders between prompts.
 
 ## Suggest code at a cursor
 

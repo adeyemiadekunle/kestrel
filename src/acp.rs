@@ -58,6 +58,7 @@ pub fn serve(input: impl BufRead, out: impl Write + Send + 'static, open: Box<Op
         open,
         opening: Mutex::new(()),
         sessions: Mutex::default(),
+        roots: Mutex::default(),
     });
     let mut threads: Vec<std::thread::JoinHandle<()>> = Vec::new();
     for line in input.split(b'\n') {
@@ -123,6 +124,8 @@ struct Server {
     /// Projects are set up one after the other.
     opening: Mutex<()>,
     sessions: Mutex<HashMap<String, Arc<Opened>>>,
+    /// The projects that the editor has named, for the sessions that are not open.
+    roots: Mutex<HashSet<PathBuf>>,
 }
 
 /// An open session.
@@ -243,6 +246,10 @@ impl Server {
                             "resume": {},
                             "close": {},
                             "additionalDirectories": {},
+                            "delete": {},
+                            "title": {},
+                            // A draft of the protocol.
+                            "archive": {},
                         },
                     },
                     "authMethods": [],
@@ -254,6 +261,52 @@ impl Server {
                 self.open_session(params, Some(id), method == "session/load")
             }
             "session/list" => self.list(params),
+            "session/set_title" => {
+                let id = text(params, "sessionId")?;
+                let title = text(params, "title")?;
+                if title.trim().is_empty() {
+                    return Err((INVALID_PARAMS, "`title` is empty".into()));
+                }
+                let open = self.sessions.lock().unwrap().get(id).cloned();
+                let now = match open {
+                    Some(session) => {
+                        let mut harness = session.harness.lock().unwrap();
+                        let harness = harness.as_mut().ok_or_else(busy)?;
+                        crate::session_commands::rename(harness, title).map(|_| {
+                            let now = harness.session.title();
+                            let update =
+                                json!({ "sessionUpdate": "session_info_update", "title": now });
+                            self.wire.update(id, update);
+                            now
+                        })
+                    }
+                    None => Session::set_name(&self.root_of(id)?, id, title),
+                };
+                let now = now.map_err(|e| (INVALID_PARAMS, format!("{e:#}")))?;
+                Ok(json!({ "title": now }))
+            }
+            "session/archive" => {
+                let id = text(params, "sessionId")?;
+                self.change_closed(id, |root| Session::set_archived(root, id, true))
+            }
+            "session/unarchive" => {
+                let id = text(params, "sessionId")?;
+                self.change_closed(id, |root| Session::set_archived(root, id, false))
+            }
+            "session/delete" => {
+                let id = text(params, "sessionId")?;
+                match self.change_closed(id, |root| Session::delete(root, id)) {
+                    // One that is not there is as good as deleted.
+                    Err((NOT_FOUND, _)) => {
+                        // Nothing was said in it yet, so it is open, but not saved.
+                        if let Some(session) = self.sessions.lock().unwrap().remove(id) {
+                            session.control.stop();
+                        }
+                        Ok(json!({}))
+                    }
+                    done => done,
+                }
+            }
             "_kestrel/suggest" => {
                 let session = self.session(params)?;
                 let cursor = serde_json::from_value(params["cursor"].clone())
@@ -305,6 +358,7 @@ impl Server {
         if open.is_some_and(|s| s.harness.lock().unwrap().is_none()) {
             return Err(busy());
         }
+        self.roots.lock().unwrap().insert(cwd.clone());
         let folders = other_folders(params)?;
         let _one = self.opening.lock().unwrap_or_else(|e| e.into_inner());
         let earlier = earlier.map(|id| Session::load(&cwd, id));
@@ -487,7 +541,39 @@ impl Server {
         session.view.show_usage(&harness.usage());
     }
 
+    /// The project of a saved session. Its ID says nothing about that, so it is one of those that
+    /// the editor has named before.
+    fn root_of(&self, id: &str) -> std::result::Result<PathBuf, (i64, String)> {
+        let roots = self.roots.lock().unwrap();
+        let is_there = |root: &&PathBuf| Session::path_of(root, id).is_ok_and(|p| p.is_file());
+        let found = roots.iter().find(is_there).cloned();
+        found.ok_or_else(|| (NOT_FOUND, format!("there is no session {id}")))
+    }
+
+    /// Closes a session if it is open, stops what it does, and then changes what is saved.
+    fn change_closed(&self, id: &str, act: impl Fn(&Path) -> Result<()>) -> Reply {
+        let root = self.root_of(id)?;
+        if let Some(session) = self.sessions.lock().unwrap().remove(id) {
+            session.control.stop();
+        }
+        // A turn takes a moment to end, and saves the session then.
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            match act(&root) {
+                Ok(()) => return Ok(json!({})),
+                Err(e)
+                    if format!("{e:#}").starts_with(crate::manage_sessions::IS_OPEN)
+                        && std::time::Instant::now() < end =>
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+                Err(e) => return Err((INTERNAL, format!("{e:#}"))),
+            }
+        }
+    }
+
     fn list(&self, params: &Value) -> Reply {
+        let wanted = params["archived"].as_str().unwrap_or("exclude");
         let roots: HashSet<PathBuf> = match params["cwd"].as_str() {
             Some(cwd) => [PathBuf::from(cwd)].into(),
             None => {
@@ -496,11 +582,18 @@ impl Server {
             }
         };
         let mut found = Vec::new();
+        self.roots.lock().unwrap().extend(roots.iter().cloned());
         for root in roots {
-            let sessions = Session::overview(&root).unwrap_or_default();
+            let mut sessions = Vec::new();
+            if wanted != "only" {
+                sessions.extend(Session::overview(&root).unwrap_or_default());
+            }
+            if matches!(wanted, "only" | "include") {
+                sessions.extend(Session::archived(&root).unwrap_or_default());
+            }
             found.extend(sessions.into_iter().map(|session| (session, root.clone())));
         }
-        found.sort_by_key(|(session, _)| std::cmp::Reverse(session.modified));
+        found.sort_by_key(|(session, _)| (!session.pinned, std::cmp::Reverse(session.modified)));
         let sessions = found.into_iter().filter_map(|(session, root)| {
             let time = session.modified.duration_since(UNIX_EPOCH).ok()?.as_secs();
             Some(json!({
@@ -508,6 +601,7 @@ impl Server {
                 "cwd": root,
                 "title": session.title,
                 "updatedAt": iso_time(time),
+                "archived": session.archived,
             }))
         });
         Ok(json!({ "sessions": sessions.take(LISTED).collect::<Vec<_>>() }))
@@ -620,6 +714,7 @@ impl Server {
         let (rewind, rename) = (argument("/rewind"), argument("/rename"));
         let (export, usage) = (argument("/export"), argument("/usage"));
         let (compact, folder) = (argument("/compact"), argument("/add-dir"));
+        let left = argument("/remove-dir");
         let own = memory.is_some()
             || rewind.is_some()
             || rename.is_some()
@@ -629,6 +724,7 @@ impl Server {
             || thinking.is_some()
             || compact.is_some()
             || folder.is_some()
+            || left.is_some()
             || matches!(command, "/undo" | "/redo" | "/fork" | "/tokens" | "/agents");
         let result = match command {
             _ if own => {
@@ -646,6 +742,9 @@ impl Server {
                     }
                     _ if folder.is_some() => {
                         crate::session_commands::add_folder(harness, folder.unwrap_or_default())
+                    }
+                    _ if left.is_some() => {
+                        crate::session_commands::remove_folder(harness, left.unwrap_or_default())
                     }
                     _ if thinking.is_some() => {
                         let level = thinking.unwrap_or_default().trim();
