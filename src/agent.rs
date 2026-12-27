@@ -3129,13 +3129,22 @@ impl AgentHarness {
             // A summary of a few short messages can be longer than they are.
             if compacted.len() < full.len() && shorter {
                 let prev_activated = std::mem::take(&mut self.activated_skills);
+                let had_skill_index = self.skill_index_sent;
+                let had_subagent_index = self.subagent_index_sent;
                 self.session.messages = compacted;
                 self.reload_recent_files(budget, before);
                 // The summary replaced earlier harness context (skills, preferences, workspace
-                // state, indices); restore them right away so mid-turn compaction keeps them (`1a`).
+                // state, indices); restore them right away so mid-turn compaction keeps them (`1a`),
+                // without ever making a short conversation longer than `before`.
                 self.skill_index_sent = false;
                 self.subagent_index_sent = false;
-                self.add_open_work(&prev_activated);
+                self.add_open_work(&prev_activated, had_skill_index, had_subagent_index, before);
+                if self.context_tokens() > before {
+                    self.session.messages = full;
+                    self.activated_skills = prev_activated;
+                    self.skill_index_sent = had_skill_index;
+                    self.subagent_index_sent = had_subagent_index;
+                }
             }
         }
         // Nothing of the old conversation is cached any more.
@@ -3154,42 +3163,17 @@ impl AgentHarness {
 
     /// Restores active plan, running tasks, user preferences, workspace state, tool indices, and
     /// active skills onto a freshly compacted summary so mid-turn compaction never loses them (`1a`).
-    fn add_open_work(&mut self, prev_activated: &std::collections::HashSet<String>) {
+    fn add_open_work(
+        &mut self,
+        prev_activated: &std::collections::HashSet<String>,
+        had_skill_index: bool,
+        had_subagent_index: bool,
+        tokens_before: usize,
+    ) {
         let mut notes = Vec::new();
         let (saved, known) = self.memory.preferences();
         if let Some(block) = crate::context::user_preferences(saved, &self.session.messages) {
             notes.push(block);
-        }
-        let latest_prompt = self
-            .session
-            .transcript()
-            .into_iter()
-            .rev()
-            .find_map(|said| match said {
-                crate::session::Said::User(text) => Some(text),
-                _ => None,
-            })
-            .unwrap_or_default();
-        if let Some(state) = workspace_state(
-            &self.policy.workspace_root,
-            &self.policy.folders,
-            self.policy.file_rules.note(),
-            self.memory.recall(&latest_prompt, 6, &known),
-            &self.session.messages,
-        ) {
-            notes.push(state);
-        }
-        if self.catalog.get("skill_load").is_some() && !self.skill_index_sent {
-            if let Some(skill_index) = self.skills.render_prompt_index() {
-                notes.push(skill_index);
-                self.skill_index_sent = true;
-            }
-        }
-        if self.catalog.get("subagent").is_some() && !self.subagent_index_sent {
-            if let Some(index) = crate::tools::subagent_tool::index(&self.subagent_presets) {
-                notes.push(index);
-                self.subagent_index_sent = true;
-            }
         }
         let skills = self.skills.clone();
         let mut skill_bytes = 0usize;
@@ -3232,11 +3216,62 @@ impl AgentHarness {
         if !tasks.is_empty() {
             notes.push(format!("Background tasks that are running now:{tasks}"));
         }
-        let messages = &mut self.session.messages;
-        if let Some(summary) = messages.iter_mut().find(|m| m.role == Role::User) {
-            summary
-                .parts
-                .extend(notes.into_iter().map(ContentPart::text));
+        let append = |messages: &mut Vec<Message>, block: String| {
+            if let Some(summary) = messages.iter_mut().find(|m| m.role == Role::User) {
+                summary.parts.push(ContentPart::text(block));
+            }
+        };
+        for note in notes {
+            append(&mut self.session.messages, note);
+        }
+        // Only re-attach optional ambient indices/workspace state if they were already in the
+        // conversation and still leave the compacted context strictly smaller than `tokens_before`.
+        let mut optional: Vec<(String, Option<&str>)> = Vec::new();
+        let latest_prompt = self
+            .session
+            .transcript()
+            .into_iter()
+            .rev()
+            .find_map(|said| match said {
+                crate::session::Said::User(text) => Some(text),
+                _ => None,
+            })
+            .unwrap_or_default();
+        if let Some(state) = workspace_state(
+            &self.policy.workspace_root,
+            &self.policy.folders,
+            self.policy.file_rules.note(),
+            self.memory.recall(&latest_prompt, 6, &known),
+            &self.session.messages,
+        ) {
+            optional.push((state, None));
+        }
+        if had_skill_index && self.catalog.get("skill_load").is_some() {
+            if let Some(skill_index) = self.skills.render_prompt_index() {
+                optional.push((skill_index, Some("skill")));
+            }
+        }
+        if had_subagent_index && self.catalog.get("subagent").is_some() {
+            if let Some(index) = crate::tools::subagent_tool::index(&self.subagent_presets) {
+                optional.push((index, Some("subagent")));
+            }
+        }
+        for (block, flag) in optional {
+            append(&mut self.session.messages, block);
+            if self.context_tokens() < tokens_before {
+                match flag {
+                    Some("skill") => self.skill_index_sent = true,
+                    Some("subagent") => self.subagent_index_sent = true,
+                    _ => {}
+                }
+            } else if let Some(summary) = self
+                .session
+                .messages
+                .iter_mut()
+                .find(|m| m.role == Role::User)
+            {
+                summary.parts.pop();
+            }
         }
     }
 
