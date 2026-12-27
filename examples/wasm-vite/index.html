@@ -237,12 +237,16 @@
 brew install kunemi-group/kestrel/kestrel</code>
             <button type="button" class="copy">Copy</button>
           </div>
-          <h3>Windows</h3>
+          <h3>Windows (PowerShell)</h3>
           <p>
-            Download the <code>.zip</code> from the
-            <a href="https://github.com/kunemi-group/kestrel/releases/latest">latest release</a>, and install
-            <a href="https://git-scm.com/download/win">Git for Windows</a>, whose shell runs the commands.
+            Install <a href="#desktop">Kestrel Desktop</a> (<code>.exe</code> installer), or install the CLI in PowerShell
+            (commands also need <a href="https://git-scm.com/download/win">Git for Windows</a>):
           </p>
+          <div class="command">
+            <code>$url = (irm https://api.github.com/repos/kunemi-group/kestrel/releases/latest).assets | ? name -like '*windows-x86_64.zip' | % browser_download_url
+irm $url -OutFile kestrel.zip; Expand-Archive kestrel.zip "$HOME\.kestrel\bin" -Force</code>
+            <button type="button" class="copy">Copy</button>
+          </div>
           <h3>Rust, on any system</h3>
           <div class="command">
             <code>cargo install kestrel-code --locked</code>

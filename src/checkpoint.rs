@@ -9,7 +9,15 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
+
+/// Tracks the most recent file edit hash made by each live session in-process so concurrent
+/// sessions sharing a workspace do not steal each other's file edits during `bash` diffs (`3b`).
+static ACTIVE_SESSION_EDITS: OnceLock<Mutex<HashMap<PathBuf, (String, u64)>>> = OnceLock::new();
+
+fn active_session_edits() -> &'static Mutex<HashMap<PathBuf, (String, u64)>> {
+    ACTIVE_SESSION_EDITS.get_or_init(|| Mutex::new(HashMap::new()))
+}
 
 #[derive(Debug, Clone)]
 #[non_exhaustive]
@@ -127,6 +135,7 @@ impl TurnCheckpoint {
 /// so `/undo`, `/diff`, atomic Code Mode scripts, and `dry_run` previews work cleanly.
 #[derive(Debug, Default)]
 pub struct CheckpointManager {
+    session_id: Mutex<String>,
     turns: Mutex<Vec<TurnCheckpoint>>,
     savepoints: Mutex<Vec<BTreeMap<PathBuf, FileSnapshot>>>,
     undone: Mutex<Vec<UndoneTurn>>,
@@ -167,6 +176,80 @@ impl CheckpointManager {
             root: Mutex::new(Some(root.to_path_buf())),
             ..Self::default()
         }
+    }
+
+    /// Associates this checkpoint manager with a session ID so concurrent sessions in the same
+    /// workspace do not claim each other's edits (`3b`).
+    pub fn set_session_id(&self, id: impl Into<String>) {
+        *self.session_id.lock().unwrap() = id.into();
+    }
+
+    fn record_session_claim(&self, path: &Path, hash: u64) {
+        let sid = self.session_id.lock().unwrap().clone();
+        if sid.is_empty() {
+            return;
+        }
+        let key = path.canonical().unwrap_or_else(|_| path.to_path_buf());
+        active_session_edits()
+            .lock()
+            .unwrap()
+            .insert(key, (sid, hash));
+    }
+
+    fn edited_by_other_session(&self, path: &Path) -> bool {
+        let sid = self.session_id.lock().unwrap().clone();
+        if sid.is_empty() {
+            return false;
+        }
+        let key = path.canonical().unwrap_or_else(|_| path.to_path_buf());
+        let claimed = active_session_edits().lock().unwrap().get(&key).cloned();
+        let Some((owner, claimed_hash)) = claimed else {
+            return false;
+        };
+        if owner == sid {
+            return false;
+        }
+        std::fs::read(path).is_ok_and(|bytes| content_hash(&bytes) == claimed_hash)
+    }
+
+    /// Snapshot of up to `limit` most recently read/written workspace-relative files and their
+    /// current on-disk content hashes (used to detect external changes when resuming a session, `2J`).
+    pub(crate) fn seen_snapshot(&self, root: &Path, limit: usize) -> BTreeMap<PathBuf, u64> {
+        let seen = self.seen.lock().unwrap();
+        let mut items: Vec<_> = seen
+            .iter()
+            .filter_map(|(path, (_, at))| {
+                let rel = path.strip_prefix(root).ok()?.to_path_buf();
+                Some((*at, path.clone(), rel))
+            })
+            .collect();
+        items.sort_unstable_by_key(|a| std::cmp::Reverse(a.0));
+        items
+            .into_iter()
+            .take(limit)
+            .filter_map(|(_, path, rel)| {
+                let bytes = std::fs::read(&path).ok()?;
+                Some((rel, content_hash(&bytes)))
+            })
+            .collect()
+    }
+
+    /// Whether `bytes` matches the restored pre-edit state of an undone turn for `path`,
+    /// so Kestrel's own `/undo` is not mistaken for an external repo edit on resume (`2J`).
+    pub(crate) fn is_known_undo_state(&self, path: &Path, bytes: &[u8]) -> bool {
+        let undone = self.undone.lock().unwrap();
+        undone.iter().any(|entry| {
+            entry
+                .turn
+                .snapshots
+                .get(path)
+                .is_some_and(|snap| snap.previous_bytes.as_deref() == Some(bytes))
+        })
+    }
+
+    /// Computes a content hash for external change comparison on resume (`2J`).
+    pub(crate) fn hash_bytes(bytes: &[u8]) -> u64 {
+        content_hash(bytes)
     }
 
     /// Saves what undo and redo need, unless that folder has it already.
@@ -236,6 +319,9 @@ impl CheckpointManager {
     /// Notes that what the file holds now is the work of this turn.
     fn note_left_as(&self, path: &Path) {
         let hash = std::fs::read(path).ok().map(|now| content_hash(&now));
+        if let Some(h) = hash {
+            self.record_session_claim(path, h);
+        }
         self.with_turn(|turn| turn.left_as.insert(path.into(), hash));
     }
 
@@ -359,25 +445,32 @@ impl CheckpointManager {
                 .for_each(|path| not_undone(path, NotUndone::Ignored)),
             None => self.with_turn(|turn| turn.unwatched_ignored = true),
         }
-        for (path, change) in &changes {
-            let kept = before.content(path);
-            if *change == Change::Created && before.was_there_unseen(path, &changes) {
-                not_undone(path, NotUndone::WasThere);
-            } else if *change != Change::Created && kept.is_none() {
-                not_undone(path, NotUndone::TooLarge);
+        let mut own_changes = Vec::with_capacity(changes.len());
+        for (path, change) in changes {
+            // Skip files whose exact current bytes were just written by a concurrent sibling
+            // session in the same workspace (`3b`), unless this session already owns the file.
+            if !self.is_recorded_now(&path) && self.edited_by_other_session(&path) {
+                continue;
+            }
+            let kept = before.content(&path);
+            if change == Change::Created && before.was_there_unseen(&path, &own_changes) {
+                not_undone(&path, NotUndone::WasThere);
+            } else if change != Change::Created && kept.is_none() {
+                not_undone(&path, NotUndone::TooLarge);
             } else {
                 self.record(FileSnapshot {
                     path: path.clone(),
                     previous_bytes: kept.as_ref().map(|k| k.bytes.clone()),
                     permissions: kept.map(|k| k.permissions.clone()),
-                    real_place: Some(before.real_place(path)),
+                    real_place: Some(before.real_place(&path)),
                 });
             }
-            self.mark_edited(path, None);
+            self.mark_edited(&path, None);
             self.with_turn(|turn| turn.during_commands.insert(path.clone()));
+            own_changes.push((path, change));
         }
         *self.last_state.lock().unwrap() = Some(now);
-        Some(changes)
+        Some(own_changes)
     }
 
     /// Notes that a command ran whose changes are not known.
@@ -706,29 +799,43 @@ impl CheckpointManager {
         format_snapshot_diffs(&turn.snapshots)
     }
 
+    /// Earliest pre-modification snapshot of every file touched across all turns in this session (`2F`).
+    fn session_baseline_snapshots(&self) -> BTreeMap<PathBuf, FileSnapshot> {
+        let guard = self.turns.lock().unwrap();
+        let mut baseline = BTreeMap::new();
+        for turn in guard.iter() {
+            for (path, snap) in &turn.snapshots {
+                baseline.entry(path.clone()).or_insert_with(|| snap.clone());
+            }
+        }
+        baseline
+    }
+
+    /// Summary diff lines across the entire session since each file's first edit (`2F`).
+    pub fn diff_session(&self) -> Vec<String> {
+        let baseline = self.session_baseline_snapshots();
+        if baseline.is_empty() {
+            return Vec::new();
+        }
+        format_snapshot_diffs(&baseline)
+    }
+
+    /// Line-by-line diffs across the entire session since each file's first edit (`2F`).
+    pub fn changes_of_session(&self) -> Vec<String> {
+        let baseline = self.session_baseline_snapshots();
+        if baseline.is_empty() {
+            return Vec::new();
+        }
+        format_line_diffs(&baseline)
+    }
+
     /// What the last turn that changed files did to them, line by line.
     pub fn changes_of_last_turn(&self) -> Vec<String> {
         let guard = self.turns.lock().unwrap();
         let Some(turn) = guard.iter().rev().find(|t| !t.snapshots.is_empty()) else {
             return Vec::new();
         };
-        let summaries = format_snapshot_diffs(&turn.snapshots).into_iter();
-        let changed = turn.snapshots.iter().filter_map(|(path, snap)| {
-            let old = snap.previous_bytes.as_deref();
-            let now = std::fs::read(path).ok();
-            (old != now.as_deref()).then(|| (old.unwrap_or_default().to_vec(), now))
-        });
-        summaries
-            .zip(changed)
-            .map(|(summary, (old, now))| {
-                let now = now.unwrap_or_default();
-                if old.contains(&0) || now.contains(&0) || now.is_empty() {
-                    return summary;
-                }
-                let (old, now) = (String::from_utf8_lossy(&old), String::from_utf8_lossy(&now));
-                format!("{summary}\n{}", crate::text_diff::between(&old, &now, 400))
-            })
-            .collect()
+        format_line_diffs(&turn.snapshots)
     }
 
     /// Reverts the most recent turn that modified files, returning restored paths. Fails, after
@@ -1054,6 +1161,26 @@ fn describe_failures(failed: &Failed) -> String {
     )
 }
 
+fn format_line_diffs(snapshots: &BTreeMap<PathBuf, FileSnapshot>) -> Vec<String> {
+    let summaries = format_snapshot_diffs(snapshots).into_iter();
+    let changed = snapshots.iter().filter_map(|(path, snap)| {
+        let old = snap.previous_bytes.as_deref();
+        let now = std::fs::read(path).ok();
+        (old != now.as_deref()).then(|| (old.unwrap_or_default().to_vec(), now))
+    });
+    summaries
+        .zip(changed)
+        .map(|(summary, (old, now))| {
+            let now = now.unwrap_or_default();
+            if old.contains(&0) || now.contains(&0) || now.is_empty() {
+                return summary;
+            }
+            let (old, now) = (String::from_utf8_lossy(&old), String::from_utf8_lossy(&now));
+            format!("{summary}\n{}", crate::text_diff::between(&old, &now, 400))
+        })
+        .collect()
+}
+
 fn format_snapshot_diffs(snapshots: &BTreeMap<PathBuf, FileSnapshot>) -> Vec<String> {
     let mut diffs = Vec::new();
     for (path, snap) in snapshots {
@@ -1089,4 +1216,69 @@ fn format_snapshot_diffs(snapshots: &BTreeMap<PathBuf, FileSnapshot>) -> Vec<Str
         }
     }
     diffs
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::policy::PermissionMode;
+    use tempfile::TempDir;
+
+    #[test]
+    fn diff_session_covers_all_turns_not_only_last_turn() {
+        let tmp = TempDir::new().unwrap();
+        let a = tmp.path().join("a.txt");
+        let b = tmp.path().join("b.txt");
+        std::fs::write(&a, "a1\n").unwrap();
+        std::fs::write(&b, "b1\n").unwrap();
+
+        let cp = CheckpointManager::for_project(tmp.path());
+        cp.begin_turn();
+        cp.record_before_write(&a).unwrap();
+        std::fs::write(&a, "a2\n").unwrap();
+        cp.mark_edited(&a, Some(b"a2\n"));
+
+        cp.begin_turn();
+        cp.record_before_write(&b).unwrap();
+        std::fs::write(&b, "b2\n").unwrap();
+        cp.mark_edited(&b, Some(b"b2\n"));
+
+        let last_turn = cp.diff_current_vs_last_turn().join("\n");
+        assert!(last_turn.contains("b.txt"));
+        assert!(!last_turn.contains("a.txt"));
+
+        let whole = cp.diff_session().join("\n");
+        assert!(whole.contains("a.txt"), "{whole}");
+        assert!(whole.contains("b.txt"), "{whole}");
+    }
+
+    #[test]
+    fn concurrent_sessions_do_not_claim_each_others_edits() {
+        let tmp = TempDir::new().unwrap();
+        let shared_file = tmp.path().join("sibling.txt");
+        std::fs::write(&shared_file, "initial\n").unwrap();
+
+        let policy =
+            WorkspacePolicy::new(tmp.path().to_path_buf(), PermissionMode::WorkspaceWrite).unwrap();
+        let cp_a = CheckpointManager::for_project(tmp.path());
+        cp_a.set_session_id("sess-a");
+        let cp_b = CheckpointManager::for_project(tmp.path());
+        cp_b.set_session_id("sess-b");
+
+        cp_a.begin_turn();
+        let before = cp_a.project_state(&policy).unwrap();
+
+        // Session B edits sibling.txt while Session A's bash command is running.
+        cp_b.begin_turn();
+        cp_b.record_before_write(&shared_file).unwrap();
+        std::fs::write(&shared_file, "from session B\n").unwrap();
+        cp_b.mark_edited(&shared_file, Some(b"from session B\n"));
+
+        let claimed_by_a = cp_a.mark_changed_since(&before, &policy).unwrap();
+        assert!(
+            claimed_by_a.is_empty(),
+            "Session A must not claim Session B's edit: {claimed_by_a:?}"
+        );
+        assert!(cp_a.diff_session().is_empty());
+    }
 }

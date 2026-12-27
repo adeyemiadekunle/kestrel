@@ -800,7 +800,15 @@ fn answer_shared_rpc(state: &SharedRpcState, method: &str, params: &Value) -> Rp
                 .map_err(|e| RpcError::new(BAD_PARAMS, e.to_string()))?;
             suggest(state, &cursor)?
         }
-        "session.diff" => json!({ "diffs": state.checkpoints.diff_current_vs_last_turn() }),
+        "session.diff" => {
+            let scope = optional_text(params, "scope").unwrap_or("turn");
+            let diffs = if matches!(scope, "session" | "all") {
+                state.checkpoints.diff_session()
+            } else {
+                state.checkpoints.diff_current_vs_last_turn()
+            };
+            json!({ "diffs": diffs, "scope": scope })
+        }
         "tasks.list" => json!({ "tasks": state.tasks.list() }),
         "tasks.stop" => {
             let id = text(params, "id");

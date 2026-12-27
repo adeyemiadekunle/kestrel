@@ -49,6 +49,11 @@ async function chip(): Promise<string | undefined> {
   }
 }
 
+/** Whether the browser reports running on Windows. */
+export function isWindows(userAgent: string): boolean {
+  return /windows nt/i.test(userAgent);
+}
+
 /** Replaces the link to the release with the files for this computer. */
 export async function showDownload(place: HTMLElement, others: HTMLElement) {
   const { userAgent, maxTouchPoints } = navigator;
@@ -58,4 +63,15 @@ export async function showDownload(place: HTMLElement, others: HTMLElement) {
     ...files.map(({ text, href }) => Object.assign(document.createElement("a"), { className: "action", textContent: text, href })),
   );
   others.hidden = false;
+}
+
+/** On Windows, swaps the hero `curl | sh` block for the Windows Desktop installer + PowerShell CLI snippet (`6m`). */
+export function adaptHeroForPlatform(commandBox: HTMLElement | null, aside: HTMLElement | null) {
+  if (!commandBox || !aside || !isWindows(navigator.userAgent)) return;
+  const code = commandBox.querySelector("code");
+  if (code) {
+    code.textContent = "winget install Git.Git; cargo install kestrel-code --locked";
+  }
+  const downloadHref = `${FILES}_x64-setup.exe`;
+  aside.innerHTML = `On Windows, download <a href="${downloadHref}">Kestrel Desktop (.exe)</a> or <a href="#install">install the CLI via PowerShell</a>.`;
 }

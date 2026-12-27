@@ -716,7 +716,7 @@ impl Server {
                             "",
                         )),
                         "diff" => Ok(fenced(
-                            &crate::session_commands::changes(&harness.checkpoints),
+                            &crate::session_commands::changes(&harness.checkpoints, rest_arg),
                             "diff",
                         )),
                         "skills" => Ok(fenced(&crate::session_commands::skills(harness), "")),

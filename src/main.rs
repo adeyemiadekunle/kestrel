@@ -495,7 +495,43 @@ fn main() -> Result<()> {
         }
     }
     let client = LlmClient::from_spec(&resolved_spec, client_opts);
-    let mut harness = build_harness(&cli, &config, client, &workspace, approval)?;
+    let mut active_worktree: Option<kestrel::worktree::WorktreeInfo> = None;
+    let effective_workspace = if let Some(raw_wt) = cli.worktree.as_deref() {
+        if !kestrel::worktree::WorktreeManager::is_git_repo(&workspace) {
+            anyhow::bail!("--worktree requires a Git repository");
+        }
+        let label = (!raw_wt.trim().is_empty()).then_some(raw_wt.trim());
+        let existing = label.and_then(|name| {
+            kestrel::worktree::WorktreeManager::list(&workspace)
+                .ok()?
+                .into_iter()
+                .find(|wt| {
+                    wt.id == name || wt.branch == name || wt.branch.ends_with(&format!("/{name}"))
+                })
+        });
+        let info = match existing {
+            Some(wt) => wt,
+            None => {
+                kestrel::worktree::WorktreeManager::create_with_current_work(&workspace, label)?.0
+            }
+        };
+        let path = info.path.clone();
+        active_worktree = Some(info);
+        path
+    } else {
+        workspace.clone()
+    };
+    let mut harness = build_harness(&cli, &config, client, &effective_workspace, approval)?;
+    if let Some(wt) = &active_worktree {
+        // Store session history in the main project root so it survives worktree cleanup (`2B`).
+        harness.session.workspace_root = workspace.clone();
+        harness.notes.push(format!(
+            "Working in isolated Git worktree `{}` ({}). Session history stays in the main project; merge with `kestrel worktree merge {}`.",
+            wt.branch,
+            wt.path.display(),
+            wt.id
+        ));
+    }
     harness.notes.splice(
         0..0,
         reused
@@ -511,6 +547,9 @@ fn main() -> Result<()> {
     }
     if let Some(loaded) = earlier {
         harness.resume(loaded);
+        if let Some(notice) = harness.repo_changed_notice() {
+            harness.notes.push(notice.to_string());
+        }
         // What is typed now counts more than what was chosen in the session.
         if cli.thinking.is_some() {
             harness.set_thinking_level(cli.thinking);

@@ -35,7 +35,7 @@ A `?` marks what you can leave out.
 | `session.switch_model` | `model`, `base_url?`, `api_key?`, `queue?` | `model`, `context_window`, `base_url` |
 | `session.set_max_cost` | `max_cost_usd`: what the whole session may cost, or null for no limit | `max_cost_usd` |
 | `session.set_thinking` | `level`: `low`, `medium`, `high`, `xhigh`, `max`, or null for what the settings say | `level`: what the model really gets, `levels`: those it has |
-| `session.diff` | | `diffs`: a line for each file that the last turn changed |
+| `session.diff` | `scope?`: `turn` (default) or `session` | `diffs`: a line for each changed file, `scope` |
 | `session.undo` | | `restored`, `changed_during_commands`, `copies` |
 | `session.redo` | | `restored` |
 | `session.messages` | | `messages`: those of the user, the last one first, each with `number`, `text`, `images` |

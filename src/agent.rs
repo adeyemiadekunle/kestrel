@@ -832,6 +832,8 @@ pub struct AgentHarness {
     /// Keeps other Kestrels from saving this session too.
     open_session: Option<Arc<crate::session::OpenSession>>,
     pub(crate) usage_now: Arc<Mutex<crate::session_commands::Usage>>,
+    /// One-shot notice injected into the next turn if the repo changed while the session was closed (`2J`).
+    repo_changed_notice: Option<String>,
 }
 
 /// How a turn ended.
@@ -918,6 +920,7 @@ impl AgentHarness {
         control.set_project(policy.canonical_root.clone());
         let session = Session::new(client.spec.canonical_id(), policy.workspace_root.clone());
         let checkpoints = Arc::new(CheckpointManager::for_project(&policy.canonical_root));
+        checkpoints.set_session_id(&session.id);
         let plan = Arc::new(Mutex::new(Vec::new()));
         let vm_state = Arc::new(Mutex::new(BTreeMap::new()));
         let memory = Arc::new(MemoryStore::new(&policy.canonical_root));
@@ -1008,6 +1011,7 @@ impl AgentHarness {
             usual_thinking,
             open_session: None,
             usage_now: Default::default(),
+            repo_changed_notice: None,
         }
     }
 
@@ -1091,6 +1095,13 @@ impl AgentHarness {
         self.session.folders = self.policy.folders.clone();
         let changed = self.checkpoints.turns_with_changes();
         self.session.note_changes(&Default::default(), &changed);
+        self.session.saved_git_head = current_git_head(&self.policy.canonical_root);
+        let seen = self
+            .checkpoints
+            .seen_snapshot(&self.policy.canonical_root, 64);
+        if !seen.is_empty() {
+            self.session.seen_files = seen;
+        }
     }
 
     /// Marks the session as open here. Returns whether it is, as another Kestrel may have it open.
@@ -1293,20 +1304,33 @@ impl AgentHarness {
             ));
         }
         self.session = earlier;
+        self.checkpoints.set_session_id(&self.session.id);
         if let Some(place) = self.undo_place() {
             if let Err(e) = self.checkpoints.load(&place, &self.policy) {
                 let note = format!("/undo cannot take back earlier changes of this session: {e:#}");
                 self.notes.push(note);
             }
         }
+        self.repo_changed_notice = detect_external_repo_changes(
+            &self.policy.canonical_root,
+            self.session.saved_git_head.as_deref(),
+            &self.session.seen_files,
+            &self.checkpoints,
+        );
         if !self.claim_session() {
             // Whoever saves last would undo what the other one did.
             let root = self.session.workspace_root.clone();
             self.session.id = Session::new("", root).id;
+            self.checkpoints.set_session_id(&self.session.id);
             self.keep_folders(&self.session.id);
             self.claim_session();
             self.notes.push(COPY_NOTE.into());
         }
+    }
+
+    /// Returns any external-repository-change summary detected when this session was resumed (`2J`).
+    pub fn repo_changed_notice(&self) -> Option<&str> {
+        self.repo_changed_notice.as_deref()
     }
 
     /// Saves this session and goes on with another one of the project, by its number or ID.
@@ -1323,7 +1347,10 @@ impl AgentHarness {
         let title = other.title().unwrap_or_default();
         let known = self.notes.len();
         self.resume(other);
-        let notes = self.notes.split_off(known).into_iter();
+        let mut notes = self.notes.split_off(known);
+        if let Some(changed) = &self.repo_changed_notice {
+            notes.push(changed.clone());
+        }
         Ok(std::iter::once(title)
             .chain(notes)
             .collect::<Vec<_>>()
@@ -2132,6 +2159,11 @@ impl AgentHarness {
                  know.\n",
                 crate::policy::visible(&before.to_string_lossy()),
                 self.policy.canonical_root.display()
+            ));
+        }
+        if let Some(changed) = self.repo_changed_notice.take() {
+            context_blocks.push_str(&format!(
+                "\n<repo_changed>\n{changed}\nRe-read affected files before relying on earlier excerpts.\n</repo_changed>\n"
             ));
         }
         for (what, files) in std::mem::take(&mut self.session.undone) {
@@ -4325,6 +4357,84 @@ impl SubagentRunner for HarnessSubagentSpawner {
                 .map(|spec| self.run_subagent(spec, next_depth))
                 .collect()
         }
+    }
+}
+
+/// Current Git branch and short HEAD SHA (`branch@sha`), if `root` is inside a Git repo (`2J`).
+fn current_git_head(root: &std::path::Path) -> Option<String> {
+    let sha = crate::git::look(root, &["rev-parse", "--short", "HEAD"]).ok()?;
+    if !sha.status.success() {
+        return None;
+    }
+    let sha = String::from_utf8_lossy(&sha.stdout).trim().to_string();
+    if sha.is_empty() {
+        return None;
+    }
+    let branch = crate::git::look(root, &["rev-parse", "--abbrev-ref", "HEAD"])
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|b| !b.is_empty() && b != "HEAD");
+    Some(match branch {
+        Some(b) => format!("{b}@{sha}"),
+        None => sha,
+    })
+}
+
+/// Compares a resumed session's recorded Git HEAD and previously read/written files against the
+/// current workspace on disk (`2J`).
+fn detect_external_repo_changes(
+    root: &std::path::Path,
+    saved_head: Option<&str>,
+    seen_files: &BTreeMap<std::path::PathBuf, u64>,
+    checkpoints: &CheckpointManager,
+) -> Option<String> {
+    let mut parts = Vec::new();
+    if let Some(old_head) = saved_head {
+        if let Some(now_head) = current_git_head(root) {
+            if now_head != old_head {
+                parts.push(format!("Git HEAD moved from {old_head} to {now_head}"));
+            }
+        }
+    }
+    let mut changed_files = Vec::new();
+    for (rel, old_hash) in seen_files {
+        let full = root.join(rel);
+        match std::fs::read(&full) {
+            Ok(bytes)
+                if CheckpointManager::hash_bytes(&bytes) != *old_hash
+                    && !checkpoints.is_known_undo_state(&full, &bytes) =>
+            {
+                changed_files.push(rel.display().to_string());
+            }
+            Err(_) => {
+                changed_files.push(format!("{} (removed)", rel.display()));
+            }
+            _ => {}
+        }
+    }
+    if !changed_files.is_empty() {
+        let preview = if changed_files.len() > 6 {
+            format!(
+                "{} and {} more",
+                changed_files[..6].join(", "),
+                changed_files.len() - 6
+            )
+        } else {
+            changed_files.join(", ")
+        };
+        parts.push(format!(
+            "{} previously read file(s) changed on disk: {preview}",
+            changed_files.len()
+        ));
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(format!(
+            "Repository changed since this session was saved: {}.",
+            parts.join("; ")
+        ))
     }
 }
 

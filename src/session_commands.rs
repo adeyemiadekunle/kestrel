@@ -96,8 +96,8 @@ pub const BUILTIN_COMMANDS: &[BuiltinCommand] = &[
     },
     BuiltinCommand {
         name: "diff",
-        description: "Show files changed by the last turn",
-        hint: None,
+        description: "Show file changes (last turn, or '/diff all' for the whole session)",
+        hint: Some("all, or nothing"),
         acp: true,
     },
     BuiltinCommand {
@@ -374,7 +374,7 @@ impl Watch {
     pub fn run(&self, command: &str, arg: &str) -> Option<Result<String>> {
         Some(match command {
             "/plan" => Ok(plan(&self.plan.lock().unwrap())),
-            "/diff" => Ok(changes(&self.checkpoints)),
+            "/diff" => Ok(changes(&self.checkpoints, arg)),
             "/tokens" => Ok(self.usage().text()),
             "/usage" => crate::usage::command(arg),
             "/tasks" => tasks(&self.tasks, arg),
@@ -522,11 +522,27 @@ pub(crate) fn plan(plan: &[PlanStep]) -> String {
     steps.collect::<Vec<_>>().join("\n")
 }
 
-pub(crate) fn changes(checkpoints: &CheckpointManager) -> String {
-    match checkpoints.changes_of_last_turn() {
-        changes if changes.is_empty() => "The last turn changed no files.".into(),
-        changes => visible(&changes.join("\n\n")),
+pub(crate) fn changes(checkpoints: &CheckpointManager, arg: &str) -> String {
+    let whole_session = matches!(arg.trim(), "all" | "session" | "--all");
+    let diffs = if whole_session {
+        checkpoints.changes_of_session()
+    } else {
+        checkpoints.changes_of_last_turn()
+    };
+    if !diffs.is_empty() {
+        return visible(&diffs.join("\n\n"));
     }
+    if !whole_session {
+        let session_diffs = checkpoints.changes_of_session();
+        if !session_diffs.is_empty() {
+            return format!(
+                "The last turn changed no files. Whole-session changes:\n\n{}",
+                visible(&session_diffs.join("\n\n"))
+            );
+        }
+        return "The last turn changed no files.".into();
+    }
+    "This session has not changed any files yet.".into()
 }
 
 pub(crate) fn skills(harness: &AgentHarness) -> String {

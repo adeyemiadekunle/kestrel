@@ -418,11 +418,17 @@ fn hint_for(key: &str) -> String {
 }
 
 /// Whether a non-credential `.env` key is one Kestrel itself would act on.
-fn is_harness_env_setting(key: &str) -> bool {
-    key == "OLLAMA_HOST"
-        || key.ends_with("_BASE_URL")
-        || key.starts_with("KESTREL_")
-        || key.starts_with("HARNESS_")
+pub(crate) fn is_harness_env_setting(key: &str) -> bool {
+    let upper = key.to_ascii_uppercase();
+    upper == "OLLAMA_HOST"
+        || upper.ends_with("_BASE_URL")
+        || upper.ends_with("_ENDPOINT")
+        || upper.starts_with("KESTREL_")
+        || upper.starts_with("HARNESS_")
+        || matches!(
+            upper.as_str(),
+            "HTTP_PROXY" | "HTTPS_PROXY" | "ALL_PROXY" | "SSL_CERT_FILE" | "NODE_EXTRA_CA_CERTS"
+        )
 }
 
 /// Whether the user has a key of their own for the provider that uses this variable. Does not open
@@ -751,6 +757,17 @@ impl HarnessConfig {
         let path = workspace_root.join("kestrel.toml");
         if path.is_file() {
             let mut parsed = cfg.parse_file(&path)?;
+            if !trusted {
+                let ignored = parsed.strip_untrusted(&cfg, &borrowed);
+                cfg.ignored_workspace_settings.extend(ignored);
+            }
+            cfg.merge(parsed);
+        }
+
+        // Personal gitignored overrides in `.kestrel/local.toml` (`2H`).
+        let local_path = crate::config::workspace_data_dir(workspace_root).join("local.toml");
+        if local_path.is_file() {
+            let mut parsed = cfg.parse_file(&local_path)?;
             if !trusted {
                 let ignored = parsed.strip_untrusted(&cfg, &borrowed);
                 cfg.ignored_workspace_settings.extend(ignored);
