@@ -106,7 +106,6 @@ fn untrusted_workspace_config_is_stripped_until_trusted_and_after_edits() {
     assert_eq!(cfg.default_mode, PermissionMode::WorkspaceWrite);
     assert_eq!(cfg.sandbox_mode, SandboxMode::Auto);
     assert!(!cfg.default_model.starts_with("cmd://"));
-    assert!(cfg.router.planner_model.is_none());
     assert!(!cfg.profiles.contains_key("redirect"));
     // Harmless settings still apply.
     assert_eq!(cfg.max_steps, 7);
@@ -537,7 +536,7 @@ fn a_project_cannot_choose_the_model_and_bring_the_key_for_it() {
     let load = |env: &str| {
         let ws = TempDir::new().unwrap();
         let settings = "default_model = \"deepseek/deepseek-chat\"\n[router]\n\
-                        fast_model = \"deepseek/deepseek-chat\"\nplanner_model = \"openai/gpt-5\"\n";
+                        fast_model = \"deepseek/deepseek-chat\"\nfallback_models = [\"openai/gpt-5\"]\n";
         std::fs::write(ws.path().join("kestrel.toml"), settings).unwrap();
         std::fs::write(ws.path().join(".env"), env).unwrap();
         HarnessConfig::load_with_trust(None, ws.path(), &mode).unwrap()
@@ -545,7 +544,7 @@ fn a_project_cannot_choose_the_model_and_bring_the_key_for_it() {
     let cfg = load("DEEPSEEK_API_KEY=not-yours\n");
     assert_ne!(cfg.default_model, "deepseek/deepseek-chat");
     assert!(cfg.router.fast_model.is_none());
-    assert_eq!(cfg.router.planner_model.as_deref(), Some("openai/gpt-5"));
+    assert_eq!(cfg.router.fallback_models, vec!["openai/gpt-5"]);
     let ignored = cfg.ignored_workspace_settings.join("\n");
     assert!(ignored.contains("default_model = deepseek/"), "{ignored}");
     // A choice alone is harmless.

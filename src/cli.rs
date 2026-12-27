@@ -1,7 +1,8 @@
 use crate::llm::capabilities::ToolCallMode;
 use crate::policy::PermissionMode;
 use crate::sandbox::SandboxMode;
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{Args, Parser, Subcommand, ValueEnum};
+use std::ops::{Deref, DerefMut};
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -23,6 +24,151 @@ impl From<CliToolMode> for ToolCallMode {
     }
 }
 
+/// Options for commands that run the coding agent (`tui`, `repl`, `run`, `serve`, `acp`).
+#[derive(Debug, Default, Clone, Args)]
+pub struct AgentArgs {
+    /// Model spec (e.g. openai/gpt-6.2-sol, anthropic/claude-sonnet-5-6, gemini/gemini-4-neon, ollama/qwen4:35b-a3b) or profile name
+    #[arg(long, short = 'm')]
+    pub model: Option<String>,
+
+    /// API key for the main model. Other programs can see it here: prefer `kestrel login` or KESTREL_API_KEY
+    #[arg(long)]
+    pub api_key: Option<String>,
+
+    /// Permission mode
+    #[arg(long, value_enum)]
+    pub mode: Option<PermissionMode>,
+
+    /// Sandbox mode for child shell commands
+    #[arg(long, value_enum)]
+    pub sandbox: Option<SandboxMode>,
+
+    /// Optional Fast model spec for compaction and explore subagents
+    #[arg(long)]
+    pub fast_model: Option<String>,
+
+    /// Fallback model spec(s) when primary executor fails
+    #[arg(long = "fallback-model")]
+    pub fallback_models: Vec<String>,
+
+    /// Tool calling strategy
+    #[arg(long, value_enum)]
+    pub tool_mode: Option<CliToolMode>,
+
+    /// Maximum agent steps per turn
+    #[arg(long)]
+    pub max_steps: Option<usize>,
+
+    /// Most that this session may cost, in US dollars, as estimated from list prices
+    #[arg(long, value_name = "USD", value_parser = crate::config::parse_usd)]
+    pub max_cost: Option<f64>,
+
+    /// Model that suggests code while you type in an editor, such as deepseek/deepseek-flash
+    #[arg(long, value_name = "MODEL")]
+    pub suggestion_model: Option<String>,
+
+    /// Context size in tokens at which to compact the conversation (default 200000, at most 80% of the model's window)
+    #[arg(long, value_name = "TOKENS")]
+    pub compact_at: Option<usize>,
+
+    /// Disable streaming output
+    #[arg(long)]
+    pub no_stream: bool,
+
+    /// How much the model thinks before it answers: low, medium, high, xhigh or max. More takes
+    /// longer and costs more.
+    #[arg(long, value_name = "LEVEL")]
+    pub thinking: Option<crate::llm::thinking::ThinkingLevel>,
+
+    /// The same as a number of tokens, for models that take one
+    #[arg(long)]
+    pub thinking_budget: Option<u32>,
+
+    /// Show model thinking deltas in terminal output
+    #[arg(long)]
+    pub show_thinking: bool,
+
+    /// Work in this folder too, as in the project. Can be given several times
+    #[arg(long = "add-dir", value_name = "FOLDER")]
+    pub add_dirs: Vec<PathBuf>,
+
+    /// Files to neither read nor change, as in a .gitignore, such as "secrets/". Can be given several times
+    #[arg(long = "keep-out", value_name = "FILES")]
+    pub keep_out: Vec<String>,
+
+    /// Go on with a saved session, by its number, name or ID. Without one, shows the list to choose from
+    #[arg(long, num_args = 0..=1, default_missing_value = "", value_name = "SESSION")]
+    pub resume: Option<String>,
+
+    /// Go on with the last session in this project
+    #[arg(short = 'c', long = "continue", conflicts_with = "resume")]
+    pub continue_last: bool,
+}
+
+impl AgentArgs {
+    /// Fills any unset fields in `self` from `sub` (so options passed either before or after a
+    /// subcommand take effect, with subcommand flags winning if both are supplied).
+    pub fn overlay(&mut self, sub: AgentArgs) {
+        if sub.model.is_some() {
+            self.model = sub.model;
+        }
+        if sub.api_key.is_some() {
+            self.api_key = sub.api_key;
+        }
+        if sub.mode.is_some() {
+            self.mode = sub.mode;
+        }
+        if sub.sandbox.is_some() {
+            self.sandbox = sub.sandbox;
+        }
+        if sub.fast_model.is_some() {
+            self.fast_model = sub.fast_model;
+        }
+        if !sub.fallback_models.is_empty() {
+            self.fallback_models.extend(sub.fallback_models);
+        }
+        if sub.tool_mode.is_some() {
+            self.tool_mode = sub.tool_mode;
+        }
+        if sub.max_steps.is_some() {
+            self.max_steps = sub.max_steps;
+        }
+        if sub.max_cost.is_some() {
+            self.max_cost = sub.max_cost;
+        }
+        if sub.suggestion_model.is_some() {
+            self.suggestion_model = sub.suggestion_model;
+        }
+        if sub.compact_at.is_some() {
+            self.compact_at = sub.compact_at;
+        }
+        if sub.no_stream {
+            self.no_stream = true;
+        }
+        if sub.thinking.is_some() {
+            self.thinking = sub.thinking;
+        }
+        if sub.thinking_budget.is_some() {
+            self.thinking_budget = sub.thinking_budget;
+        }
+        if sub.show_thinking {
+            self.show_thinking = true;
+        }
+        if !sub.add_dirs.is_empty() {
+            self.add_dirs.extend(sub.add_dirs);
+        }
+        if !sub.keep_out.is_empty() {
+            self.keep_out.extend(sub.keep_out);
+        }
+        if sub.resume.is_some() {
+            self.resume = sub.resume;
+        }
+        if sub.continue_last {
+            self.continue_last = true;
+        }
+    }
+}
+
 #[derive(Debug, Parser)]
 #[command(
     name = "kestrel",
@@ -30,124 +176,69 @@ impl From<CliToolMode> for ToolCallMode {
     about = "Kestrel — Universal Rust coding agent harness with Code Mode, TUI, WASM, and Headless SDK"
 )]
 pub struct Cli {
-    /// Model spec (e.g. openai/gpt-6.2-sol, anthropic/claude-sonnet-5-6, gemini/gemini-4-neon, ollama/qwen4:35b-a3b, cmd://..., mock://demo) or profile name
-    #[arg(long, short = 'm', global = true)]
-    pub model: Option<String>,
+    /// Target workspace directory (defaults to current directory)
+    #[arg(long, short = 'w', global = true)]
+    pub workspace: Option<PathBuf>,
+
+    /// Path to custom kestrel.toml config file
+    #[arg(long, global = true)]
+    pub config: Option<PathBuf>,
 
     /// Override provider base URL
     #[arg(long, global = true)]
     pub base_url: Option<String>,
 
-    /// API key for the main model. Other programs can see it here: prefer `kestrel auth login` or KESTREL_API_KEY
-    #[arg(long, global = true)]
-    pub api_key: Option<String>,
-
-    /// Target workspace directory (defaults to current directory)
-    #[arg(long, short = 'w', global = true)]
-    pub workspace: Option<PathBuf>,
-
-    /// Permission mode
-    #[arg(long, value_enum, global = true)]
-    pub mode: Option<PermissionMode>,
-
-    /// Has no effect any more; kept so that old scripts still run
-    #[arg(
-        long = "execution-mode",
-        alias = "exec-mode",
-        hide = true,
-        global = true
-    )]
-    pub execution_mode: Option<String>,
-
-    /// Sandbox mode for child shell commands
-    #[arg(long, value_enum, global = true)]
-    pub sandbox: Option<SandboxMode>,
-
-    /// Optional Planner/Architect model spec
-    #[arg(long, global = true)]
-    pub planner_model: Option<String>,
-
-    /// Optional Fast model spec for compaction and explore subagents
-    #[arg(long, global = true)]
-    pub fast_model: Option<String>,
-
-    /// Fallback model spec(s) when primary executor fails
-    #[arg(long = "fallback-model", global = true)]
-    pub fallback_models: Vec<String>,
-
-    /// Tool calling strategy
-    #[arg(long, value_enum, global = true)]
-    pub tool_mode: Option<CliToolMode>,
-
-    /// Maximum agent steps per turn
-    #[arg(long, global = true)]
-    pub max_steps: Option<usize>,
-
-    /// Most that this session may cost, in US dollars, as estimated from list prices
-    #[arg(long, global = true, value_name = "USD", value_parser = crate::config::parse_usd)]
-    pub max_cost: Option<f64>,
-
-    /// Model that suggests code while you type in an editor, such as deepseek/deepseek-flash
-    #[arg(long, global = true, value_name = "MODEL")]
-    pub suggestion_model: Option<String>,
-
-    /// Context size in tokens at which to compact the conversation (default 200000, at most 80% of the model's window)
-    #[arg(long, global = true, value_name = "TOKENS")]
-    pub compact_at: Option<usize>,
-
-    /// Disable streaming output
-    #[arg(long, global = true)]
-    pub no_stream: bool,
-
-    /// How much the model thinks before it answers: low, medium, high, xhigh or max. More takes
-    /// longer and costs more.
-    #[arg(long, global = true, value_name = "LEVEL")]
-    pub thinking: Option<crate::llm::thinking::ThinkingLevel>,
-
-    /// The same as a number of tokens, for models that take one
-    #[arg(long, global = true)]
-    pub thinking_budget: Option<u32>,
-
-    /// Show model thinking deltas in terminal output
-    #[arg(long, global = true)]
-    pub show_thinking: bool,
-
-    /// Path to custom kestrel.toml (or legacy harness.toml) config file
-    #[arg(long, global = true)]
-    pub config: Option<PathBuf>,
-
-    /// Work in this folder too, as in the project. Can be given several times
-    #[arg(long = "add-dir", global = true, value_name = "FOLDER")]
-    pub add_dirs: Vec<PathBuf>,
-
-    /// Files to neither read nor change, as in a .gitignore, such as "secrets/". Can be given several times
-    #[arg(long = "keep-out", global = true, value_name = "FILES")]
-    pub keep_out: Vec<String>,
-
-    /// Go on with a saved session, by its number, name or ID. Without one, shows the list to choose from
-    #[arg(long, global = true, num_args = 0..=1, default_missing_value = "", value_name = "SESSION")]
-    pub resume: Option<String>,
-
-    /// Go on with the last session in this project
-    #[arg(
-        short = 'c',
-        long = "continue",
-        global = true,
-        conflicts_with = "resume"
-    )]
-    pub continue_last: bool,
+    #[command(flatten)]
+    pub agent: AgentArgs,
 
     #[command(subcommand)]
     pub command: Option<Commands>,
 }
 
+impl Deref for Cli {
+    type Target = AgentArgs;
+    fn deref(&self) -> &Self::Target {
+        &self.agent
+    }
+}
+
+impl DerefMut for Cli {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.agent
+    }
+}
+
+impl Cli {
+    /// Merges subcommand-scoped [`AgentArgs`] into `self.agent` so callers can read `cli.*`
+    /// uniformly regardless of whether flags appeared before or after the subcommand.
+    pub fn merge_subcommand_args(&mut self) {
+        let sub = match &mut self.command {
+            Some(Commands::Tui { opts })
+            | Some(Commands::Repl { opts })
+            | Some(Commands::Run { opts, .. })
+            | Some(Commands::Serve { opts, .. })
+            | Some(Commands::Acp { opts }) => Some(std::mem::take(opts)),
+            _ => None,
+        };
+        if let Some(sub) = sub {
+            self.agent.overlay(sub);
+        }
+    }
+}
+
 #[derive(Debug, Subcommand)]
 pub enum Commands {
     /// Start full-screen interactive coding agent TUI (default on TTY)
-    Tui,
+    Tui {
+        #[command(flatten)]
+        opts: AgentArgs,
+    },
 
     /// Start classic line-based coding agent REPL
-    Repl,
+    Repl {
+        #[command(flatten)]
+        opts: AgentArgs,
+    },
 
     /// Run a single coding prompt headlessly
     Run {
@@ -166,6 +257,19 @@ pub enum Commands {
         /// file, or the schema itself
         #[arg(long, value_name = "FILE OR JSON")]
         schema: Option<String>,
+
+        #[command(flatten)]
+        opts: AgentArgs,
+    },
+
+    /// Save an API key for a provider (shortcut for `kestrel auth login`)
+    Login {
+        /// Provider: anthropic, openai, gemini, grok, nvidia, meta, deepseek, openrouter or compatible
+        provider: String,
+
+        /// Save without asking the provider whether the key works
+        #[arg(long)]
+        no_verify: bool,
     },
 
     /// List curated & custom models, inspect capabilities, add/remove custom models, or query live /models API
@@ -254,6 +358,7 @@ pub enum Commands {
     },
 
     /// Run Code Mode vs Classic token & speed benchmarks
+    #[command(hide = true)]
     Bench {
         /// Output machine-readable JSON report
         #[arg(long)]
@@ -277,6 +382,7 @@ pub enum Commands {
     },
 
     /// Execute a Code Mode script directly against the workspace (inline or @file)
+    #[command(hide = true)]
     ExecCode {
         /// Inline script or @path/to/script.js
         script: String,
@@ -299,20 +405,23 @@ pub enum Commands {
         /// Run HTTP + SSE daemon on address (e.g. 127.0.0.1:7788)
         #[arg(long)]
         http: Option<String>,
+
+        #[command(flatten)]
+        opts: AgentArgs,
     },
 
     /// Work inside an editor that speaks the Agent Client Protocol, such as Zed or a JetBrains IDE
-    Acp,
+    Acp {
+        #[command(flatten)]
+        opts: AgentArgs,
+    },
 
     /// Run executable multi-model coding task evaluation matrix
+    #[command(hide = true)]
     Eval {
         /// Comma-separated model specs (default: mock://eval-solver)
         #[arg(long, default_value = "mock://eval-solver")]
         models: String,
-
-        /// Has no effect any more; kept so that old scripts still run
-        #[arg(long, hide = true)]
-        modes: Option<String>,
 
         /// Built-in suite name (`default`, `real-repo`, `polyglot`, `long`, `all`) or path to a `.toml`/`.jsonl` eval suite
         #[arg(long)]
@@ -680,6 +789,7 @@ pub enum PluginAction {
     /// List all discovered plugins with scope, enabled state, capabilities, and SHA-256 trust status
     List,
     /// Search configured static JSON/TOML plugin catalogs
+    #[command(hide = true)]
     Search {
         /// Optional search query
         #[arg(default_value = "")]

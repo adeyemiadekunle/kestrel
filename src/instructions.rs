@@ -5,12 +5,11 @@ use crate::paths::PathExt;
 use crate::policy::{inside, WorkspacePolicy};
 use std::path::{Component, Path, PathBuf};
 
-const FILES: [&str; 5] = [
+const FILES: [&str; 4] = [
     "AGENTS.md",
     "KESTREL.md",
     "CLAUDE.md",
     ".kestrel/instructions.md",
-    ".harness/instructions.md",
 ];
 
 /// How much of one instruction file the model gets, and how much of all that it links to.

@@ -1763,9 +1763,10 @@ impl AgentHarness {
         };
         renew(&mut self.client)?;
         self.router.executor = self.client.clone();
-        let others = self.router.planner.iter_mut();
-        for client in others
-            .chain(self.router.fast.iter_mut())
+        for client in self
+            .router
+            .fast
+            .iter_mut()
             .chain(self.router.fallbacks.iter_mut())
         {
             renew(client)?;
@@ -2191,56 +2192,9 @@ impl AgentHarness {
         }
 
         // The user's own words stay in a part of their own, which compaction keeps.
-        let plan = {
-            let planner = self.router.planner.clone();
-            if let Some(planner) = planner.filter(|_| !self.is_budget_spent()) {
-                let mut plan_req = CompletionRequest::new(
-                    planner.spec.model.clone(),
-                    vec![
-                        Message::system("You are the Architect/Planner tier. Produce a concise 3-5 step implementation plan for the coding task. Do not output code blocks unless essential."),
-                        Message::user(user_prompt),
-                    ],
-                );
-                plan_req.stream = false;
-                // Leaves room for models that think before they answer.
-                plan_req.max_tokens = Some(4096);
-                set_status(sink, Activity::Planning, short_name(&planner));
-                if let Ok((plan_resp, _)) = planner.complete(&plan_req, None) {
-                    let bill = Bill {
-                        model: planner.spec.canonical_id(),
-                        cost_usd: planner.estimate_cost_usd(&plan_resp.usage),
-                    };
-                    self.charge(&plan_resp.usage, &bill);
-                    let plan_txt = plan_resp.message.text_content();
-                    if !plan_txt.trim().is_empty() {
-                        let preview: String = plan_txt
-                            .lines()
-                            .take(2)
-                            .collect::<Vec<_>>()
-                            .join(" ")
-                            .chars()
-                            .take(120)
-                            .collect();
-                        sink.on_event(&HarnessEvent::ArchitectPlanGenerated {
-                            model: planner.spec.canonical_id(),
-                            plan_preview: preview,
-                        });
-                        format!("\n<architect_plan>\n{plan_txt}\n</architect_plan>\n")
-                    } else {
-                        String::new()
-                    }
-                } else {
-                    String::new()
-                }
-            } else {
-                String::new()
-            }
-        };
-
         let mut user_parts = vec![ContentPart::text(user_prompt)];
-        let added = plan + &context_blocks;
-        if !added.is_empty() {
-            user_parts.push(ContentPart::text(added));
+        if !context_blocks.is_empty() {
+            user_parts.push(ContentPart::text(context_blocks));
         }
         user_parts.extend(images);
         self.session.messages.push(Message {
@@ -2848,7 +2802,7 @@ impl AgentHarness {
         self.outcome = TurnOutcome::StepLimit;
         let limit = self.config.max_steps;
         let notice = if self.depth == 0 {
-            format!("[Stopped at the limit of {limit} steps. Send another message to continue, or raise --max-steps.]")
+            format!("[Stopped at the limit of {limit} steps. Continue with another message (or `kestrel -c run \"continue\"`), or raise --max-steps.]")
         } else {
             format!("[This subagent used all of its {limit} steps, so its work is not finished.]")
         };

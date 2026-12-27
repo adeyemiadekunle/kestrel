@@ -35,6 +35,7 @@ fn main() -> Result<()> {
         return Ok(());
     }
     let mut cli = Cli::parse();
+    cli.merge_subcommand_args();
     kestrel::process::install_signal_forwarding();
 
     let workspace = match &cli.workspace {
@@ -67,7 +68,7 @@ fn main() -> Result<()> {
         }
         _ => {}
     }
-    if matches!(cli.command, Some(Commands::Acp)) {
+    if matches!(cli.command, Some(Commands::Acp { .. })) {
         let input = std::io::stdin().lock();
         return kestrel::acp::serve(
             input,
@@ -116,6 +117,15 @@ fn main() -> Result<()> {
                 );
             }
             return Ok(());
+        }
+        Some(Commands::Login {
+            provider,
+            no_verify,
+        }) => {
+            if cli.api_key.is_some() {
+                anyhow::bail!("don't pass the key as an argument, where other programs can see it; type it at the prompt or pipe it in");
+            }
+            return kestrel::auth::login(provider, cli.base_url.as_deref(), *no_verify);
         }
         Some(Commands::Auth { action }) => {
             if cli.api_key.is_some() {
@@ -297,7 +307,6 @@ fn main() -> Result<()> {
             models,
             suite,
             attempts,
-            modes: _,
             repeat,
             only,
             jobs,
@@ -419,8 +428,10 @@ fn main() -> Result<()> {
         .clone()
         .or(of_session)
         .unwrap_or_else(|| config.default_model.clone());
-    let can_ask = matches!(cli.command, None | Some(Commands::Tui | Commands::Repl))
-        && std::io::stdin().is_terminal()
+    let can_ask = matches!(
+        cli.command,
+        None | Some(Commands::Tui { .. } | Commands::Repl { .. })
+    ) && std::io::stdin().is_terminal()
         && std::io::stdout().is_terminal();
     // Before anything starts that a mistake in it would waste.
     let schema = match &cli.command {
@@ -483,9 +494,13 @@ fn main() -> Result<()> {
     }
     let client = LlmClient::from_spec(&resolved_spec, client_opts);
     let mut harness = build_harness(&cli, &config, client, &workspace, approval)?;
-    harness
-        .notes
-        .splice(0..0, reused.into_iter().chain(mode_note));
+    harness.notes.splice(
+        0..0,
+        reused
+            .into_iter()
+            .chain(mode_note)
+            .chain(kestrel::config::legacy_harness_notice(&workspace)),
+    );
     // A server leaves its sessions to the program that uses it.
     harness.save_each_step = !matches!(cli.command, Some(Commands::Serve { .. }));
     if harness.save_each_step {
@@ -499,23 +514,28 @@ fn main() -> Result<()> {
             harness.set_thinking_level(cli.thinking);
         }
     }
-    if matches!(cli.command, None | Some(Commands::Tui | Commands::Repl)) {
+    if matches!(
+        cli.command,
+        None | Some(Commands::Tui { .. } | Commands::Repl { .. })
+    ) {
         tell_about_updates(&mut harness, &config);
     }
     for note in &harness.notes {
         eprintln!("note: {note}");
     }
 
+    let show_thinking = cli.show_thinking;
     match cli.command {
         Some(Commands::Run {
             prompt,
             images,
             json_events,
             schema: _,
+            opts: _,
         }) => {
             let img_parts = load_image_parts(&images)?;
             let prompt = with_piped_text(prompt)?;
-            let terminal = TerminalEventSink::new(cli.show_thinking);
+            let terminal = TerminalEventSink::new(show_thinking);
             let result = match (&schema, json_events) {
                 (None, false) => harness.run_prompt(&prompt, img_parts, &terminal),
                 (None, true) => harness.run_prompt(&prompt, img_parts, &JsonlEventSink),
@@ -560,6 +580,12 @@ fn main() -> Result<()> {
                 harness.outcome,
                 TurnOutcome::StepLimit | TurnOutcome::SpendingLimit
             ) {
+                if !json_events && saved.is_ok() {
+                    eprintln!(
+                        "\nContinue with: kestrel --resume {} run \"continue\"",
+                        harness.session.id
+                    );
+                }
                 // So that a script can tell this from work that is done.
                 drop(harness);
                 std::process::exit(3);
@@ -574,6 +600,7 @@ fn main() -> Result<()> {
             stdio: _,
             mcp,
             http,
+            opts: _,
         }) => {
             if let Some(addr) = http {
                 kestrel::server::serve_http(&addr, &mut harness)?;
@@ -583,17 +610,17 @@ fn main() -> Result<()> {
                 kestrel::server::serve_jsonrpc_stdio(&mut harness)?;
             }
         }
-        Some(Commands::Tui) => {
-            run_tui(harness, &mut config, cli.show_thinking)?;
+        Some(Commands::Tui { .. }) => {
+            run_tui(harness, &mut config, show_thinking)?;
         }
-        Some(Commands::Repl) => {
-            run_repl(&mut harness, &mut config, cli.show_thinking)?;
+        Some(Commands::Repl { .. }) => {
+            run_repl(&mut harness, &mut config, show_thinking)?;
         }
         None => {
             if std::io::stdout().is_terminal() && std::io::stdin().is_terminal() {
-                run_tui(harness, &mut config, cli.show_thinking)?;
+                run_tui(harness, &mut config, show_thinking)?;
             } else {
-                run_repl(&mut harness, &mut config, cli.show_thinking)?;
+                run_repl(&mut harness, &mut config, show_thinking)?;
             }
         }
         _ => {}
@@ -753,8 +780,20 @@ fn with_piped_text(prompt: String) -> Result<String> {
         let _ = done.send(result.map(|_| text));
     });
     let patience = std::time::Duration::from_secs(if all { 600 } else { 3 });
-    if started.recv_timeout(patience) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
-        return Ok(prompt);
+    if all {
+        if started.recv_timeout(patience) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+            return Ok(prompt);
+        }
+    } else {
+        let hint_after = std::time::Duration::from_millis(500);
+        if started.recv_timeout(hint_after) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+            eprintln!("note: waiting for piped stdin (pass </dev/null if none)...");
+            if started.recv_timeout(patience.saturating_sub(hint_after))
+                == Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+            {
+                return Ok(prompt);
+            }
+        }
     }
     let text = match read.recv()? {
         Ok(text) => text,
@@ -1684,7 +1723,7 @@ fn cmd_plugin(
             sources.extend(catalogs.iter().cloned());
             if sources.is_empty() {
                 println!(
-                    "No plugin catalogs configured. Pass `--catalog <path-or-url>` or add `plugin_catalogs = [...]` in kestrel.toml."
+                    "No plugin catalogs are configured. Install directly with `kestrel plugin install <path|git-url>` (or pass `--catalog <path-or-url>`)."
                 );
                 return Ok(());
             }
@@ -1918,14 +1957,6 @@ fn build_harness(
     approval: Option<Arc<dyn ApprovalHandler>>,
 ) -> Result<AgentHarness> {
     let mut router = kestrel::router::ModelRouter::new(Arc::new(client));
-    if let Some(pm) = cli
-        .planner_model
-        .as_deref()
-        .or(config.router.planner_model.as_deref())
-    {
-        let (p_spec, p_opts) = config.resolve_model_and_options(pm, None, None, None);
-        router = router.with_planner(Some(Arc::new(LlmClient::from_spec(&p_spec, p_opts))));
-    }
     if let Some(fm) = cli
         .fast_model
         .as_deref()

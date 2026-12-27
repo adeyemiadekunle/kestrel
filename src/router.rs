@@ -11,26 +11,23 @@ use std::time::Duration;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ModelRole {
-    Planner,
     Executor,
     Fast,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct RouterConfig {
-    pub planner_model: Option<String>,
     pub fast_model: Option<String>,
     #[serde(default)]
     pub fallback_models: Vec<String>,
 }
 
-/// Routes completion requests across optional Planner, Executor, and Fast model tiers
+/// Routes completion requests across Executor and optional Fast model tiers
 /// with automatic provider failover on transient/rate-limit/transport errors.
 #[derive(Clone)]
 #[non_exhaustive]
 pub struct ModelRouter {
     pub executor: Arc<LlmClient>,
-    pub planner: Option<Arc<LlmClient>>,
     pub fast: Option<Arc<LlmClient>>,
     pub fallbacks: Vec<Arc<LlmClient>>,
 }
@@ -52,15 +49,9 @@ impl ModelRouter {
     pub fn new(executor: Arc<LlmClient>) -> Self {
         Self {
             executor,
-            planner: None,
             fast: None,
             fallbacks: Vec::new(),
         }
-    }
-
-    pub fn with_planner(mut self, planner: Option<Arc<LlmClient>>) -> Self {
-        self.planner = planner;
-        self
     }
 
     pub fn with_fast(mut self, fast: Option<Arc<LlmClient>>) -> Self {
@@ -79,7 +70,6 @@ impl ModelRouter {
 
     pub fn client_for(&self, role: ModelRole) -> &Arc<LlmClient> {
         match role {
-            ModelRole::Planner => self.planner.as_ref().unwrap_or(&self.executor),
             ModelRole::Executor => &self.executor,
             ModelRole::Fast => self.fast.as_ref().unwrap_or(&self.executor),
         }

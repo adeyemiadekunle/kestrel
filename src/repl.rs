@@ -1,6 +1,6 @@
 use crate::agent::{AgentHarness, TerminalEventSink};
 use crate::config::HarnessConfig;
-use crate::llm::capabilities::{ModelSpec, ToolCallMode};
+use crate::llm::capabilities::ModelSpec;
 use crate::llm::{is_key_missing, list_provider_models, live_providers, ClientOptions};
 use crate::session::{Said, Session};
 use crate::session_commands::Watch;
@@ -389,7 +389,6 @@ fn handle_slash_command(
                  /login [provider]     Save an API key\n\
                  /models               List the models; also live [provider], add and remove\n\
                  /mode <mode>          Switch permission mode (read-only|workspace-write|interactive)\n\
-                 /tool-mode <mode>     Switch tool mode (auto|native|xml|none)\n\
                  /bench                Run speed & token-efficiency benchmark suite\n\
                  /tasks                List background tasks; /tasks stop <number> ends one\n\
                  /memory               Show what is remembered; /memory delete <number>\n\
@@ -524,31 +523,6 @@ fn handle_slash_command(
                         println!("  {:<46} {:<18} {}", label, entry.family, entry.notes);
                     }
                 }
-            }
-        }
-        "/bench" => {
-            let report = crate::bench::run_benchmark_suite(30, 350, 85);
-            println!("{}", crate::bench::format_benchmark_report(&report));
-        }
-        "/tool-mode" => {
-            let tm = match arg {
-                "auto" => Some(ToolCallMode::Auto),
-                "native" => Some(ToolCallMode::Native),
-                "xml" => Some(ToolCallMode::PromptXml),
-                "none" | "disabled" => Some(ToolCallMode::Disabled),
-                _ => None,
-            };
-            match tm {
-                Some(mode) => {
-                    let cur = harness.client.spec.canonical_id();
-                    let opts = ClientOptions {
-                        tool_mode_override: Some(mode),
-                        ..harness.client.options()
-                    };
-                    harness.switch_model(&cur, opts)?;
-                    println!("Tool mode overridden to {:?}", mode);
-                }
-                None => println!("Usage: /tool-mode <auto|native|xml|none>"),
             }
         }
         "/edit" => {

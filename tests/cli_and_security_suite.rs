@@ -471,58 +471,47 @@ fn concurrent_memory_store_stress_across_eight_threads() {
 }
 
 #[test]
-fn kestrel_primary_and_legacy_harness_fallback_compatibility() {
-    // 1. Legacy `.harness` workspace data directory is honored when `.kestrel` is absent.
+fn kestrel_only_paths_and_scoped_cli_help() {
+    // 1. Workspace data directory is always `.kestrel`, and legacy `.harness` triggers a migration notice (`2M`).
     let legacy_ws = TempDir::new().unwrap();
     std::fs::create_dir_all(legacy_ws.path().join(".harness")).unwrap();
     assert_eq!(
         kestrel::config::workspace_data_dir(legacy_ws.path()),
-        legacy_ws.path().join(".harness")
-    );
-
-    // Once `.kestrel` exists, primary `.kestrel` takes precedence.
-    std::fs::create_dir_all(legacy_ws.path().join(".kestrel")).unwrap();
-    assert_eq!(
-        kestrel::config::workspace_data_dir(legacy_ws.path()),
         legacy_ws.path().join(".kestrel")
     );
+    let notice = kestrel::config::legacy_harness_notice(legacy_ws.path()).unwrap();
+    assert!(notice.contains(".kestrel/") && notice.contains("kestrel.toml"));
 
-    // Fresh workspace defaults to `.kestrel`.
     let fresh_ws = TempDir::new().unwrap();
-    assert_eq!(
-        kestrel::config::workspace_data_dir(fresh_ws.path()),
-        fresh_ws.path().join(".kestrel")
-    );
+    assert!(kestrel::config::legacy_harness_notice(fresh_ws.path()).is_none());
 
-    // 2. Legacy `harness.toml` loads cleanly and `kestrel.toml` overrides it.
+    // 2. Only `kestrel.toml` is loaded (pre-v0.6.0 `harness.toml` is ignored).
     let cfg_ws = TempDir::new().unwrap();
     std::fs::write(
         cfg_ws.path().join("harness.toml"),
         "default_model = \"openai/gpt-4o\"\nmax_steps = 11\n",
     )
     .unwrap();
-    let legacy_cfg = kestrel::config::HarnessConfig::load(None, cfg_ws.path()).unwrap();
-    assert_eq!(legacy_cfg.default_model, "openai/gpt-4o");
-    assert_eq!(legacy_cfg.max_steps, 11);
+    let ignored_cfg = kestrel::config::HarnessConfig::load(None, cfg_ws.path()).unwrap();
+    assert_ne!(ignored_cfg.max_steps, 11);
 
     std::fs::write(
         cfg_ws.path().join("kestrel.toml"),
-        "default_model = \"gemini/gemini-3.5-flash-lite\"\n",
+        "default_model = \"gemini/gemini-3.5-flash-lite\"\nmax_steps = 11\n",
     )
     .unwrap();
-    let merged_cfg = kestrel::config::HarnessConfig::load(None, cfg_ws.path()).unwrap();
-    assert_eq!(merged_cfg.default_model, "gemini/gemini-3.5-flash-lite");
-    assert_eq!(merged_cfg.max_steps, 11);
+    let active_cfg = kestrel::config::HarnessConfig::load(None, cfg_ws.path()).unwrap();
+    assert_eq!(active_cfg.default_model, "gemini/gemini-3.5-flash-lite");
+    assert_eq!(active_cfg.max_steps, 11);
 
-    // 3. Custom shell tools export BOTH `KESTREL_ARG_*` and legacy `HARNESS_ARG_*`.
+    // 3. Custom shell tools export `KESTREL_ARG_*` and `KESTREL_TOOL_ARGS_JSON`.
     let tool_ws = TempDir::new().unwrap();
     let ctx = make_ctx(&tool_ws);
     let custom = kestrel::tools::custom_tools::CustomToolConfig {
-        name: "dual_env_echo".into(),
-        description: "Verify Kestrel and legacy Harness env vars".into(),
+        name: "kestrel_env_echo".into(),
+        description: "Verify Kestrel env vars".into(),
         command: Some(
-            "printf 'k=%s|h=%s|kj=%s|hj=%s' \"$KESTREL_ARG_WHO\" \"$HARNESS_ARG_WHO\" \"$KESTREL_TOOL_ARGS_JSON\" \"$HARNESS_TOOL_ARGS_JSON\""
-                .into(),
+            "printf 'k=%s|kj=%s' \"$KESTREL_ARG_WHO\" \"$KESTREL_TOOL_ARGS_JSON\"".into(),
         ),
         http_url: None,
         http_method: None,
@@ -541,26 +530,13 @@ fn kestrel_primary_and_legacy_harness_fallback_compatibility() {
     .unwrap();
     let out = custom.execute(json!({ "who": "kestrel" }), &ctx);
     assert!(!out.is_error, "custom tool failed: {}", out.content);
-    assert!(out.content.contains("k=kestrel|h=kestrel|"));
+    assert!(out.content.contains("k=kestrel|"));
     assert!(out.content.contains("kj={\"who\":\"kestrel\"}"));
-    assert!(out.content.contains("hj={\"who\":\"kestrel\"}"));
 
-    // 4. Env var fallback: `HARNESS_MODEL` works and `KESTREL_MODEL` overrides it.
+    // 4. `KESTREL_MODEL` env var sets default model; `HARNESS_MODEL` is no longer read.
     let bin = env!("CARGO_BIN_EXE_kestrel");
-    let legacy_env = cli(bin)
-        .args(["--workspace", fresh_ws.path().to_str().unwrap(), "doctor"])
-        .env_remove("KESTREL_MODEL")
-        .env("HARNESS_MODEL", "openai/gpt-4o-mini")
-        .output()
-        .unwrap();
-    assert!(legacy_env.status.success());
-    assert!(
-        String::from_utf8_lossy(&legacy_env.stdout).contains("Default Model: openai/gpt-4o-mini")
-    );
-
     let kestrel_env = cli(bin)
         .args(["--workspace", fresh_ws.path().to_str().unwrap(), "doctor"])
-        .env("HARNESS_MODEL", "openai/gpt-4o-mini")
         .env("KESTREL_MODEL", "gemini/gemini-3.5-flash")
         .output()
         .unwrap();
@@ -568,46 +544,27 @@ fn kestrel_primary_and_legacy_harness_fallback_compatibility() {
     assert!(String::from_utf8_lossy(&kestrel_env.stdout)
         .contains("Default Model: gemini/gemini-3.5-flash"));
 
-    // 5. Legacy `.harness/memory.json` stays visible even after `.kestrel/instructions.md` exists.
-    let mem_ws = TempDir::new().unwrap();
-    let legacy_store = MemoryStore::with_paths(mem_ws.path().join(".harness/memory.json"), None);
-    legacy_store
-        .save(
-            "legacy architecture preference",
-            Some("arch_pref".into()),
-            vec!["legacy".into()],
-            MemoryScope::Workspace,
-            5,
-        )
-        .unwrap();
-    std::fs::create_dir_all(mem_ws.path().join(".kestrel")).unwrap();
-    std::fs::write(
-        mem_ws.path().join(".kestrel/instructions.md"),
-        "Use Kestrel conventions.\n",
-    )
-    .unwrap();
-    let reopened = MemoryStore::new(mem_ws.path());
-    assert_eq!(
-        reopened.workspace_path(),
-        mem_ws.path().join(".harness/memory.json")
-    );
-    let hits = reopened.search(
-        "architecture preference",
-        Some(MemoryScope::Workspace),
-        &[],
-        5,
-    );
-    assert!(
-        hits.iter()
-            .any(|(e, _)| e.content.contains("legacy architecture preference")),
-        "legacy memory entry must remain searchable after .kestrel directory appears"
-    );
+    // 5. `kestrel auth --help` does not dump unrelated agent flags (`6l`), and top-level help
+    //    shows `login` while hiding dev-only commands (`bench`, `exec-code`, `eval`).
+    let auth_help = cli(bin).args(["auth", "--help"]).output().unwrap();
+    assert!(auth_help.status.success());
+    let auth_text = String::from_utf8_lossy(&auth_help.stdout);
+    assert!(!auth_text.contains("--max-steps"), "{auth_text}");
+    assert!(!auth_text.contains("--thinking"), "{auth_text}");
 
-    // 6. `kestrel models remove` and `kestrel tools remove` clean up aliases/tools in legacy `harness.toml`.
+    let top_help = cli(bin).args(["--help"]).output().unwrap();
+    assert!(top_help.status.success());
+    let top_text = String::from_utf8_lossy(&top_help.stdout);
+    assert!(top_text.contains("login"), "{top_text}");
+    assert!(!top_text.contains("\n  bench "), "{top_text}");
+    assert!(!top_text.contains("\n  exec-code "), "{top_text}");
+    assert!(!top_text.contains("\n  eval "), "{top_text}");
+
+    // 6. `kestrel models remove` and `kestrel tools remove` clean up aliases/tools in `kestrel.toml`.
     let rm_ws = TempDir::new().unwrap();
     std::fs::write(
-        rm_ws.path().join("harness.toml"),
-        "[profiles.legacy_alias]\nprovider = \"openai\"\nmodel = \"gpt-4o\"\n\n[[custom_tools]]\nname = \"legacy_tool\"\ndescription = \"legacy shell tool\"\ncommand = \"echo hi\"\n",
+        rm_ws.path().join("kestrel.toml"),
+        "[profiles.custom_alias]\nprovider = \"openai\"\nmodel = \"gpt-4o\"\n\n[[custom_tools]]\nname = \"custom_tool\"\ndescription = \"shell tool\"\ncommand = \"echo hi\"\n",
     )
     .unwrap();
     let rm_model = cli(bin)
@@ -616,14 +573,14 @@ fn kestrel_primary_and_legacy_harness_fallback_compatibility() {
             rm_ws.path().to_str().unwrap(),
             "models",
             "remove",
-            "legacy_alias",
+            "custom_alias",
             "--local",
         ])
         .output()
         .unwrap();
     assert!(rm_model.status.success());
     assert!(
-        String::from_utf8_lossy(&rm_model.stdout).contains("Removed custom model `legacy_alias`")
+        String::from_utf8_lossy(&rm_model.stdout).contains("Removed custom model `custom_alias`")
     );
 
     let rm_tool = cli(bin)
@@ -632,20 +589,20 @@ fn kestrel_primary_and_legacy_harness_fallback_compatibility() {
             rm_ws.path().to_str().unwrap(),
             "tools",
             "remove",
-            "legacy_tool",
+            "custom_tool",
             "--local",
         ])
         .output()
         .unwrap();
     assert!(rm_tool.status.success());
-    assert!(String::from_utf8_lossy(&rm_tool.stdout).contains("Removed custom tool `legacy_tool`"));
+    assert!(String::from_utf8_lossy(&rm_tool.stdout).contains("Removed custom tool `custom_tool`"));
 
     let reloaded = kestrel::config::HarnessConfig::load(None, rm_ws.path()).unwrap();
-    assert!(!reloaded.profiles.contains_key("legacy_alias"));
+    assert!(!reloaded.profiles.contains_key("custom_alias"));
     assert!(reloaded
         .custom_tools
         .iter()
-        .all(|t| t.name != "legacy_tool"));
+        .all(|t| t.name != "custom_tool"));
 }
 
 #[test]

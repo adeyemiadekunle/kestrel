@@ -234,10 +234,11 @@ pub fn print_sources() {
         }
         Err(e) => println!("  [error] {e:#}"),
     }
-    for var in ["KESTREL_API_KEY", "HARNESS_API_KEY"] {
-        if get_env_var(var).is_some() {
-            println!("  {:<12} {var} (used before the above)", "main model");
-        }
+    if get_env_var("KESTREL_API_KEY").is_some() {
+        println!(
+            "  {:<12} KESTREL_API_KEY (used before the above)",
+            "main model"
+        );
     }
 }
 
