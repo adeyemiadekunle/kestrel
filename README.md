@@ -31,9 +31,18 @@ Kestrel uses `curl` to reach the models. macOS and Windows have it, and so do mo
 
 ### Desktop app
 
-[Kestrel Desktop](https://github.com/kunemi-group/kestrel-desktop) is an app for macOS, Windows and Linux with Kestrel built in. Download the file for your computer from its [latest release](https://github.com/kunemi-group/kestrel-desktop/releases/latest): `.dmg` for macOS, `.exe` for Windows, and `.AppImage`, `.deb` or `.rpm` for Linux.
+[Kestrel Desktop](https://github.com/kunemi-group/kestrel-desktop) is an app for macOS, Windows and Linux with Kestrel built in. Download the file for your computer from its [latest release](https://github.com/kunemi-group/kestrel-desktop/releases/latest):
 
-It is not signed with an Apple or Microsoft certificate, so your computer warns you the first time. On macOS, open the app once, then go to System Settings, Privacy & Security, and choose Open Anyway. On Windows, choose More info, then Run anyway. Commands also need the shell of [Git for Windows](https://git-scm.com/download/win) there.
+| Your computer | File that ends in |
+|---|---|
+| Mac with an Apple chip | `_aarch64.dmg` |
+| Mac with an Intel chip | `_x64.dmg` |
+| Windows | `_x64-setup.exe` |
+| Linux | `.AppImage` for most, `.deb` for Debian and Ubuntu, `.rpm` for Fedora |
+
+On a Mac, the Apple menu, About This Mac, shows which chip it has. Open the `.dmg` and drag Kestrel to Applications.
+
+The app is not signed with an Apple or Microsoft certificate, so your computer warns you the first time. On macOS, open the app once, then go to System Settings, Privacy & Security, and choose Open Anyway. On Windows, choose More info, then Run anyway. Commands also need the shell of [Git for Windows](https://git-scm.com/download/win) there.
 
 It uses the same sessions, settings and keys as the terminal.
 
