@@ -291,3 +291,63 @@ fn line_numbers_are_shown_as_the_settings_say() {
         assert_eq!(*seen.lock().unwrap(), expected);
     }
 }
+
+/// Guards Kestrel's lean first-request prompt + tool schema footprint (`3d`):
+/// keeps initial system prompt + tool definitions strictly under 4,500 tokens.
+#[test]
+fn first_request_system_and_tools_stay_under_4500_tokens() {
+    let captured = Arc::new(Mutex::new(None::<Value>));
+    let seen = captured.clone();
+    let config = model(move |body| {
+        let mut slot = seen.lock().unwrap();
+        if slot.is_none() {
+            *slot = Some(body.clone());
+        }
+        json!({ "content": "Done." })
+    });
+    let task = task(json!({
+        "id": "token_budget",
+        "title": "t",
+        "prompt": "Hello",
+        "files": {},
+        "verify_cmd": "true"
+    }));
+    let models = ["compatible/test".to_string()];
+    let report = run_eval_suite_jobs(&models, &[task], &config, EvalRuns::Always(1), 1, &|_| ());
+    assert_eq!(report.rows[0].tasks_passed, 1);
+    assert_eq!(
+        report.rows[0].task_outcomes[0].tries[0].outcome,
+        Some(kestrel::agent::TurnOutcome::Finished)
+    );
+
+    let req = captured
+        .lock()
+        .unwrap()
+        .clone()
+        .expect("captured first request");
+    let sys_chars: usize = req["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["role"] == "system")
+        .map(|m| m["content"].as_str().unwrap_or("").len())
+        .sum();
+    let tools_chars = req["tools"].to_string().len();
+    // Standard ~4 chars/token upper-bound estimate (conservative: divides by 3.5).
+    let est_tokens = ((sys_chars + tools_chars) as f64 / 3.5).ceil() as usize;
+    assert!(
+        est_tokens < 4_500,
+        "first-request system+tool overhead grew to ~{est_tokens} tokens (sys={sys_chars} chars, tools={tools_chars} chars)"
+    );
+}
+
+#[test]
+fn stress_eval_suite_has_expected_scenarios() {
+    let stress = kestrel::eval::builtin_stress_eval_tasks();
+    assert_eq!(stress.len(), 4);
+    assert!(stress.iter().any(|t| t.compact_at_tokens.is_some()));
+    assert!(stress.iter().any(|t| t
+        .then
+        .iter()
+        .any(|turn| turn.session == kestrel::eval::EvalSession::Resumed)));
+}

@@ -36,6 +36,17 @@ cargo install kestrel-code --locked
 
 Kestrel uses `curl` to reach the models. macOS and Windows have it, and so do most Linux systems.
 
+### Prompt Overhead & Benchmarks
+
+Kestrel keeps its first-request system prompt and tool schema footprint **under 4,500 tokens** (~3,300 tokens typical — enforced by CI in `tests/eval_tasks.rs`), deferring optional, MCP, and custom tools behind `tool_search` and capping inline `bash` output at 10 KB (with full output spilled to disk for targeted `read_file`/`grep_search`).
+
+Reproduce local coding evaluations across models with:
+
+```bash
+kestrel eval --suite default --models gemini/gemini-3.5-flash,nvidia/nemotron-3.5-super-vl-120b-a12b
+kestrel eval --suite stress --models anthropic/claude-sonnet-5-6
+```
+
 ### Desktop app
 
 [Kestrel Desktop](https://github.com/kunemi-group/kestrel-desktop) is an app for macOS, Windows and Linux with Kestrel built in. Download the file for your computer from its [latest release](https://github.com/kunemi-group/kestrel-desktop/releases/latest):

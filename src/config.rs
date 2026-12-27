@@ -239,7 +239,7 @@ fn default_model_spec() -> String {
 }
 
 fn default_max_steps() -> usize {
-    50
+    80
 }
 
 fn default_cached_summaries() -> bool {
