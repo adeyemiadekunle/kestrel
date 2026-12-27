@@ -702,6 +702,36 @@ for line in sys.stdin:
             finally:
                 client.close()
 
+    def test_approvals_mode_tasks_and_images(self) -> None:
+        approvals = []
+
+        def model(n: int) -> dict:
+            if n == 0:
+                return tool_call("bash", {"command": "echo py-approved"})
+            return {"content": "Done."}
+
+        with tempfile.TemporaryDirectory() as ws, scripted_model(model) as (url, asked):
+            with KestrelClient(
+                workspace=ws,
+                model="openai/a",
+                base_url=url,
+                api_key="test-key",
+                mode="interactive",
+                binary_path=resolve_kestrel_binary(),
+                on_approval=lambda req: (approvals.append(req), {"decision": "allow_once"})[1],
+            ) as client:
+                res = client.prompt(
+                    "Run it",
+                    images=[{"media_type": "image/png", "data_base64": "iVBORw0KGgo="}],
+                )
+                self.assertEqual(res.reply, "Done.")
+                self.assertEqual(len(approvals), 1)
+                self.assertIn("py-approved", approvals[0]["action"])
+                self.assertIn("iVBORw0KGgo=", asked[0])
+                mode = client.set_mode("read-only")
+                self.assertEqual(mode["permission_mode"], "read-only")
+                self.assertEqual(client.list_tasks(), [])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -537,8 +537,21 @@ fn main() -> Result<()> {
             keep_tasks,
             opts: _,
         }) => {
-            let img_parts = load_image_parts(&images)?;
-            let prompt = with_piped_text(prompt)?;
+            let mut img_parts = load_image_parts(&images)?;
+            let mut prompt = with_piped_text(prompt)?;
+            // Expand `/command` and `/skill` prompts in `kestrel run` instead of sending raw slash
+            // text to the model (`2D`).
+            if prompt.trim().starts_with('/') {
+                let root = Some(harness.policy.canonical_root.as_path());
+                if let Some((_, expanded, extra_imgs)) = harness
+                    .commands
+                    .expand_slash_input_with_parts(&prompt, &harness.skills, root)?
+                {
+                    harness.session.remember_command(&prompt, &expanded);
+                    prompt = expanded;
+                    img_parts.extend(extra_imgs);
+                }
+            }
             let terminal = TerminalEventSink::new(show_thinking);
             let result = match (&schema, json_events) {
                 (None, false) => harness.run_prompt(&prompt, img_parts, &terminal),

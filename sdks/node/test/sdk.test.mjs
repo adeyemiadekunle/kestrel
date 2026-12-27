@@ -590,3 +590,44 @@ test("sessions can go back, be copied, saved, found and exported", async () => {
     model.close();
   }
 });
+
+test("approvals, mode switching, tasks, and image prompts work over stdio RPC", async () => {
+  const seenApprovals = [];
+  const model = await scriptedModel((n) =>
+    n === 0
+      ? {
+          tool_calls: [
+            {
+              index: 0,
+              id: "c1",
+              type: "function",
+              function: { name: "bash", arguments: JSON.stringify({ command: "echo approved-ok" }) },
+            },
+          ],
+        }
+      : { content: "All good." }
+  );
+  const client = await KestrelClient.connect({
+    ...model.options,
+    mode: "interactive",
+    onApproval: (req) => {
+      seenApprovals.push(req);
+      return { decision: "allow_once" };
+    },
+  });
+  try {
+    const res = await client.prompt("Run echo", {
+      images: [{ media_type: "image/png", data_base64: "iVBORw0KGgo=" }],
+    });
+    assert.equal(res.reply, "All good.");
+    assert.equal(seenApprovals.length, 1);
+    assert.match(seenApprovals[0].action, /echo approved-ok/);
+    assert.ok(model.asked[0].includes("iVBORw0KGgo="));
+    const modeRes = await client.setMode("read-only");
+    assert.equal(modeRes.permission_mode, "read-only");
+    assert.deepEqual(await client.listTasks(), []);
+  } finally {
+    await client.close();
+    model.close();
+  }
+});

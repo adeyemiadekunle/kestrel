@@ -562,6 +562,12 @@ impl HeadlessHarness {
         &self.config
     }
 
+    /// Applies updated settings to this live harness without restarting the session (`4e`).
+    pub fn apply_settings(&mut self, config: HarnessConfig) {
+        self.inner.apply_settings(&config);
+        self.config = config;
+    }
+
     /// Why MCP servers, or some of their skills, cannot be used. An agent works without them.
     pub fn mcp_problems(&self) -> &[String] {
         &self.mcp_problems
@@ -730,6 +736,11 @@ impl HeadlessHarness {
 
     pub fn background_tasks(&self) -> Vec<TaskSummary> {
         self.inner.tasks.list()
+    }
+
+    /// Stops a running background task by its ID (`2C`).
+    pub fn stop_task(&self, id: &str) -> Result<TaskSummary> {
+        self.inner.tasks.stop(id)
     }
 
     /// Runs a single prompt turn and returns the reply, usage, cost, and captured events.
