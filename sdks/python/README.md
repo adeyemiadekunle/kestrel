@@ -1,6 +1,6 @@
 # `kestrel-code-sdk` — Official Python SDK for Kestrel
 
-Zero-dependency Python 3.9+ SDK (sync & async) for [Kestrel](https://github.com/adeyemiadekunle/kestrel).
+Zero-dependency Python 3.9+ SDK (sync & async) for [Kestrel](https://github.com/kunemi-group/kestrel).
 
 ## Install
 
@@ -8,7 +8,7 @@ Zero-dependency Python 3.9+ SDK (sync & async) for [Kestrel](https://github.com/
 pip install kestrel-code-sdk
 ```
 
-Requires the [`kestrel` program](https://github.com/adeyemiadekunle/kestrel#install) on your `PATH` (or pass `binary_path=...`).
+Requires the [`kestrel` program](https://github.com/kunemi-group/kestrel#install) on your `PATH` (or pass `binary_path=...`).
 
 ## Quick Start
 
@@ -116,9 +116,9 @@ for row in client.usage_report()["by_model"]:
 
 If an administrator has set rules for the computer, they hold for your program too, and `client.info()["administrator_rules"]` lists them.
 
-From version 0.11.0 on, `KestrelClient(keep_out=["secrets/", "*.pem"])` keeps [files from Kestrel](https://github.com/adeyemiadekunle/kestrel#files-to-leave-alone), so that it neither reads nor changes them.
+From version 0.11.0 on, `KestrelClient(keep_out=["secrets/", "*.pem"])` keeps [files from Kestrel](https://github.com/kunemi-group/kestrel#files-to-leave-alone), so that it neither reads nor changes them.
 
-From version 0.11.0 on, Kestrel can [report its work](https://github.com/adeyemiadekunle/kestrel#reports-for-your-company) to the OpenTelemetry collector of your company, without anything of the conversations. This is a setting, so your program does not change. `client.info()["reports_to"]` is the address, or `None`.
+From version 0.11.0 on, Kestrel can [report its work](https://github.com/kunemi-group/kestrel#reports-for-your-company) to the OpenTelemetry collector of your company, without anything of the conversations. This is a setting, so your program does not change. `client.info()["reports_to"]` is the address, or `None`.
 
 ## Several folders, and background commands
 

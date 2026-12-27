@@ -111,7 +111,7 @@ const changed = kestrel.edit_notebook(notebook, cells.replace("price = 5", "pric
 
 `pictures` has each scanned page or plot as base64, with the line of `text` it belongs to.
 
-The [demo on this site](../) is a whole coding agent made with it. [Its source](https://github.com/adeyemiadekunle/kestrel/tree/main/examples/wasm-vite) is a good place to start.
+The [demo on this site](../) is a whole coding agent made with it. [Its source](https://github.com/kunemi-group/kestrel/tree/main/examples/wasm-vite) is a good place to start.
 
 ## GitHub Actions
 
@@ -136,7 +136,7 @@ jobs:
           fetch-depth: 2
           persist-credentials: false
       - run: git diff HEAD^1 HEAD > "$RUNNER_TEMP/changes.diff"
-      - uses: adeyemiadekunle/kestrel@v0.10.0
+      - uses: kunemi-group/kestrel@v0.10.0
         id: kestrel
         with:
           model: anthropic/claude-sonnet-5-6

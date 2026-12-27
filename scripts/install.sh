@@ -1,15 +1,15 @@
 #!/usr/bin/env sh
 # Kestrel one-line installer (macOS & Linux)
 # Usage:
-#   curl -fsSL https://raw.githubusercontent.com/adeyemiadekunle/kestrel/main/scripts/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/kunemi-group/kestrel/main/scripts/install.sh | sh
 # Optional env overrides:
 #   KESTREL_VERSION=v0.6.0
 #   KESTREL_INSTALL_DIR=$HOME/.local/bin
-#   KESTREL_REPO=adeyemiadekunle/kestrel
+#   KESTREL_REPO=kunemi-group/kestrel
 
 set -eu
 
-REPO="${KESTREL_REPO:-adeyemiadekunle/kestrel}"
+REPO="${KESTREL_REPO:-kunemi-group/kestrel}"
 INSTALL_DIR="${KESTREL_INSTALL_DIR:-$HOME/.local/bin}"
 
 say() {

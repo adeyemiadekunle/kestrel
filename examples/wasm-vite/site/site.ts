@@ -7,7 +7,7 @@ import type { Plugin } from "vite";
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, "..");
 const CHANGELOG = resolve(ROOT, "../../CHANGELOG.md");
-const ADDRESS = "https://adeyemiadekunle.github.io/kestrel/";
+const ADDRESS = "https://kunemi-group.github.io/kestrel/";
 
 interface Page {
   title: string;
@@ -96,7 +96,7 @@ export function render(markdown: string): { body: string; sections: { id: string
     .replace(/<table>\n<thead>\n<tr>\n(?:<th[^>]*><\/th>\n)+<\/tr>\n<\/thead>/g, "<table>")
     .replace(/<table>/g, '<div class="table"><table>')
     .replace(/<\/table>/g, "</table></div>")
-    .replaceAll('href="https://github.com/adeyemiadekunle/kestrel#install"', 'href="../docs/#install"')
+    .replaceAll('href="https://github.com/kunemi-group/kestrel#install"', 'href="../docs/#install"')
     // The changelog links to sections of the README, which are on this page.
     .replaceAll('href="README.md#', 'href="../docs/#');
   return { body, sections };
@@ -143,7 +143,7 @@ export function html(path: string): string {
         ${link("mcp", "MCP")}
         ${link("code", "Code")}
         ${link("changelog", "Changelog")}
-        <a href="https://github.com/adeyemiadekunle/kestrel">GitHub</a>
+        <a href="https://github.com/kunemi-group/kestrel">GitHub</a>
       </nav>
       <a class="action" href="../#install">Install</a>
     </header>

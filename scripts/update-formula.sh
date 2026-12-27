@@ -40,7 +40,7 @@ if grep -q "kestrel-v${VERSION}-aarch64-unknown-linux-gnu.tar.gz" "$SUMS_FILE"; 
     SHA_LINUX_ARM="$(extract_sha aarch64-unknown-linux-gnu)"
     LINUX_ARM="
     on_arm do
-      url \"https://github.com/adeyemiadekunle/kestrel/releases/download/v#{version}/kestrel-v#{version}-aarch64-unknown-linux-gnu.tar.gz\"
+      url \"https://github.com/kunemi-group/kestrel/releases/download/v#{version}/kestrel-v#{version}-aarch64-unknown-linux-gnu.tar.gz\"
       sha256 \"${SHA_LINUX_ARM}\"
     end"
 fi
@@ -48,29 +48,29 @@ fi
 cat > "$FORMULA_PATH" <<EOF
 class Kestrel < Formula
   desc "Universal Rust coding agent harness with Code Mode, TUI, WASM, and Headless SDK"
-  homepage "https://github.com/adeyemiadekunle/kestrel"
+  homepage "https://github.com/kunemi-group/kestrel"
   version "${VERSION}"
   license "MIT"
 
   head do
-    url "https://github.com/adeyemiadekunle/kestrel.git", branch: "main"
+    url "https://github.com/kunemi-group/kestrel.git", branch: "main"
     depends_on "rust" => :build
   end
 
   on_macos do
     on_arm do
-      url "https://github.com/adeyemiadekunle/kestrel/releases/download/v#{version}/kestrel-v#{version}-aarch64-apple-darwin.tar.gz"
+      url "https://github.com/kunemi-group/kestrel/releases/download/v#{version}/kestrel-v#{version}-aarch64-apple-darwin.tar.gz"
       sha256 "${SHA_MAC_ARM}"
     end
     on_intel do
-      url "https://github.com/adeyemiadekunle/kestrel/releases/download/v#{version}/kestrel-v#{version}-x86_64-apple-darwin.tar.gz"
+      url "https://github.com/kunemi-group/kestrel/releases/download/v#{version}/kestrel-v#{version}-x86_64-apple-darwin.tar.gz"
       sha256 "${SHA_MAC_X64}"
     end
   end
 
   on_linux do
     on_intel do
-      url "https://github.com/adeyemiadekunle/kestrel/releases/download/v#{version}/kestrel-v#{version}-x86_64-unknown-linux-gnu.tar.gz"
+      url "https://github.com/kunemi-group/kestrel/releases/download/v#{version}/kestrel-v#{version}-x86_64-unknown-linux-gnu.tar.gz"
       sha256 "${SHA_LINUX_X64}"
     end${LINUX_ARM}
   end

@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-27
+
 ### Added
 - **Work in several folders in one session**, such as a website and the service behind it: `kestrel --add-dir ../api`, `/add-dir ../api`, or `folders` in your settings. Kestrel reads, searches, changes and checks files there, runs commands, and takes changes back, with the same permissions as in the project. [How it works](README.md#work-in-several-folders).
   - `/add-dir --project ../api` adds it to every session of the project, and `/remove-dir` takes one away. A session has its folders again when you go on with it.
@@ -55,6 +57,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - WebAssembly has only the suggestions of all these, and the demo on the website has none. They read no files on the computer, run no commands, start no subagents, and leave the conversation to the page.
 
 ### Changed
+- **Kestrel has moved** to [github.com/kunemi-group/kestrel](https://github.com/kunemi-group/kestrel), and its website to [kunemi-group.github.io/kestrel](https://kunemi-group.github.io/kestrel/). The names of the packages stay the same.
+  - In workflows with the GitHub Action, write `uses: kunemi-group/kestrel@v0.11.0`.
+  - `kestrel update` of version 0.10.0 does not find the new place. Update once with the command for [your way of installing it](README.md#install).
+  - `gh attestation verify` works for downloads from this version on. For older ones, compare `SHA256SUMS.txt` on the page of the release.
 - A subagent that you have set up never gets more than you gave it. The model could choose another mode or other tools for it before.
 - A `thinking_budget_tokens` of 0 asks GPT, Grok and models with the same kind of API not to think at all. It used to ask for a little.
 - **The chat in VS Code has a new design.** The message, its files, the mode and the send button are in one box, with the model below it, and all of it fits a narrow panel. Steps take less room, each change is a card with its file, and an empty chat offers ways to start.
@@ -62,6 +68,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - It follows the colours of your theme, as before. Other editors have a chat of their own, so nothing changes in Zed and JetBrains IDEs, and neither in the other packages.
 
 ### Fixed
+- `kestrel update` still finds new versions after the project has moved on GitHub.
 - If a certificate is not trusted, Kestrel says what to do in a [company network](README.md#in-a-company-network). It told you to check your connection before.
 - `kestrel sessions rename` no longer moves the session to the top of the list, and says so if the session is open elsewhere, where the name got lost.
 - The model was never told which subagents are in your settings, so it only used them by chance.
@@ -91,7 +98,7 @@ Kestrel comes to VS Code and GitHub Actions, tries web apps in a real browser, s
   - `/usage` in the terminal app, `kestrel repl` and editors. `usage.report` and `GET /v1/usage` in `kestrel serve`.
   - Python: `usage_report`. Node.js: `usageReport`. Rust: `usage_report`, and `note_usage(true)` to add what your own program uses.
   - WebAssembly keeps no log. `estimate_cost` tells what a reply cost.
-- **Answers as JSON for your scripts.** `kestrel run "…" --schema risk.json` prints only JSON that fits your JSON Schema. The model can use its tools first, and corrects an answer that does not fit. It works with every model. [How it works](https://adeyemiadekunle.github.io/kestrel/api/#answers-as-json).
+- **Answers as JSON for your scripts.** `kestrel run "…" --schema risk.json` prints only JSON that fits your JSON Schema. The model can use its tools first, and corrects an answer that does not fit. It works with every model. [How it works](https://kunemi-group.github.io/kestrel/api/#answers-as-json).
   - Python and Node.js: `schema` in `prompt`, `stream_prompt` or `streamPrompt`, and the HTTP client, with the result in `answer`. Rust: `prompt_for_json` and `TurnResult::answer`.
   - `kestrel serve`: `schema` in `session.prompt`, `POST /v1/prompt` and `agent_prompt`. The GitHub Action: the input `schema`.
   - WebAssembly: `check_json` tells whether a value fits a schema, and what is wrong. Editors have no way to ask for such an answer, and the demo on the website has nobody to give it to.
@@ -135,7 +142,7 @@ Kestrel comes to VS Code and GitHub Actions, tries web apps in a real browser, s
 - Claude, GPT, Gemini and others through your company's account at Amazon Bedrock, Google Vertex AI or Microsoft Azure, such as `bedrock/global.anthropic.claude-sonnet-5-6`, `vertex/gemini-4-neon` and `azure/gpt-6.2-sol`. Kestrel uses your sign-in from `aws`, `gcloud` or `az`, or a key. [How to set it up](README.md#models-in-your-companys-cloud).
   - It works in the terminal, editors, `kestrel serve`, the GitHub Action, and the Rust, Python and Node.js SDKs, without changes to your programs.
   - WebAssembly knows the names, abilities and prices of these models. It connects to no model itself, so your page brings the connection and the sign-in.
-- A GitHub Action, `adeyemiadekunle/kestrel`, for workflows on Linux and macOS, such as [reviewing pull requests](https://adeyemiadekunle.github.io/kestrel/code/#github-actions). It only reads unless you allow more, and stops at $5 unless you choose another limit.
+- A GitHub Action, `kunemi-group/kestrel`, for workflows on Linux and macOS, such as [reviewing pull requests](https://kunemi-group.github.io/kestrel/code/#github-actions). It only reads unless you allow more, and stops at $5 unless you choose another limit.
 - The model can ask you to decide something while it works, such as which of two behaviours you want. You choose an answer, or write your own in the terminal. It works in the terminal app, `kestrel repl`, `kestrel run` in a terminal, editors and your own programs. Without anybody to answer, as in a script, the model does not get this tool.
 - A spending limit: `max_cost_usd` in the settings, `--max-cost` or `/limit` stop a session, with its subagents, when it has cost that much. The model is told shortly before, so it can leave the code in a working state. `kestrel run` then ends with code 3, and the `outcome` of `turn_finished` is `spending_limit`.
 - Questions and the spending limit in every package:
@@ -166,7 +173,7 @@ Kestrel comes to VS Code and GitHub Actions, tries web apps in a real browser, s
 - `line_numbers = "short"` shows files to the model with fewer tokens, about 11% in a test with this repository. It is off by default, as whole tasks did not get measurably cheaper.
 - `required = true` for a hook: if the hook itself fails, the call does not go through.
 - `timeout_secs` for MCP servers, and `cached_input_cost_per_m` for models of your own.
-- A page with [all methods, events and addresses](https://adeyemiadekunle.github.io/kestrel/api/) of `kestrel serve`, for programs in any language.
+- A page with [all methods, events and addresses](https://kunemi-group.github.io/kestrel/api/) of `kestrel serve`, for programs in any language.
 - `redo()` in the Node.js SDK.
 - `kestrel eval --suite long` has seven tasks for long and unusual work, such as a conversation that is compacted, going on after a restart, and work for subagents. `--jobs` runs several tasks at a time, and `--only` those you name.
 - `kestrel eval` gives each run a score, the share of the checks it passed, and shows failed calls, compactions and subagents. `--compare` uses the scores, and also compares time, tokens, cost and steps.
@@ -210,7 +217,7 @@ Kestrel comes to VS Code and GitHub Actions, tries web apps in a real browser, s
 - More variables that hold keys and passwords are hidden from commands.
 - The sandbox also protects the Git settings and hooks of submodules, other worktrees, and repositories inside of your project. Until now it only did so for the project's own.
 - The log of a background task is never written through a link that a command left in its place.
-- GitHub can confirm that a downloaded program was built from this repository: `gh attestation verify <file> --repo adeyemiadekunle/kestrel`.
+- GitHub can confirm that a downloaded program was built from this repository: `gh attestation verify <file> --repo kunemi-group/kestrel`.
 
 ### Fixed
 - `thinking_budget_tokens` in a profile had no effect.
@@ -361,7 +368,7 @@ Commands can use the network when you allow it, Kestrel works inside your editor
 One OpenRouter key now gives Kestrel hundreds of models from many companies, and a live status shows what Kestrel is doing while you wait. You can also try Kestrel in your browser.
 
 ### Added
-- [Kestrel in your browser](https://adeyemiadekunle.github.io/kestrel/): the example in `examples/wasm-vite` is a coding agent on a web page, with files and a shell in memory. Visitors can use their own OpenRouter key.
+- [Kestrel in your browser](https://kunemi-group.github.io/kestrel/): the example in `examples/wasm-vite` is a coding agent on a web page, with files and a shell in memory. Visitors can use their own OpenRouter key.
 - **OpenRouter is built in**: `kestrel auth login openrouter`, then `--model openrouter/<company>/<model>`. Kestrel reads each model's size and abilities from OpenRouter's list, shows what each request really cost, sends a model's reasoning back to it between tool calls, and turns on prompt caching for Claude.
 - **Live status**: while Kestrel works, the terminal and the TUI show what it is doing and for how long, such as `Waiting for glm-5.3… 4s`, `Thinking… 12s` or `Reading src/main.rs…`. JSON output has `status` events. Output that does not go to a terminal, and `kestrel repl`, get a line after 10 seconds instead.
 
@@ -421,7 +428,7 @@ Kestrel now checks its own edits before it finishes, and you can steer, queue or
 - **Compaction** keeps your own messages word for word, shortening only very long ones, and loads up to five recently used files again. Summaries are written from more of each tool result, including its end, where errors usually are.
 - File searches, listings and the repo map leave out what `.gitignore` covers, unless the model asks for it, and say when they stop early.
 - The `diagnostics` tool also checks Go, no longer reports broken Python as clean, and never downloads a TypeScript compiler.
-- **Package names**: the crates are now `kestrel-code` and `kestrel-code-core`, and the Python package is `kestrel-code-sdk`, because the old names belong to other projects. The `kestrel` command and all imports are unchanged. To install from source, use `cargo install --git https://github.com/adeyemiadekunle/kestrel kestrel-code`.
+- **Package names**: the crates are now `kestrel-code` and `kestrel-code-core`, and the Python package is `kestrel-code-sdk`, because the old names belong to other projects. The `kestrel` command and all imports are unchanged. To install from source, use `cargo install --git https://github.com/kunemi-group/kestrel kestrel-code`.
 - **Suggested models** are now each provider's current coding models, and models that are shut down or superseded are gone from the list: GPT-5, `o3`, `o4-mini`, `gpt-5-codex`, `deepseek-chat`, `deepseek-reasoner`, Grok 3 and 4, Llama 3.3 and 4, and Gemini 3. Other models still work by name.
 - **Meta** now uses the Meta Model API (`api.meta.ai`) and its Muse models, with `META_API_KEY` or `MODEL_API_KEY`. For the old Llama API set `META_BASE_URL`; `LLAMA_API_KEY` is no longer read.
 - **GPT-6** models use OpenAI's Responses API, which several of them need for tool calls.

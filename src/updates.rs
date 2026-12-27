@@ -6,9 +6,9 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const LATEST: &str = "https://github.com/adeyemiadekunle/kestrel/releases/latest";
+const LATEST: &str = "https://github.com/kunemi-group/kestrel/releases/latest";
 const INSTALL: &str =
-    "https://raw.githubusercontent.com/adeyemiadekunle/kestrel/main/scripts/install.sh";
+    "https://raw.githubusercontent.com/kunemi-group/kestrel/main/scripts/install.sh";
 const DAY: u64 = 24 * 60 * 60;
 
 /// A version such as 0.10.0. One with more to it, such as `-rc.1`, is none of these.
@@ -28,28 +28,32 @@ fn is_newer(found: &str, own: &str) -> bool {
 }
 
 /// Asks GitHub for the newest release. Its page for that only says where to go on, so nothing has
-/// to be read, and no account or key is needed.
+/// to be read, and no account or key is needed. If the project has moved, that is a step more.
 pub fn newest(transport: &dyn HttpTransport) -> Result<String> {
     let agent = concat!("kestrel/", env!("CARGO_PKG_VERSION"));
     let headers = [("User-Agent", agent)];
-    let answer = transport
-        .send_raw("GET", LATEST, &headers, None, 10)
-        .context("GitHub could not be reached")?;
-    let mut headers = answer.headers.iter();
-    let target = headers.find(|(name, _)| name.eq_ignore_ascii_case("location"));
-    let target = target
-        .map(|(_, target)| target.as_str())
-        .unwrap_or_default();
-    let version = target
-        .rsplit_once("/releases/tag/v")
-        .map(|(_, version)| version);
-    match version.filter(|version| numbers(version).is_some()) {
-        Some(version) => Ok(version.to_string()),
-        None => bail!(
-            "GitHub did not say which version is the newest (HTTP {})",
-            answer.status
-        ),
+    let mut page = LATEST.to_string();
+    for _ in 0..3 {
+        let answer = transport
+            .send_raw("GET", &page, &headers, None, 10)
+            .context("GitHub could not be reached")?;
+        let mut headers = answer.headers.into_iter();
+        let target = headers.find(|(name, _)| name.eq_ignore_ascii_case("location"));
+        let target = target.map(|(_, target)| target).unwrap_or_default();
+        if let Some((_, version)) = target.rsplit_once("/releases/tag/v") {
+            if numbers(version).is_some() {
+                return Ok(version.to_string());
+            }
+        }
+        if !target.starts_with("https://github.com/") || !target.ends_with("/releases/latest") {
+            bail!(
+                "GitHub did not say which version is the newest (HTTP {})",
+                answer.status
+            );
+        }
+        page = target;
     }
+    bail!("GitHub did not say which version is the newest")
 }
 
 /// How this copy of Kestrel was installed, and so how to get the next one.
@@ -195,16 +199,21 @@ mod tests {
             _timeout_secs: u64,
             _on_chunk: &mut dyn FnMut(&[u8]) -> Result<(), LlmError>,
         ) -> Result<(u16, Vec<(String, String)>), LlmError> {
-            assert!(method == "GET" && url == LATEST && body.is_none() && headers.len() == 1);
+            assert!(method == "GET" && body.is_none() && headers.len() == 1);
             self.1.fetch_add(1, Ordering::SeqCst);
-            match self.0 {
-                "" => Err(LlmError::Transport("no network".into())),
-                to => Ok((302, vec![("Location".into(), to.into())])),
+            match (self.0, url) {
+                ("", _) => Err(LlmError::Transport("no network".into())),
+                (to, LATEST) => Ok((302, vec![("Location".into(), to.into())])),
+                (_, MOVED) => Ok((302, vec![("Location".into(), NEW.into())])),
+                (_, IN_CIRCLES) => Ok((301, vec![("Location".into(), IN_CIRCLES.into())])),
+                _ => panic!("asked {url}"),
             }
         }
     }
 
-    const NEW: &str = "https://github.com/adeyemiadekunle/kestrel/releases/tag/v99.1.0";
+    const NEW: &str = "https://github.com/kunemi-group/kestrel/releases/tag/v99.1.0";
+    const MOVED: &str = "https://github.com/someone-else/kestrel/releases/latest";
+    const IN_CIRCLES: &str = "https://github.com/circles/kestrel/releases/latest";
 
     #[test]
     fn versions_are_compared_as_numbers() {
@@ -237,9 +246,13 @@ mod tests {
     fn only_an_answer_that_is_a_version_counts() {
         let ask = |to| newest(&Leads(to, Arc::default()));
         assert_eq!(ask(NEW).unwrap(), "99.1.0");
+        // The project has another owner now.
+        assert_eq!(ask(MOVED).unwrap(), "99.1.0");
         for other in [
             "",
             "https://github.com/login",
+            "https://x/kestrel/releases/latest",
+            IN_CIRCLES,
             "https://x/releases/tag/v1.0.0$(ls)",
         ] {
             assert!(ask(other).is_err(), "{other}");

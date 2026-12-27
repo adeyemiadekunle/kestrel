@@ -13,8 +13,8 @@ const { Suggestions, linesAround } = require("./suggestions.js");
 const VIEW = "kestrel.chat";
 /** The texts of a change that VS Code compares. */
 const COMPARED = "kestrel-change";
-const INSTALL = "https://github.com/adeyemiadekunle/kestrel#install";
-const SUGGESTIONS = "https://github.com/adeyemiadekunle/kestrel/blob/main/editors/vscode/README.md#suggestions";
+const INSTALL = "https://github.com/kunemi-group/kestrel#install";
+const SUGGESTIONS = "https://github.com/kunemi-group/kestrel/blob/main/editors/vscode/README.md#suggestions";
 const LAST = "lastSession";
 /** Text of a model comes in many small pieces, which are shown together. */
 const PAUSE_MS = 40;

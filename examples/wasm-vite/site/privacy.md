@@ -46,4 +46,4 @@ From version 0.10.0 on, Kestrel keeps these out of Git by itself. With an older 
 
 ## Questions
 
-[Open an issue on GitHub](https://github.com/adeyemiadekunle/kestrel/issues), which is public, or find Kunemi Technology Limited at [kunemi.com](https://kunemi.com). If this page changes, its [history](https://github.com/adeyemiadekunle/kestrel/commits/main/examples/wasm-vite/site/privacy.md) shows how.
+[Open an issue on GitHub](https://github.com/kunemi-group/kestrel/issues), which is public, or find Kunemi Technology Limited at [kunemi.com](https://kunemi.com). If this page changes, its [history](https://github.com/kunemi-group/kestrel/commits/main/examples/wasm-vite/site/privacy.md) shows how.
