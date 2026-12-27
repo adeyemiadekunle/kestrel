@@ -27,7 +27,7 @@ awk -v v="$version" '
   }' CHANGELOG.md > "$notes"
 
 # Links to files work on the page of a release only with their whole address.
-repo=https://github.com/adeyemiadekunle/kestrel
+repo=https://github.com/kunemi-group/kestrel
 at=main
 [ "$version" = Unreleased ] || at="v$version"
 sed -E "s#\]\(([A-Za-z0-9_./-]+\.md)#](${repo}/blob/${at}/\1#g" "$notes" | sed '/./,$!d'

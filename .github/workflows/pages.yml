@@ -1,6 +1,6 @@
 name: Browser Demo
 
-# Puts examples/wasm-vite on GitHub Pages: https://adeyemiadekunle.github.io/kestrel/
+# Puts examples/wasm-vite on GitHub Pages: https://kunemi-group.github.io/kestrel/
 on:
   push:
     branches: [main]

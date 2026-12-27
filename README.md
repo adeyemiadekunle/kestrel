@@ -2,24 +2,24 @@
 
 A fast coding agent for your terminal. It reads and edits your code, runs commands and checks its own work, with the AI model you choose: Claude, GPT, Gemini, Grok, DeepSeek, NVIDIA, Meta, or one on your own computer through Ollama.
 
-**[Try it in your browser](https://adeyemiadekunle.github.io/kestrel/)**, without installing anything.
+**[Try it in your browser](https://kunemi-group.github.io/kestrel/)**, without installing anything.
 
 ## Install
 
 **macOS and Linux**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/adeyemiadekunle/kestrel/main/scripts/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/kunemi-group/kestrel/main/scripts/install.sh | sh
 ```
 
 **Homebrew**
 
 ```bash
-brew tap adeyemiadekunle/kestrel https://github.com/adeyemiadekunle/kestrel
-brew install adeyemiadekunle/kestrel/kestrel
+brew tap kunemi-group/kestrel https://github.com/kunemi-group/kestrel
+brew install kunemi-group/kestrel/kestrel
 ```
 
-**Windows**: download the `.zip` from the [latest release](https://github.com/adeyemiadekunle/kestrel/releases/latest). Commands need the shell of [Git for Windows](https://git-scm.com/download/win), so install that too.
+**Windows**: download the `.zip` from the [latest release](https://github.com/kunemi-group/kestrel/releases/latest). Commands need the shell of [Git for Windows](https://git-scm.com/download/win), so install that too.
 
 **With Rust, on any system**
 
@@ -58,7 +58,7 @@ The first time, Kestrel asks for a provider and an API key. Then type what you w
 kestrel run "Fix the failing tests"
 ```
 
-For scripts, `kestrel run "How risky are my changes?" --schema risk.json` prints only JSON that fits your [JSON Schema](https://adeyemiadekunle.github.io/kestrel/api/#answers-as-json). This needs version 0.10.0.
+For scripts, `kestrel run "How risky are my changes?" --schema risk.json` prints only JSON that fits your [JSON Schema](https://kunemi-group.github.io/kestrel/api/#answers-as-json). This needs version 0.10.0.
 
 It also reads what you pipe in: `cargo test 2>&1 | kestrel run "Explain these errors"`. Without a key, choose Ollama on the first start to use a model on your own computer.
 
@@ -163,7 +163,7 @@ In VS Code, a chat works in all folders of the window. Other editors can name mo
 
 ### In your editor
 
-**VS Code**, and editors made from it: from version 0.10.0 on, there is [an extension](https://github.com/adeyemiadekunle/kestrel/tree/main/editors/vscode) with a chat beside your code. Download `kestrel-vscode-….vsix` from [the release](https://github.com/adeyemiadekunle/kestrel/releases/latest), and choose **Install from VSIX…** in the menu of the Extensions view.
+**VS Code**, and editors made from it: from version 0.10.0 on, there is [an extension](https://github.com/kunemi-group/kestrel/tree/main/editors/vscode) with a chat beside your code. Download `kestrel-vscode-….vsix` from [the release](https://github.com/kunemi-group/kestrel/releases/latest), and choose **Install from VSIX…** in the menu of the Extensions view.
 
 `kestrel acp` works inside other editors that speak the [Agent Client Protocol](https://agentclientprotocol.com). Start `kestrel` once in a terminal first, to choose a model and save its key. Then add Kestrel to the settings of the editor.
 
@@ -197,7 +197,7 @@ From version 0.11.0 on, Kestrel can suggest code at the cursor. This is off unti
 suggestion_model = "deepseek/deepseek-flash"
 ```
 
-- **A model made for it is the fastest**: DeepSeek, `ollama/qwen2.5-coder:1.5b-base` on your own computer, one of Mistral or Inception, or any other with llama.cpp or an OpenAI-compatible server, as a [profile](https://github.com/adeyemiadekunle/kestrel/blob/main/kestrel.example.toml). Others work too, but often take longer. Kestrel gives up after 10 seconds.
+- **A model made for it is the fastest**: DeepSeek, `ollama/qwen2.5-coder:1.5b-base` on your own computer, one of Mistral or Inception, or any other with llama.cpp or an OpenAI-compatible server, as a [profile](https://github.com/kunemi-group/kestrel/blob/main/kestrel.example.toml). Others work too, but often take longer. Kestrel gives up after 10 seconds.
 - **In VS Code**, also turn on `kestrel.suggestions` in the settings of the extension. `Tab` takes a suggestion.
 - **In Zed**, start `kestrel serve --http 127.0.0.1:7788` in your project, and leave it open. Start Zed with the token that it prints in the variable `ZED_OPEN_AI_COMPATIBLE_EDIT_PREDICTION_API_KEY`, and add this to `settings.json`:
 
@@ -410,7 +410,7 @@ You need the last one if your company checks encrypted traffic with a certificat
 
 ## Settings
 
-Settings are in `kestrel.toml`, in the project or for all projects. `kestrel doctor` shows both places and what is set up. [kestrel.example.toml](https://github.com/adeyemiadekunle/kestrel/blob/main/kestrel.example.toml) explains them all; these are the ones you are most likely to want:
+Settings are in `kestrel.toml`, in the project or for all projects. `kestrel doctor` shows both places and what is set up. [kestrel.example.toml](https://github.com/kunemi-group/kestrel/blob/main/kestrel.example.toml) explains them all; these are the ones you are most likely to want:
 
 ```toml
 default_model = "anthropic/claude-sonnet-5-6"
@@ -504,7 +504,7 @@ kestrel mcp add github --url https://api.githubcopilot.com/mcp/
 kestrel mcp remove files
 ```
 
-This writes them to your settings for all projects, or with `--local` to the project's. In a project's own `kestrel.toml`, they stay off until you run `kestrel trust` there. `kestrel mcp login github` signs in to a server in your browser, or asks for a key if the server takes one. `kestrel mcp list` shows whether each server works. Kestrel can also read a server's resources, and its prompts are commands: `/mcp:<server>:<prompt>`. Signing in with a browser, resources and prompts need version 0.9.1 or newer. From version 0.10.0 on, a server can ask you something while it works, and Kestrel notices when its tools change. [More about MCP](https://adeyemiadekunle.github.io/kestrel/mcp/)
+This writes them to your settings for all projects, or with `--local` to the project's. In a project's own `kestrel.toml`, they stay off until you run `kestrel trust` there. `kestrel mcp login github` signs in to a server in your browser, or asks for a key if the server takes one. `kestrel mcp list` shows whether each server works. Kestrel can also read a server's resources, and its prompts are commands: `/mcp:<server>:<prompt>`. Signing in with a browser, resources and prompts need version 0.9.1 or newer. From version 0.10.0 on, a server can ask you something while it works, and Kestrel notices when its tools change. [More about MCP](https://kunemi-group.github.io/kestrel/mcp/)
 
 **Plugins** bundle skills, commands, tools, hooks and MCP servers. Install one from a folder or a Git address with `kestrel plugin install <source>`, and allow it to run programs with `kestrel plugin trust <name>`.
 
@@ -593,11 +593,11 @@ Kestrel also reads what a project already has for Claude Code. It never changes 
 
 | Language | Install | Guide |
 |---|---|---|
-| Node.js, TypeScript | `npm install @kestrel-code/sdk` | [README](https://github.com/adeyemiadekunle/kestrel/blob/main/sdks/node/README.md) |
-| Python | `pip install kestrel-code-sdk` | [README](https://github.com/adeyemiadekunle/kestrel/blob/main/sdks/python/README.md) |
+| Node.js, TypeScript | `npm install @kestrel-code/sdk` | [README](https://github.com/kunemi-group/kestrel/blob/main/sdks/node/README.md) |
+| Python | `pip install kestrel-code-sdk` | [README](https://github.com/kunemi-group/kestrel/blob/main/sdks/python/README.md) |
 | Rust | `cargo add kestrel-sdk` | [Documentation](https://docs.rs/kestrel-sdk) |
-| Browsers (WebAssembly) | `npm install @kestrel-code/wasm` | [Example](https://github.com/adeyemiadekunle/kestrel/tree/main/examples/wasm-vite) |
-| GitHub Actions | from version 0.10.0 on | [Review pull requests](https://adeyemiadekunle.github.io/kestrel/code/#github-actions) |
+| Browsers (WebAssembly) | `npm install @kestrel-code/wasm` | [Example](https://github.com/kunemi-group/kestrel/tree/main/examples/wasm-vite) |
+| GitHub Actions | from version 0.10.0 on | [Review pull requests](https://kunemi-group.github.io/kestrel/code/#github-actions) |
 
 ```python
 from kestrel_sdk import KestrelClient
@@ -607,8 +607,8 @@ with KestrelClient(workspace=".", model="gemini/gemini-4-neon") as client:
         print(event)
 ```
 
-The Node.js and Python packages need the `kestrel` program. Other programs can connect to `kestrel serve`, with `--mcp`, `--stdio` (JSON-RPC) or `--http 127.0.0.1:7788`. [All methods, events and addresses](https://adeyemiadekunle.github.io/kestrel/api/)
+The Node.js and Python packages need the `kestrel` program. Other programs can connect to `kestrel serve`, with `--mcp`, `--stdio` (JSON-RPC) or `--http 127.0.0.1:7788`. [All methods, events and addresses](https://kunemi-group.github.io/kestrel/api/)
 
 ## More
 
-[Changelog](https://github.com/adeyemiadekunle/kestrel/blob/main/CHANGELOG.md) · [Contributing](https://github.com/adeyemiadekunle/kestrel/blob/main/CONTRIBUTING.md) · [MIT License](https://github.com/adeyemiadekunle/kestrel/blob/main/LICENSE)
+[Changelog](https://github.com/kunemi-group/kestrel/blob/main/CHANGELOG.md) · [Contributing](https://github.com/kunemi-group/kestrel/blob/main/CONTRIBUTING.md) · [MIT License](https://github.com/kunemi-group/kestrel/blob/main/LICENSE)

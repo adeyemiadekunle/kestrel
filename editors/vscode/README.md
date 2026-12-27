@@ -1,6 +1,6 @@
 # Kestrel for Visual Studio Code
 
-[Kestrel](https://github.com/adeyemiadekunle/kestrel) is a coding agent for any model: Claude, GPT, Gemini, Grok, models on your own computer and others. This extension puts it in a view beside your code.
+[Kestrel](https://github.com/kunemi-group/kestrel) is a coding agent for any model: Claude, GPT, Gemini, Grok, models on your own computer and others. This extension puts it in a view beside your code.
 
 - Ask about the project, or say what to change. Kestrel reads and edits files, and runs commands.
 - See each change in the chat, and choose **Compare** to see it in VS Code.
@@ -14,7 +14,7 @@
 
 ## Set it up
 
-1. [Install Kestrel](https://github.com/adeyemiadekunle/kestrel#install). The extension does not contain it.
+1. [Install Kestrel](https://github.com/kunemi-group/kestrel#install). The extension does not contain it.
 2. Run `kestrel` once in a terminal, to choose a model and save its key.
 3. Open a folder, and then Kestrel in the bar at the side.
 
@@ -24,7 +24,7 @@ It works on macOS, Linux and Windows, also with WSL, SSH and containers. Install
 
 They are off at first, as they send code to a model, and cost money, each time you stop typing. To turn them on, with Kestrel 0.11.0 or newer:
 
-1. Choose a model for them in [the settings of Kestrel](https://github.com/adeyemiadekunle/kestrel#suggestions-while-you-type), such as `suggestion_model = "deepseek/deepseek-flash"`. A model made for code completion is the fastest.
+1. Choose a model for them in [the settings of Kestrel](https://github.com/kunemi-group/kestrel#suggestions-while-you-type), such as `suggestion_model = "deepseek/deepseek-flash"`. A model made for code completion is the fastest.
 2. Run **Kestrel: Turn Suggestions On or Off** in the Command Palette, and then **Kestrel: Restart Kestrel**.
 
 `Tab` takes a suggestion, and `Escape` hides it. They come for files of the project that the chat is about. The model gets the code around the cursor, and parts of the files that you were in before.
@@ -48,10 +48,10 @@ They are off at first, as they send code to a model, and cost money, each time y
 | `kestrel.saveFiles` | Saves the changed files of the project before each message, as Kestrel does not see changes that are not saved. On unless you turn it off |
 | `kestrel.suggestions` | Suggests code while you type. Off unless you turn it on |
 
-A project cannot set the first two, nor the last. Everything else comes from [the settings of Kestrel](https://github.com/adeyemiadekunle/kestrel#settings).
+A project cannot set the first two, nor the last. Everything else comes from [the settings of Kestrel](https://github.com/kunemi-group/kestrel#settings).
 
-To keep files of a project from Kestrel, name them in [its settings](https://github.com/adeyemiadekunle/kestrel#files-to-leave-alone), or for the chats of this editor with `["--keep-out", "secrets/"]` in `kestrel.arguments`. This needs Kestrel 0.11.0.
+To keep files of a project from Kestrel, name them in [its settings](https://github.com/kunemi-group/kestrel#files-to-leave-alone), or for the chats of this editor with `["--keep-out", "secrets/"]` in `kestrel.arguments`. This needs Kestrel 0.11.0.
 
 ## Privacy
 
-The extension sends nothing itself. Kestrel sends your messages, and what it reads for them, to the model that you chose. With suggestions, it also sends the code around the cursor. [What Kestrel may do](https://github.com/adeyemiadekunle/kestrel#what-kestrel-may-do) tells more.
+The extension sends nothing itself. Kestrel sends your messages, and what it reads for them, to the model that you chose. With suggestions, it also sends the code around the cursor. [What Kestrel may do](https://github.com/kunemi-group/kestrel#what-kestrel-may-do) tells more.

@@ -22,10 +22,10 @@ cargo install kestrel-code --locked
 
 ### macOS or Windows warns about the program
 
-The program is not signed with an Apple or Microsoft certificate, so a copy that you downloaded with a browser can cause a warning. Homebrew, the install script and `cargo install` avoid it on macOS. To check a download yourself, compare it with `SHA256SUMS.txt` on the [release page](https://github.com/adeyemiadekunle/kestrel/releases/latest). From version 0.10.0 on, GitHub's own program also shows that a download was built from this repository:
+The program is not signed with an Apple or Microsoft certificate, so a copy that you downloaded with a browser can cause a warning. Homebrew, the install script and `cargo install` avoid it on macOS. To check a download yourself, compare it with `SHA256SUMS.txt` on the [release page](https://github.com/kunemi-group/kestrel/releases/latest). From version 0.11.0 on, GitHub's own program also shows that a download was built from this repository:
 
 ```bash
-gh attestation verify <file> --repo adeyemiadekunle/kestrel
+gh attestation verify <file> --repo kunemi-group/kestrel
 ```
 
 ### "no API key for …"
@@ -60,4 +60,4 @@ So that neither overwrites the other, this one goes on with a copy of the sessio
 
 ### Still stuck?
 
-[Open an issue](https://github.com/adeyemiadekunle/kestrel/issues) with your version (`kestrel --version`), your system, and what you saw. Leave out keys and private code.
+[Open an issue](https://github.com/kunemi-group/kestrel/issues) with your version (`kestrel --version`), your system, and what you saw. Leave out keys and private code.
