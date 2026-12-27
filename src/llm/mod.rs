@@ -398,8 +398,16 @@ impl LlmClient {
             None => {
                 let base_url =
                     effective_base_url(self.spec.provider, self.base_url_override.as_deref());
-                default_estimate_cost_usd(&self.spec, usage)
-                    * clouds::surcharge(&self.spec, &base_url)
+                let base_cost = if self.spec.original().provider == ProviderKind::DeepSeek {
+                    let now_utc = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_secs();
+                    capabilities::estimate_cost_usd_at_utc(&self.spec, usage, now_utc)
+                } else {
+                    default_estimate_cost_usd(&self.spec, usage)
+                };
+                base_cost * clouds::surcharge(&self.spec, &base_url)
             }
         };
         let normal = cost(usage);

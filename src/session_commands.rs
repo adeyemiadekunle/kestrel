@@ -83,6 +83,12 @@ pub const BUILTIN_COMMANDS: &[BuiltinCommand] = &[
         acp: true,
     },
     BuiltinCommand {
+        name: "btw",
+        description: "Ask a quick side question using the cached context without adding to history",
+        hint: Some("<question>"),
+        acp: true,
+    },
+    BuiltinCommand {
         name: "tokens",
         description: "Show the tokens used, and what fills the context",
         hint: None,
@@ -503,6 +509,7 @@ pub(crate) fn run(
         "/undo" => undo(harness),
         "/redo" => redo(harness),
         "/mode" => Ok(set_mode(harness, arg)),
+        "/btw" => harness.ask_btw(arg),
         "/limit" => limit(harness, arg),
         "/add-dir" => add_folder(harness, arg),
         "/remove-dir" => remove_folder(harness, arg),

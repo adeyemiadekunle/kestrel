@@ -1041,6 +1041,8 @@ fn rates(spec: &ModelSpec, prompt_tokens: u64) -> Rates {
             _ if m.contains("lite") => (0.30, 2.50, 0.1),
             _ if m.contains("carbon") || m.contains("argon") => (4.0, 20.0, 0.05),
             _ if m.contains("neon") => (3.0, 15.0, 0.05),
+            _ if m.contains("gemini-3.1-pro") && prompt_tokens > 200_000 => (4.00, 18.00, 0.1),
+            _ if m.contains("gemini-3.1-pro") => (2.00, 12.00, 0.1),
             _ if m.contains("gemini-3") => (1.50, 7.50, 0.1),
             _ => (1.50, 7.50, 0.05),
         },
@@ -1110,6 +1112,28 @@ fn cost_at(rates: &Rates, usage: &TokenUsage) -> f64 {
     (billed_input * rates.input + usage.output_tokens as f64 * rates.output) / 1_000_000.0
 }
 
+/// Returns whether `secs_since_midnight_utc` falls inside DeepSeek's 50% off-peak UTC discount
+/// window (`16:30–00:30 UTC`) (`5f`).
+pub fn is_deepseek_off_peak_utc(secs_since_midnight_utc: u64) -> bool {
+    let secs = secs_since_midnight_utc % 86_400;
+    !((30 * 60)..(16 * 3600 + 30 * 60)).contains(&secs)
+}
+
+/// Estimates what one request cost in dollars at a specific UTC timestamp (`unix_epoch_secs`),
+/// applying time-of-day provider discounts such as DeepSeek's 50% off-peak UTC window (`5f`).
+pub fn estimate_cost_usd_at_utc(spec: &ModelSpec, usage: &TokenUsage, unix_epoch_secs: u64) -> f64 {
+    usage.cost_usd.unwrap_or_else(|| {
+        let mut r = rates(spec, usage.input_tokens);
+        if spec.original().provider == ProviderKind::DeepSeek
+            && is_deepseek_off_peak_utc(unix_epoch_secs % 86_400)
+        {
+            r.input *= 0.5;
+            r.output *= 0.5;
+        }
+        cost_at(&r, usage)
+    })
+}
+
 /// Estimates what one request cost in dollars, from published list prices, which differ for input
 /// that came from the cache. Returns `0.0` for local and offline models. A cost that the provider
 /// reported is returned as is.
@@ -1136,4 +1160,48 @@ pub fn estimate_cost_at_prices(
     }
     (rates.input, rates.output) = (input, output);
     usage.cost_usd.unwrap_or_else(|| cost_at(&rates, usage))
+}
+
+#[cfg(test)]
+mod pricing_tests {
+    use super::*;
+
+    #[test]
+    fn deepseek_off_peak_utc_and_gemini_31_pro_pricing() {
+        assert!(is_deepseek_off_peak_utc(16 * 3600 + 30 * 60));
+        assert!(is_deepseek_off_peak_utc(23 * 3600));
+        assert!(is_deepseek_off_peak_utc(29 * 60));
+        assert!(!is_deepseek_off_peak_utc(30 * 60));
+        assert!(!is_deepseek_off_peak_utc(12 * 3600));
+
+        let ds = ModelSpec::parse("deepseek/deepseek-v4");
+        let usage = TokenUsage {
+            input_tokens: 1_000_000,
+            output_tokens: 1_000_000,
+            ..Default::default()
+        };
+        let peak = estimate_cost_usd_at_utc(&ds, &usage, 12 * 3600);
+        let off_peak = estimate_cost_usd_at_utc(&ds, &usage, 20 * 3600);
+        assert!((off_peak - peak * 0.5).abs() < 1e-9);
+
+        let gem = ModelSpec::parse("gemini/gemini-3.1-pro-preview");
+        let short_usage = TokenUsage {
+            input_tokens: 100_000,
+            cached_tokens: 50_000,
+            output_tokens: 100_000,
+            ..Default::default()
+        };
+        // 50k uncached @ $2/M ($0.10) + 50k cached @ $0.20/M ($0.01) + 100k out @ $12/M ($1.20) = $1.31
+        let short_cost = estimate_cost_usd(&gem, &short_usage);
+        assert!((short_cost - 1.31).abs() < 1e-9, "{short_cost}");
+
+        let long_usage = TokenUsage {
+            input_tokens: 250_000,
+            output_tokens: 100_000,
+            ..Default::default()
+        };
+        // 250k @ $4/M ($1.00) + 100k @ $18/M ($1.80) = $2.80
+        let long_cost = estimate_cost_usd(&gem, &long_usage);
+        assert!((long_cost - 2.80).abs() < 1e-9, "{long_cost}");
+    }
 }

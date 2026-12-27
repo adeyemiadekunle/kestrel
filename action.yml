@@ -46,6 +46,12 @@ inputs:
   summary:
     description: Whether to show the answer on the page of the workflow run
     default: 'true'
+  review-comments:
+    description: Post line-level PR review comments when running on a pull request (expects findings with path, line, body)
+    default: 'false'
+  github-token:
+    description: GitHub token used when posting PR review comments
+    default: ${{ github.token }}
   version:
     description: The version of Kestrel. By default the one that belongs to this action.
     default: ''
@@ -87,6 +93,8 @@ runs:
         INPUT_KEEP_OUT: ${{ inputs.keep-out }}
         INPUT_SCHEMA: ${{ inputs.schema }}
         INPUT_SUMMARY: ${{ inputs.summary }}
+        INPUT_REVIEW_COMMENTS: ${{ inputs.review-comments }}
+        GH_TOKEN: ${{ inputs.github-token }}
         INPUT_VERSION: ${{ inputs.version }}
         INPUT_EXECUTABLE: ${{ inputs.executable }}
         ACTION_PATH: ${{ github.action_path }}
