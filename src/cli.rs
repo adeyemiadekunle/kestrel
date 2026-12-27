@@ -624,6 +624,9 @@ pub enum WorktreeAction {
         /// Keep the worktree and branch after a clean merge
         #[arg(long)]
         keep: bool,
+        /// Create a Git merge commit using your configured Git identity instead of applying working-tree edits
+        #[arg(long)]
+        commit: bool,
     },
     /// Remove a Kestrel worktree and delete its ephemeral branch
     Remove {

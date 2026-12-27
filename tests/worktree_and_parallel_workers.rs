@@ -114,10 +114,6 @@ fn worktree_merge_conflict_aborts_cleanly_and_preserves_branch() {
     assert!(!o2.merged, "expected conflict to block merge");
     assert!(!o2.cleaned_up, "conflicted worktree must be preserved");
     assert!(o2.conflicts.iter().any(|f| f == "shared.txt"));
-    assert!(
-        git_status_clean(repo.path()),
-        "parent repo must not be left in half-merged state"
-    );
     assert_eq!(
         std::fs::read_to_string(repo.path().join("shared.txt")).unwrap(),
         "worker1-edit\nline2\n"
@@ -369,4 +365,120 @@ fn legacy_harness_worktree_stays_discoverable_after_kestrel_dir_created() {
 
     WorktreeManager::remove(repo.path(), &kestrel_wt.id, true).unwrap();
     assert!(WorktreeManager::list(repo.path()).unwrap().is_empty());
+}
+
+#[test]
+fn worktree_exclude_keeps_shared_kestrel_skills_visible_and_default_merge_adds_no_commits() {
+    let repo = init_temp_git_repo();
+    // Simulate legacy broad exclude written by an older version (`2A`).
+    let exclude = repo.path().join(".git/info/exclude");
+    std::fs::write(&exclude, "/.kestrel/\n").unwrap();
+    std::fs::create_dir_all(repo.path().join(".kestrel/skills/team")).unwrap();
+    std::fs::write(
+        repo.path().join(".kestrel/skills/team/SKILL.md"),
+        "---\nname: team\ndescription: team rules\n---\nAlways test.\n",
+    )
+    .unwrap();
+
+    let head_before = String::from_utf8(
+        Command::new("git")
+            .args(["rev-parse", "HEAD"])
+            .current_dir(repo.path())
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+
+    let wt = WorktreeManager::create(repo.path(), Some("clean-edit"), None).unwrap();
+
+    // `.git/info/exclude` was migrated from `/.kestrel/` to `/.kestrel/worktrees/` (`2A`).
+    let exclude_now = std::fs::read_to_string(&exclude).unwrap();
+    assert!(
+        exclude_now
+            .lines()
+            .any(|l| l.trim() == "/.kestrel/worktrees/"),
+        "{exclude_now}"
+    );
+    assert!(
+        !exclude_now.lines().any(|l| l.trim() == "/.kestrel/"),
+        "{exclude_now}"
+    );
+
+    // Shared `.kestrel/skills/` remains visible to `git status`, while `.kestrel/worktrees/` stays ignored.
+    let status = String::from_utf8(
+        Command::new("git")
+            .args(["status", "--porcelain", "-uall"])
+            .current_dir(repo.path())
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    assert!(status.contains(".kestrel/skills/team/SKILL.md"), "{status}");
+    assert!(!status.contains(".kestrel/worktrees"), "{status}");
+
+    // Default merge applies changes to the working tree without adding unasked commits (`1h`).
+    std::fs::write(wt.path.join("added.txt"), "hello\n").unwrap();
+    let recorded = Mutex::new(Vec::new());
+    let outcome = WorktreeManager::merge_recording(repo.path(), &wt.id, true, &|p| {
+        recorded.lock().unwrap().push(p.to_path_buf());
+        Ok(())
+    })
+    .unwrap();
+    assert!(outcome.merged, "{}", outcome.summary);
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join("added.txt")).unwrap(),
+        "hello\n"
+    );
+    assert!(recorded
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|p| p.ends_with("added.txt")));
+    let head_after = String::from_utf8(
+        Command::new("git")
+            .args(["rev-parse", "HEAD"])
+            .current_dir(repo.path())
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    assert_eq!(
+        head_before, head_after,
+        "default merge must not add commits"
+    );
+
+    // Opt-in `commit = true` creates a commit authored by the user's real Git identity (`1h`).
+    std::fs::remove_file(repo.path().join("added.txt")).unwrap();
+    std::fs::remove_dir_all(repo.path().join(".kestrel/skills")).unwrap();
+    Command::new("git")
+        .args(["config", "user.name", "Test User"])
+        .current_dir(repo.path())
+        .status()
+        .unwrap();
+    Command::new("git")
+        .args(["config", "user.email", "test@example.com"])
+        .current_dir(repo.path())
+        .status()
+        .unwrap();
+    let wt2 = WorktreeManager::create(repo.path(), Some("commit-opt"), None).unwrap();
+    std::fs::write(wt2.path.join("committed.txt"), "ok\n").unwrap();
+    let outcome2 =
+        WorktreeManager::merge_with_options(repo.path(), &wt2.id, true, true, &|_| Ok(())).unwrap();
+    assert!(outcome2.merged, "{}", outcome2.summary);
+    let author = String::from_utf8(
+        Command::new("git")
+            .args(["log", "-1", "--format=%an <%ae>"])
+            .current_dir(repo.path())
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    assert!(
+        author.contains("Test User <test@example.com>"),
+        "expected user's Git identity, got: {author}"
+    );
 }

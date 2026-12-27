@@ -200,6 +200,9 @@ pub struct Session {
     /// The project it was in before, until the model has heard of that.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) moved_from: Option<PathBuf>,
+    /// Files the user undid/redid/rewound since the model was last told (`4c`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) undone: Vec<(String, Vec<PathBuf>)>,
     /// The user's messages in order, also those that a summary has replaced.
     #[serde(default)]
     pub(crate) own: Vec<OwnMessage>,
@@ -517,6 +520,7 @@ impl Session {
             archived: false,
             thinking: None,
             moved_from: None,
+            undone: Vec::new(),
             own: Vec::new(),
         }
     }

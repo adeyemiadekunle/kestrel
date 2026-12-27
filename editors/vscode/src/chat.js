@@ -184,7 +184,7 @@ class Chat extends EventEmitter {
     // Every question has a choice for no answer, which stands for the words.
     if (words && takesOwnWords) optionId = choices.at(-1).id;
     else words = undefined;
-    const answered = isPermission ? undefined : (words ?? choices.find(({ id }) => id === optionId)?.name);
+    const answered = isPermission ? words : (words ?? choices.find(({ id }) => id === optionId)?.name);
     this._change(number, { question: undefined, answered });
     this.emit("state");
     resolve(optionId && { optionId, words });

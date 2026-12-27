@@ -29,7 +29,8 @@ pub use kestrel::plugins::{
     TrustedPluginsStore,
 };
 pub use kestrel::policy::{
-    AnswerHandler, ApprovalHandler, PermissionMode, Question, WorkspacePolicy,
+    AnswerHandler, ApprovalDecision, ApprovalHandler, ApprovalRequest, PermissionMode, Question,
+    WorkspacePolicy,
 };
 pub use kestrel::reports::ReportsConfig;
 pub use kestrel::router::ModelRouter;
