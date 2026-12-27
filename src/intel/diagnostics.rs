@@ -113,11 +113,34 @@ impl DiagnosticsReport {
 
 /// Runs one check command in `dir`.
 pub fn run_check(policy: &WorkspacePolicy, cmd: &str, dir: &Path) -> Result<DiagnosticsReport> {
-    let report = run_once(policy, cmd, dir)?;
+    run_check_with_gate(policy, cmd, dir, false)
+}
+
+/// Runs one of Kestrel's built-in post-edit syntax/compile checks in `dir` (`6c`).
+pub(crate) fn run_builtin_check(
+    policy: &WorkspacePolicy,
+    cmd: &str,
+    dir: &Path,
+) -> Result<DiagnosticsReport> {
+    run_check_with_gate(policy, cmd, dir, true)
+}
+
+fn run_check_with_gate(
+    policy: &WorkspacePolicy,
+    cmd: &str,
+    dir: &Path,
+    builtin_auto: bool,
+) -> Result<DiagnosticsReport> {
+    let report = run_once(policy, cmd, dir, builtin_auto)?;
     // Without a network, dependencies that only the tests need may be missing. The code itself can
     // still be checked.
     if cmd == CARGO_CHECK && !report.clean && report.diagnostics.is_empty() {
-        return run_once(policy, cmd.trim_end_matches(" --all-targets"), dir);
+        return run_once(
+            policy,
+            cmd.trim_end_matches(" --all-targets"),
+            dir,
+            builtin_auto,
+        );
     }
     Ok(report)
 }
@@ -134,9 +157,18 @@ fn without_colors(text: &str) -> String {
     out
 }
 
-fn run_once(policy: &WorkspacePolicy, cmd: &str, dir: &Path) -> Result<DiagnosticsReport> {
-    // Checks run compilers and build scripts, so they need the same approval as `bash`.
-    policy.check_action(&ActionKind::ShellCommand(cmd.to_string()))?;
+fn run_once(
+    policy: &WorkspacePolicy,
+    cmd: &str,
+    dir: &Path,
+    builtin_auto: bool,
+) -> Result<DiagnosticsReport> {
+    if builtin_auto {
+        policy.check_builtin_verify(cmd)?;
+    } else {
+        // Explicit or configured checks run compilers and build scripts, so they need `bash` approval.
+        policy.check_action(&ActionKind::ShellCommand(cmd.to_string()))?;
+    }
 
     let command = policy.shell(cmd, dir, false)?;
     let run = run_captured(command, None, CHECK_TIMEOUT)?;

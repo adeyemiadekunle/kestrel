@@ -464,7 +464,9 @@ fn main() -> Result<()> {
         format!("Using {mode} mode, as before in this session. Choose another one with --mode.")
     });
     let mode = cli.mode.unwrap_or(config.default_mode);
-    let watched = std::io::stderr().is_terminal() && mode == PermissionMode::WorkspaceWrite;
+    let is_run = matches!(cli.command, Some(Commands::Run { .. }));
+    let watched =
+        (std::io::stderr().is_terminal() || is_run) && mode == PermissionMode::WorkspaceWrite;
     let sandbox = cli.sandbox.unwrap_or(config.sandbox_mode);
     if let Some(note) = kestrel::sandbox::missing_note(sandbox).filter(|_| watched) {
         eprintln!("note: {note}");

@@ -1159,6 +1159,7 @@ impl AgentHarness {
         };
         let suggestions = self.suggestions.get_or_init(make).clone();
         *suggestions.max_cost_usd.lock().unwrap() = self.config.max_cost_usd;
+        suggestions.sync_policy(&self.policy);
         suggestions
     }
 

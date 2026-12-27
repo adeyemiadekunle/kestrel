@@ -321,17 +321,11 @@ fn spawn_rich_mcp_server(secret_to_embed: String) -> MockRichMcpServer {
     }
 }
 
-fn test_tool_ctx(
-    ws: &std::path::Path,
-    mode: PermissionMode,
-    allow_interactive: bool,
-) -> ToolContext {
+fn test_tool_ctx(ws: &std::path::Path, mode: PermissionMode, allow_approvals: bool) -> ToolContext {
     let mut policy = WorkspacePolicy::new(ws.to_path_buf(), mode).unwrap();
-    if mode == PermissionMode::Interactive {
-        policy.approval = Arc::new(AutoApprovalHandler {
-            allow: allow_interactive,
-        });
-    }
+    policy.approval = Arc::new(AutoApprovalHandler {
+        allow: allow_approvals,
+    });
     ToolContext {
         browser: Default::default(),
         model: None,
@@ -534,9 +528,10 @@ fn mcp_rich_tool_content_and_annotations_never_bypass_external_tool_policy() {
         "readOnlyHint must never bypass interactive approval"
     );
 
-    // When permitted, rich tool content (text + image + embedded resource + link) is preserved.
-    let allow_ctx = test_tool_ctx(ws.path(), PermissionMode::WorkspaceWrite, true);
-    let ok_out = inspect.execute(json!({}), &allow_ctx);
+    // In WorkspaceWrite (`5d`), readOnlyHint: true tools run without prompting, while
+    // destructiveHint: true tools always require approval — even when the server is trusted.
+    let ww_deny = test_tool_ctx(ws.path(), PermissionMode::WorkspaceWrite, false);
+    let ok_out = inspect.execute(json!({}), &ww_deny);
     assert!(!ok_out.is_error, "{}", ok_out.content);
     assert!(ok_out.content.contains("Widget status: healthy"));
     assert!(ok_out.content.contains("[resource widget://logs/latest]"));
@@ -545,6 +540,23 @@ fn mcp_rich_tool_content_and_annotations_never_bypass_external_tool_policy() {
         .content
         .contains("[resource_link widget://metrics/live (Live Metrics)]"));
     assert_eq!(ok_out.extra_parts.len(), 1);
+
+    let purge_denied = purge.execute(json!({ "id": "w1" }), &ww_deny);
+    assert!(
+        purge_denied.is_error && purge_denied.content.contains("user denied"),
+        "destructive MCP tool must ask in workspace-write: {}",
+        purge_denied.content
+    );
+    client.set_trusted(true);
+    let purge_still_denied = purge.execute(json!({ "id": "w1" }), &ww_deny);
+    assert!(
+        purge_still_denied.is_error,
+        "destructive MCP tool must still ask even on trusted servers: {}",
+        purge_still_denied.content
+    );
+    let ww_allow = test_tool_ctx(ws.path(), PermissionMode::WorkspaceWrite, true);
+    let purge_ok = purge.execute(json!({ "id": "w1" }), &ww_allow);
+    assert!(!purge_ok.is_error, "{}", purge_ok.content);
 }
 
 #[test]

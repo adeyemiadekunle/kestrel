@@ -80,7 +80,11 @@ class Suggestions {
         this._restsUntil = Date.now() + REST_MS;
         return;
       }
-      const nameOf = (file) => placeIn(chat, file)?.name.split(path.sep).join("/");
+      const nameOf = (file) => {
+        const place = placeIn(chat, file);
+        if (!place) return undefined;
+        return (place.inAddedFolder ? place.file : place.name).split(path.sep).join("/");
+      };
       const parts = others
         .map(({ file, text }) => ({ path: nameOf(file), text }))
         .filter((part) => part.path)

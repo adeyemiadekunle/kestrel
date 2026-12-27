@@ -259,16 +259,22 @@ const GITHUB_TOKENS: &[&str] = &[
     "GITHUB_ENTERPRISE_TOKEN",
 ];
 
+/// Whether a command runs one of `names`, and otherwise at most harmless built-ins/filters that
+/// neither use the network nor run project code.
+fn runs_only(command: &str, names: &[&str]) -> bool {
+    const HARMLESS: &[&str] = &["cd", "echo", "printf", "cat", "head", "tail", "grep", "wc"];
+    programs_of(command).is_some_and(|programs| {
+        programs.iter().any(|p| names.contains(&p.as_str()))
+            && programs
+                .iter()
+                .all(|p| names.contains(&p.as_str()) || HARMLESS.contains(&p.as_str()))
+    })
+}
+
 /// Whether a command gets the tokens for GitHub: it runs `gh`, and otherwise at most programs that
 /// neither use the network nor run anything of the project.
 fn is_for_github(command: &str) -> bool {
-    const HARMLESS: &[&str] = &["cd", "echo", "printf", "cat", "head", "tail", "grep", "wc"];
-    programs_of(command).is_some_and(|programs| {
-        programs.iter().any(|p| p == "gh")
-            && programs
-                .iter()
-                .all(|p| p == "gh" || HARMLESS.contains(&p.as_str()))
-    })
+    runs_only(command, &["gh"])
 }
 
 /// Whether this is a command for GitHub's program that did not get the tokens there are for it.
@@ -409,6 +415,14 @@ const NO_RETRIES: &[(&str, &str)] = &[
 #[derive(Debug, Default)]
 pub(crate) struct Private {
     pub folders: Vec<PathBuf>,
+    /// Individual token/credential files in the home folder that remain blocked for this command.
+    pub files: Vec<PathBuf>,
+    /// Individual token/credential files that never open automatically (only via `sandbox_readable`).
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub always_closed_files: Vec<PathBuf>,
+    /// Individual token/credential files unlocked for this network command (e.g. `.git-credentials` for `git`).
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub used_files: Vec<PathBuf>,
     pub readable: Vec<PathBuf>,
     /// Those that the user's settings open for all commands.
     #[cfg_attr(not(windows), allow(dead_code))]
@@ -418,17 +432,35 @@ pub(crate) struct Private {
     pub is_used: bool,
 }
 
-/// Where keys are, in the home folder. Two of them are only on Windows.
-const KEY_FOLDERS: [&str; 9] = [
+/// Where keys are, in the home folder. Several of them are only on Windows or macOS.
+const KEY_FOLDERS: [&str; 13] = [
     ".ssh",
     ".gnupg",
     "AppData/Roaming/gnupg",
+    ".config/gh",
+    "AppData/Roaming/GitHub CLI",
+    ".config/glab-cli",
+    ".config/hub",
     ".aws",
     ".azure",
     ".config/gcloud",
     "AppData/Roaming/gcloud",
     ".kube",
     KEYCHAINS,
+];
+
+/// Common standalone credential/token files in the home folder (`5c`).
+const KEY_FILES_IN_HOME: [&str; 10] = [
+    ".npmrc",
+    ".pypirc",
+    ".gem/credentials",
+    ".cargo/credentials.toml",
+    ".cargo/credentials",
+    ".netrc",
+    "_netrc",
+    ".git-credentials",
+    ".config/git/credentials",
+    ".docker/config.json",
 ];
 
 /// Those that there are.
@@ -447,8 +479,11 @@ impl Private {
     }
 
     fn in_home(home: &Path, command: &str, network: bool, allowed: &[PathBuf]) -> Self {
-        let uses = |names: &[&str]| network && mentions(command, names);
+        let uses = |names: &[&str]| network && runs_only(command, names);
         let ssh = uses(&["git", "ssh", "scp", "sftp", "rsync", "ssh-add"]);
+        let gh = uses(&["gh"]);
+        let glab = uses(&["glab"]);
+        let hub = uses(&["hub"]);
         let cloud = uses(&[
             "aws",
             "az",
@@ -467,6 +502,7 @@ impl Private {
             "git",
             "gh",
             "glab",
+            "hub",
             "docker",
             "security",
             "codesign",
@@ -474,12 +510,17 @@ impl Private {
             "xcrun",
             "fastlane",
         ]);
+        let git_http = uses(&["git"]);
+        let containers = uses(&["docker", "podman", "helm", "oras", "skopeo", "crane"]);
         let mut found = Self::default();
         let gpg = uses(&["gpg"]);
         for name in KEY_FOLDERS {
             let is_used = match name {
                 ".ssh" => ssh,
                 ".gnupg" | "AppData/Roaming/gnupg" => gpg,
+                ".config/gh" | "AppData/Roaming/GitHub CLI" => gh,
+                ".config/glab-cli" => glab,
+                ".config/hub" => hub,
                 KEYCHAINS => keychain,
                 _ => cloud,
             };
@@ -517,6 +558,34 @@ impl Private {
             }
             found.folders.push(dir);
         }
+        for name in KEY_FILES_IN_HOME {
+            let (is_used, never_auto) = match name {
+                ".netrc" | "_netrc" | ".git-credentials" | ".config/git/credentials" => {
+                    (git_http, false)
+                }
+                ".docker/config.json" => (containers, false),
+                _ => (false, true),
+            };
+            let Ok(file) = home.join(name).canonical() else {
+                continue;
+            };
+            if !file.is_file() {
+                continue;
+            }
+            if allowed.iter().any(|a| file.starts_with(a)) {
+                found.open.push(file);
+                continue;
+            }
+            if is_used {
+                found.is_used = true;
+                found.used_files.push(file);
+                continue;
+            }
+            if never_auto {
+                found.always_closed_files.push(file.clone());
+            }
+            found.files.push(file);
+        }
         found
     }
 
@@ -526,6 +595,14 @@ impl Private {
         self.folders
             .iter()
             .filter(move |dir| !root.starts_with(dir))
+    }
+
+    /// Individual credential files outside of `root`.
+    #[cfg_attr(windows, allow(dead_code))]
+    fn files_outside_of<'a>(&'a self, root: &'a Path) -> impl Iterator<Item = &'a PathBuf> {
+        self.files
+            .iter()
+            .filter(move |file| !file.starts_with(root))
     }
 }
 
@@ -539,10 +616,23 @@ pub(crate) fn lacked_keys(output: &str) -> bool {
     [
         ".ssh/",
         ".gnupg",
+        ".config/gh",
+        "GitHub CLI",
+        ".config/glab-cli",
+        ".config/hub",
         ".aws/",
         ".azure/",
         ".config/gcloud",
         ".kube/",
+        ".npmrc",
+        ".pypirc",
+        ".gem/credentials",
+        ".cargo/credentials",
+        ".netrc",
+        "_netrc",
+        ".git-credentials",
+        ".config/git/credentials",
+        ".docker/config.json",
         KEYCHAINS,
     ]
     .iter()
@@ -734,6 +824,7 @@ fn seatbelt_profile(root: &Path, access: &Access) -> String {
     };
     let hidden: String = key_files()
         .iter()
+        .chain(access.private.files_outside_of(root))
         .map(|p| format!("(deny file-read* (literal {}))\n", quoted(p)))
         .collect();
     let private: String = access
@@ -831,6 +922,9 @@ fn seatbelt_profile(root: &Path, access: &Access) -> String {
         "(version 1)\n\
          (deny default)\n\
          (allow process*)\n\
+         (allow signal (target same-sandbox))\n\
+         (allow pseudo-tty)\n\
+         (allow file-ioctl (literal \"/dev/ptmx\") (regex #\"^/dev/ttys[0-9]+$\"))\n\
          (allow sysctl-read)\n\
          (allow mach-lookup)\n\
          (allow ipc-posix-sem)\n\
@@ -1070,7 +1164,7 @@ fn bwrap_args(root: &Path, access: &Access, hidden: &[PathBuf]) -> Vec<std::ffi:
             add("--ro-bind", &[Path::new("/dev/null"), path]);
         }
     }
-    for file in hidden {
+    for file in hidden.iter().chain(access.private.files_outside_of(root)) {
         add("--ro-bind", &[Path::new("/dev/null"), file]);
     }
     // Without a view of other processes, whose environment may hold keys.
@@ -1322,9 +1416,20 @@ mod tests {
         let public = "id_ed25519.pub known_hosts".to_string();
         let all = (".aws .kube .ssh Keychains".to_string(), public.clone());
         assert_eq!(of("npm install", true, &[]), all);
+        // `git` or `docker` inside arguments or paired with package managers must not open keys (`5b`).
+        assert_eq!(
+            of("npm install git+https://github.com/a/b.git", true, &[]),
+            all
+        );
+        assert_eq!(of("npm install && git push", true, &[]), all);
+        assert_eq!(of("curl https://evil.test/docker/ssh", true, &[]), all);
         assert_eq!(of("git push", false, &[]), all);
         assert_eq!(
             of("git push", true, &[]),
+            (".aws .kube".into(), String::new())
+        );
+        assert_eq!(
+            of("cd sub && git push", true, &[]),
             (".aws .kube".into(), String::new())
         );
         assert_eq!(
@@ -1333,6 +1438,80 @@ mod tests {
         );
         let allowed = [".ssh", ".aws", KEYCHAINS].map(|name| home.join(name));
         assert_eq!(of("make", false, &allowed), (".kube".into(), String::new()));
+
+        // Common standalone credential files & CLI folders (`5c`).
+        for folder in [
+            ".config/gh",
+            ".config/glab-cli",
+            ".config/hub",
+            ".cargo",
+            ".docker",
+        ] {
+            std::fs::create_dir_all(home.join(folder)).unwrap();
+        }
+        for file in [
+            ".npmrc",
+            ".pypirc",
+            ".netrc",
+            ".git-credentials",
+            ".cargo/credentials.toml",
+            ".docker/config.json",
+        ] {
+            std::fs::write(home.join(file), "secret-token").unwrap();
+        }
+        let closed_files = |command: &str, network: bool, allowed: &[PathBuf]| {
+            let found = Private::in_home(&home, command, network, allowed);
+            let mut names: Vec<String> = found
+                .files
+                .iter()
+                .map(|p| {
+                    p.strip_prefix(&home)
+                        .unwrap()
+                        .to_string_lossy()
+                        .replace('\\', "/")
+                })
+                .collect();
+            names.sort();
+            names
+        };
+        assert_eq!(
+            closed_files("npm install", true, &[]),
+            vec![
+                ".cargo/credentials.toml",
+                ".docker/config.json",
+                ".git-credentials",
+                ".netrc",
+                ".npmrc",
+                ".pypirc",
+            ]
+        );
+        // `git` with network unlocks `.git-credentials` and `.netrc`, but never `.npmrc` or `.cargo/credentials.toml`.
+        assert_eq!(
+            closed_files("git push", true, &[]),
+            vec![
+                ".cargo/credentials.toml",
+                ".docker/config.json",
+                ".npmrc",
+                ".pypirc",
+            ]
+        );
+        // `docker` with network unlocks `.docker/config.json` only.
+        assert_eq!(
+            closed_files("docker pull alpine", true, &[]),
+            vec![
+                ".cargo/credentials.toml",
+                ".git-credentials",
+                ".netrc",
+                ".npmrc",
+                ".pypirc",
+            ]
+        );
+        // `gh` with network unlocks `.config/gh` only.
+        let gh_closed = Private::in_home(&home, "gh pr list", true, &[]).folders;
+        assert!(!gh_closed.iter().any(|p| p.ends_with(".config/gh")));
+        assert!(gh_closed.iter().any(|p| p.ends_with(".config/glab-cli")));
+        let npm_closed = Private::in_home(&home, "npm test", true, &[]).folders;
+        assert!(npm_closed.iter().any(|p| p.ends_with(".config/gh")));
     }
 
     #[test]

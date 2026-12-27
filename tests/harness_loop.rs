@@ -283,6 +283,65 @@ fn the_configured_check_is_used_and_can_be_turned_off() {
 }
 
 #[test]
+fn interactive_mode_runs_python_syntax_check_without_prompting() {
+    if !python_available() {
+        return;
+    }
+    struct RecordingApproval(Mutex<Vec<String>>);
+    impl kestrel::policy::ApprovalHandler for RecordingApproval {
+        fn confirm(&self, action_summary: &str) -> bool {
+            self.0.lock().unwrap().push(action_summary.to_string());
+            true
+        }
+    }
+    let dir = TempDir::new().unwrap();
+    let approvals = Arc::new(RecordingApproval(Mutex::default()));
+    let provider = Arc::new(Scripted {
+        replies: Mutex::new(
+            vec![
+                write("a.py", "def f(:\n    pass\n"),
+                Say("All done"),
+                write("a.py", "def f():\n    pass\n"),
+                Say("Fixed"),
+            ]
+            .into(),
+        ),
+        requests: Mutex::default(),
+    });
+    let spec = ModelSpec::parse("anthropic/claude-opus-5-6");
+    let caps = ModelCapabilities::infer(&spec);
+    let client = Arc::new(LlmClient::with_custom_provider(
+        spec,
+        caps,
+        provider.clone(),
+    ));
+    let mut policy = WorkspacePolicy::new(dir.path().to_path_buf(), PermissionMode::Interactive)
+        .unwrap()
+        .with_trust(kestrel::trust::WorkspaceTrust::Store(
+            kestrel::plugins::TrustedPluginsStore::new(dir.path().join("trust.json")),
+        ));
+    policy.approval = approvals.clone();
+    let mut h = AgentHarness::new(
+        client,
+        policy,
+        AgentConfig {
+            stream: false,
+            ..Default::default()
+        },
+    );
+    let sink = CollectingEventSink::default();
+    assert_eq!(h.run_prompt("go", Vec::new(), &sink).unwrap(), "Fixed");
+    let asked = approvals.0.lock().unwrap().clone();
+    // Only the file writes themselves should prompt; never raw `python3 -c` syntax checks (`6c`).
+    assert!(
+        !asked
+            .iter()
+            .any(|a| a.contains("python") || a.contains("compile(")),
+        "interactive mode must not ask user to approve internal Python syntax check: {asked:?}"
+    );
+}
+
+#[test]
 fn the_model_is_warned_before_the_step_limit_and_reports_at_it() {
     let dir = TempDir::new().unwrap();
     let mut script: Vec<Reply> = (0..10).map(|i| write(&format!("{i}.txt"), "x")).collect();

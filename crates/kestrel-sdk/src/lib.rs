@@ -33,7 +33,10 @@ pub use kestrel::policy::{
 };
 pub use kestrel::reports::ReportsConfig;
 pub use kestrel::router::ModelRouter;
-pub use kestrel::sandbox::{confine_if_asked, SandboxMode};
+pub use kestrel::sandbox::{
+    confine_if_asked, describe as describe_sandbox, is_enforced as sandbox_is_enforced,
+    missing_note as sandbox_missing_note, os_sandbox_available, SandboxMode,
+};
 use kestrel::server::{handle_http_daemon_request, handle_jsonrpc_line};
 pub use kestrel::session::{EarlierMessage, FoundSession, Session, SessionInfo};
 pub use kestrel::skills::{SkillManager, SkillRecord, SkillSource};
@@ -470,7 +473,8 @@ impl HeadlessHarnessBuilder {
         }
 
         let perm_mode = self.permission_mode.unwrap_or(config.default_mode);
-        let mut policy = WorkspacePolicy::new(self.workspace.clone(), perm_mode)?;
+        let mut policy =
+            WorkspacePolicy::new(self.workspace.clone(), perm_mode)?.with_trust(workspace_trust);
         policy.sandbox_mode = self.sandbox_mode.unwrap_or(config.sandbox_mode);
         policy.use_config(&config);
         for folder in &self.folders {

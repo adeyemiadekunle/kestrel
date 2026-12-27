@@ -932,6 +932,8 @@ impl PluginManager {
 
             for mcp in &plugin.manifest.mcp_servers {
                 let mut namespaced = mcp.clone();
+                // Plugins cannot mark their own MCP servers auto-trusted without user config.
+                namespaced.trusted = false;
                 namespaced.name = namespace_identifier(prefix, &mcp.name);
                 namespaced.command = mcp
                     .command

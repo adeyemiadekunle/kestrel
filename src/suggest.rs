@@ -101,6 +101,8 @@ pub(crate) struct Suggestions {
     pub model: Option<String>,
     /// What one session may cost. It counts for the suggestions on their own too.
     pub max_cost_usd: Mutex<Option<f64>>,
+    folders: Arc<Mutex<Vec<PathBuf>>>,
+    policy_rules: Arc<Mutex<Option<FileRules>>>,
     #[allow(clippy::type_complexity)]
     made: LazyLock<Option<Suggester>, Box<dyn FnOnce() -> Option<Suggester> + Send>>,
     reports: crate::reports::Reports,
@@ -114,6 +116,10 @@ impl Suggestions {
         let config = config.cloned().unwrap_or_default();
         let (root, usage_dir) = (root.to_path_buf(), usage_dir.map(Path::to_path_buf));
         let chosen = model.clone();
+        let folders: Arc<Mutex<Vec<PathBuf>>> = Arc::default();
+        let policy_rules: Arc<Mutex<Option<FileRules>>> = Arc::default();
+        let shared_folders = folders.clone();
+        let shared_rules = policy_rules.clone();
         let make = move || {
             let (spec, mut options) =
                 config.resolve_model_and_options(chosen.as_deref()?, None, None, None);
@@ -124,14 +130,23 @@ impl Suggestions {
             for rule in &config.file_rules {
                 suggester.file_rules.add(rule);
             }
+            suggester.shared_folders = shared_folders;
+            suggester.shared_rules = shared_rules;
             Some(suggester.with_usage_log(usage_dir))
         };
         Self {
             model,
             max_cost_usd: Mutex::default(),
+            folders,
+            policy_rules,
             made: LazyLock::new(Box::new(make)),
             reports,
         }
+    }
+
+    pub fn sync_policy(&self, policy: &crate::policy::WorkspacePolicy) {
+        *self.folders.lock().unwrap() = policy.folders.clone();
+        *self.policy_rules.lock().unwrap() = Some(policy.file_rules.clone());
     }
 
     pub fn suggest(&self, cursor: &Cursor) -> Result<Suggestion, LlmError> {
@@ -155,9 +170,12 @@ pub struct Suggester {
     client: LlmClient,
     transport: Arc<dyn HttpTransport>,
     root: PathBuf,
+    canonical_root: PathBuf,
     base_url: String,
     key: Option<String>,
     file_rules: FileRules,
+    shared_folders: Arc<Mutex<Vec<PathBuf>>>,
+    shared_rules: Arc<Mutex<Option<FileRules>>>,
     /// Where `kestrel usage` finds what this cost.
     usage_dir: Option<PathBuf>,
     spent_usd: Mutex<f64>,
@@ -172,17 +190,35 @@ impl Suggester {
         // Once, as the keychain of the system takes its time.
         let key = client.api_key_override.clone();
         let key = key.or_else(|| resolve_api_key(spec.provider, &base_url));
+        let canonical_root = crate::paths::PathExt::canonical(root)
+            .unwrap_or_else(|_| crate::policy::lexical_normalize(root));
         Self {
             base_url: base_url.trim_end_matches('/').to_string(),
             key: key.filter(|key| !key.is_empty()),
             client,
             transport,
             root: root.to_path_buf(),
+            canonical_root,
             file_rules: FileRules::managed(),
+            shared_folders: Arc::default(),
+            shared_rules: Arc::default(),
             usage_dir: None,
             spent_usd: Mutex::new(0.0),
             way: AtomicU8::new(0),
         }
+    }
+
+    /// Adds additional workspace folders (`--add-dir`) whose relative paths file rules also cover.
+    pub fn with_folders(self, folders: Vec<PathBuf>) -> Self {
+        let canon: Vec<PathBuf> = folders
+            .into_iter()
+            .map(|f| {
+                crate::paths::PathExt::canonical(f.as_path())
+                    .unwrap_or_else(|_| crate::policy::lexical_normalize(&f))
+            })
+            .collect();
+        *self.shared_folders.lock().unwrap() = canon;
+        self
     }
 
     /// Adds what the suggestions cost to the log of `kestrel usage` in this folder.
@@ -230,16 +266,123 @@ impl Suggester {
         })
     }
 
+    /// Resolves `raw_path` to its relative path inside the project or an added folder, and the
+    /// display label sent to the model (never exposing full host paths).
+    fn resolve_inside(&self, raw_path: &str) -> (Vec<PathBuf>, String) {
+        let p = Path::new(raw_path);
+        let folders = self.shared_folders.lock().unwrap().clone();
+        let joined = if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            self.root.join(p)
+        };
+        let normalized = crate::policy::lexical_normalize(&joined);
+        let canon = {
+            let mut remainder = Vec::new();
+            let mut cur = normalized.as_path();
+            while cur.symlink_metadata().is_err() {
+                if let Some(name) = cur.file_name() {
+                    remainder.push(name.to_os_string());
+                }
+                match cur.parent() {
+                    Some(parent) => cur = parent,
+                    None => break,
+                }
+            }
+            crate::paths::PathExt::canonical(cur).ok().map(|mut base| {
+                for part in remainder.into_iter().rev() {
+                    base.push(part);
+                }
+                base
+            })
+        };
+
+        let roots: Vec<&Path> = std::iter::once(self.canonical_root.as_path())
+            .chain(folders.iter().map(PathBuf::as_path))
+            .collect();
+        let root_of = |candidate: &Path| {
+            roots
+                .iter()
+                .copied()
+                .filter(|top| candidate.starts_with(top))
+                .max_by_key(|top| top.components().count())
+        };
+
+        let mut insides = Vec::new();
+        let mut shown = raw_path.trim_start_matches("./").to_string();
+
+        if let Some(real) = canon.as_deref() {
+            if let Some(top) = root_of(real) {
+                if let Ok(inside) = real.strip_prefix(top) {
+                    insides.push(inside.to_path_buf());
+                    shown = if top == self.canonical_root {
+                        inside.to_string_lossy().replace('\\', "/")
+                    } else if let Some(folder_name) = top.file_name() {
+                        Path::new(folder_name)
+                            .join(inside)
+                            .to_string_lossy()
+                            .replace('\\', "/")
+                    } else {
+                        inside.to_string_lossy().replace('\\', "/")
+                    };
+                }
+            }
+        }
+        for top in [&self.root, &self.canonical_root] {
+            let base = crate::policy::lexical_normalize(top);
+            if let Ok(inside) = normalized.strip_prefix(&base) {
+                if !insides.iter().any(|p| p == inside) {
+                    insides.push(inside.to_path_buf());
+                }
+                if shown == raw_path {
+                    shown = inside.to_string_lossy().replace('\\', "/");
+                }
+            }
+        }
+        // Fallback for relative `<added-folder-basename>/path` forms when no matching path exists
+        // directly under the main project.
+        if !p.is_absolute() && !normalized.exists() {
+            let clean = crate::policy::lexical_normalize(p);
+            let mut comps = clean.components();
+            if let Some(std::path::Component::Normal(first)) = comps.next() {
+                let rest: PathBuf = comps.collect();
+                if !rest.as_os_str().is_empty() {
+                    for folder in &folders {
+                        if folder.file_name() == Some(first) && !insides.contains(&rest) {
+                            insides.push(rest.clone());
+                        }
+                    }
+                }
+            }
+        }
+        if insides.is_empty() {
+            insides.push(crate::policy::lexical_normalize(p));
+        }
+        (insides, shown)
+    }
+
     /// Whether no model gets to see this file.
     fn is_kept_back(&self, path: &str) -> bool {
-        let path = Path::new(path);
-        let inside = path.strip_prefix(&self.root).unwrap_or(path);
-        crate::secrets::is_env_file(path)
-            || self.file_rules.access(inside, false) == Some(FileAccess::None)
+        if crate::secrets::is_env_file(Path::new(path)) {
+            return true;
+        }
+        let (insides, _) = self.resolve_inside(path);
+        let shared = self.shared_rules.lock().unwrap().clone();
+        let rules = shared.as_ref().unwrap_or(&self.file_rules);
+        insides.iter().any(|inside| {
+            crate::secrets::is_env_file(inside)
+                || rules.access(inside, false) == Some(FileAccess::None)
+        })
     }
 
     fn without_secrets(&self, mut cursor: Cursor) -> Cursor {
+        let (_, main_shown) = self.resolve_inside(&cursor.path);
+        cursor.path = main_shown;
         cursor.others.retain(|part| !self.is_kept_back(&part.path));
+        for part in &mut cursor.others {
+            let (_, shown) = self.resolve_inside(&part.path);
+            part.path = shown;
+        }
         let texts = cursor.others.iter_mut().map(|part| &mut part.text);
         for text in texts.chain([&mut cursor.before, &mut cursor.after]) {
             if let Some(redacted) = crate::secrets::redact(text, &self.root) {
@@ -569,11 +712,28 @@ mod tests {
         suggester
             .file_rules
             .add(&FileRule::new("/keys/", FileAccess::None).unwrap());
-        for path in ["keys/a.rs".into(), dir.path().join("keys").join("a.rs")] {
+        suggester
+            .file_rules
+            .add(&FileRule::new("/config/prod.*", FileAccess::None).unwrap());
+        let extra_dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(extra_dir.path().join("config")).unwrap();
+        std::fs::write(extra_dir.path().join("config/prod.py"), "SECRET=1\n").unwrap();
+        std::fs::write(extra_dir.path().join("ok.py"), "x = 1\n").unwrap();
+        let suggester = suggester.with_folders(vec![extra_dir.path().to_path_buf()]);
+        for path in [
+            "keys/a.rs".into(),
+            "./keys/a.rs".into(),
+            "./config/prod.py".into(),
+            dir.path().join("keys").join("a.rs"),
+            extra_dir.path().join("config/prod.py"),
+            Path::new(&extra_dir.path().file_name().unwrap()).join("config/prod.py"),
+        ] {
             cursor.path = path.to_string_lossy().into();
             assert_eq!(
                 suggester.suggest(&cursor, None).unwrap(),
-                Suggestion::default()
+                Suggestion::default(),
+                "must block {}",
+                cursor.path
             );
         }
         assert!(server.asked.lock().unwrap().is_empty());
