@@ -605,9 +605,13 @@ impl WorkspacePolicy {
 
     /// Takes over what the settings say about folders, commands and websites.
     pub fn use_config(&mut self, config: &crate::config::HarnessConfig) {
-        for folder in &config.folders {
-            if let Err(e) = self.add_folder(Path::new(folder)) {
-                let note = format!("`folders` in the settings: {e:#}");
+        let everywhere = config.folders.iter().map(|dir| ("folders", Path::new(dir)));
+        let here = config.project_folders.iter();
+        let here = here.filter(|added| added.project == self.canonical_root);
+        let here = here.map(|added| ("project_folders", added.folder.as_path()));
+        for (name, folder) in everywhere.chain(here).collect::<Vec<_>>() {
+            if let Err(e) = self.add_folder(folder) {
+                let note = format!("`{name}` in the settings: {e:#}");
                 self.notes.push(note);
             }
         }

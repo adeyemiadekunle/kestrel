@@ -57,6 +57,7 @@ stream = true
 # update_check = true
 # Other folders to work in besides the project, in every session. A path is relative to the project.
 # For one session, use `--add-dir ../api` or `/add-dir ../api`.
+# `/add-dir --project ../api` is for all sessions of one project.
 # folders = ["../api"]
 # Folders outside of the project that commands may also write to. When you let a command use the
 # network, it can write to the downloads of common package managers without this.
