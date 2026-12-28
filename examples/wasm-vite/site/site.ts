@@ -133,11 +133,12 @@ export function html(path: string): string {
     <link rel="stylesheet" href="/site/page.css" />
   </head>
   <body>
-    <header>
+    <header class="site-header">
       <a class="logo" href="../">
         <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1 4l7 3 7-3-5 6-2 4-2-4z" /></svg>
         Kestrel
       </a>
+      <span class="oss-pill">MIT</span>
       <nav aria-label="Site">
         ${link("docs", "Docs")}
         ${link("mcp", "MCP")}
@@ -145,7 +146,13 @@ export function html(path: string): string {
         ${link("changelog", "Changelog")}
         <a href="https://github.com/kunemi-group/kestrel">GitHub</a>
       </nav>
-      <a class="action" href="../#install">Install</a>
+      <div class="header-actions">
+        <button id="theme-toggle" type="button" aria-label="Switch theme">
+          <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" /></svg>
+          <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="4" /><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" /></svg>
+        </button>
+        <a class="action" href="../#install">Install</a>
+      </div>
     </header>
     <main class="page">
       <nav class="sections" aria-label="On this page">
@@ -183,11 +190,14 @@ function news(changelog: string): string {
   const names = [...added.matchAll(/^- (?=.*\*\*)(.*?\*\*.*?\*\*)/gm)].slice(0, 6);
   const introduction = rest.trim().startsWith("#") ? "" : rest.trim().split("\n\n")[0];
   const list = names.map(([, name]) => `- ${name.replaceAll("**", "").replace(/\.$/, "")}`).join("\n");
-  return `<section class="part">
-        <h2>New in ${version}</h2>
-        <div>
+  return `<section class="release-card" aria-label="Latest release">
+        <div class="release-head">
+          <span class="eyebrow">Latest release</span>
+          <h2>New in ${version}</h2>
+        </div>
+        <div class="release-body">
           ${render(`${introduction}\n\n${list}`).body}
-          <p><a href="./changelog/">Everything that changed</a></p>
+          <p class="release-link"><a href="./changelog/">Read the full changelog →</a></p>
         </div>
       </section>`;
 }

@@ -51,3 +51,14 @@ test("sections with the same name get different links", () => {
   assert.deepEqual(sections.map(({ id }) => id), ["its-new", "its-new-1"]);
   assert.match(body, /<h3 id="part">/);
 });
+
+test("home and subpages include the theme toggle, studio tabs, and open-source surface switcher", () => {
+  for (const [path, page] of Object.entries(pages)) {
+    assert.ok(page.includes('id="theme-toggle"'), `${path || "home"} should include theme toggle`);
+  }
+  assert.ok(pages[""].includes('id="tab-browser"'));
+  assert.ok(pages[""].includes('id="tab-desktop"'));
+  assert.ok(pages[""].includes('id="tab-editor"'));
+  assert.ok(pages[""].includes('id="surface-copy"'));
+  assert.ok(pages[""].includes('class="oss-band"'));
+});
