@@ -1,3 +1,7 @@
+import { initThemeToggle } from "../src/theme.ts";
+
+initThemeToggle(document.getElementById("theme-toggle") as HTMLButtonElement | null);
+
 // Adds a copy button to each block of code.
 for (const block of document.querySelectorAll("article pre")) {
   const frame = document.createElement("div");
