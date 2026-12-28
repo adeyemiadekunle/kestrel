@@ -103,6 +103,10 @@ pub struct AgentArgs {
     /// Go on with the last session in this project
     #[arg(short = 'c', long = "continue", conflicts_with = "resume")]
     pub continue_last: bool,
+
+    /// Run this session in an isolated Git worktree (sessions and trust stay in the main project)
+    #[arg(long, num_args = 0..=1, default_missing_value = "", value_name = "NAME")]
+    pub worktree: Option<String>,
 }
 
 impl AgentArgs {
@@ -165,6 +169,9 @@ impl AgentArgs {
         }
         if sub.continue_last {
             self.continue_last = true;
+        }
+        if sub.worktree.is_some() {
+            self.worktree = sub.worktree;
         }
     }
 }

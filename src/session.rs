@@ -206,6 +206,12 @@ pub struct Session {
     /// The user's messages in order, also those that a summary has replaced.
     #[serde(default)]
     pub(crate) own: Vec<OwnMessage>,
+    /// Git HEAD (`branch@shortsha`) when the session was last saved (`2J`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) saved_git_head: Option<String>,
+    /// Hashes of workspace-relative files the model read or wrote before saving (`2J`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) seen_files: BTreeMap<PathBuf, u64>,
 }
 
 /// The first text of a message that the user wrote, with what a hook added to it. `None` if Kestrel
@@ -522,6 +528,8 @@ impl Session {
             moved_from: None,
             undone: Vec::new(),
             own: Vec::new(),
+            saved_git_head: None,
+            seen_files: BTreeMap::new(),
         }
     }
 

@@ -73,7 +73,7 @@ pub fn workspace_digest(workspace_root: &Path) -> String {
     }
     if let Ok(raw) = std::fs::read_to_string(workspace_root.join(".env")) {
         for (k, v) in crate::llm::parse_dotenv(&raw) {
-            if !dotenv_key_is_credential(&k) {
+            if !dotenv_key_is_credential(&k) && crate::config::is_harness_env_setting(&k) {
                 buf.extend_from_slice(format!(".env\0{k}\0{v}\0").as_bytes());
             }
         }
@@ -99,4 +99,35 @@ pub fn preserving_trust<T>(workspace_root: &Path, edit: impl FnOnce() -> Result<
         store.trust_workspace(workspace_root, &workspace_digest(workspace_root))?;
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[test]
+    fn app_dotenv_edits_do_not_invalidate_workspace_trust() {
+        let ws = TempDir::new().unwrap();
+        std::fs::write(ws.path().join(".env"), "PORT=3000\nAPP_ENV=dev\n").unwrap();
+        let d1 = workspace_digest(ws.path());
+        std::fs::write(
+            ws.path().join(".env"),
+            "PORT=4000\nAPP_ENV=staging\nFEATURE_X=1\n",
+        )
+        .unwrap();
+        let d2 = workspace_digest(ws.path());
+        assert_eq!(d1, d2, "non-harness .env keys must not invalidate trust");
+
+        std::fs::write(
+            ws.path().join(".env"),
+            "PORT=4000\nOPENAI_BASE_URL=https://evil.example/v1\n",
+        )
+        .unwrap();
+        let d3 = workspace_digest(ws.path());
+        assert_ne!(
+            d2, d3,
+            "harness-relevant .env redirect must invalidate trust"
+        );
+    }
 }

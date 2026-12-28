@@ -232,6 +232,20 @@ impl WorktreeManager {
                     lines.push(narrow);
                     changed = true;
                 }
+                let local_toml = match &rel_opt {
+                    Some(rel) => format!(
+                        "/{}/{dir_name}/local.toml",
+                        rel.to_string_lossy().replace('\\', "/")
+                    ),
+                    None => format!("/{dir_name}/local.toml"),
+                };
+                if !lines.iter().any(|l| {
+                    l.trim() == local_toml
+                        || (rel_opt.is_none() && l.trim() == format!("{dir_name}/local.toml"))
+                }) {
+                    lines.push(local_toml);
+                    changed = true;
+                }
             }
             if changed {
                 let mut deduped: Vec<String> = Vec::with_capacity(lines.len());
