@@ -173,14 +173,49 @@ export function html(path: string): string {
 `;
 }
 
-/** Fills in the start page: the drawing, the numbers and the news of the last release. */
+/** Fills in the start page: the drawing, the numbers, public adoption stats, and the news of the last release. */
 export function home(page: string): string {
   const { sizeMiB, startMs, measuredOn } = JSON.parse(readFileSync(resolve(ROOT, "release.json"), "utf8"));
   return page
     .replace("<!-- bird -->", () => readFileSync(resolve(HERE, "bird.svg"), "utf8").trim())
     .replace("<!-- size -->", `${sizeMiB} MiB`)
     .replace("<!-- start -->", `${startMs} milliseconds, measured on an ${measuredOn.split(", ").pop()}`)
+    .replace("<!-- adoption -->", () => adoption())
     .replace("<!-- news -->", () => (existsSync(CHANGELOG) ? news(PAGES.changelog.markdown()) : ""));
+}
+
+/** Public registry adoption counters fetched at build time (zero client-side tracking). */
+function adoption(): string {
+  const statsPath = resolve(ROOT, "stats.json");
+  if (!existsSync(statsPath)) return "";
+  const stats = JSON.parse(readFileSync(statsPath, "utf8")) as {
+    updatedAt?: string;
+    githubStars?: number;
+    releaseDownloads?: number;
+    cratesDownloads?: number;
+    npmDownloads?: number;
+    pypiDownloads?: number;
+    totalDownloads?: number;
+  };
+  const fmt = (n: number) => (n >= 100_000 ? `${(n / 1000).toFixed(0)}k` : n.toLocaleString("en"));
+  const cells: [string, string][] = [
+    [fmt(stats.totalDownloads ?? 0), "Total downloads"],
+    [fmt(stats.releaseDownloads ?? 0), "GitHub releases"],
+    [fmt(stats.cratesDownloads ?? 0), "crates.io"],
+    [fmt(stats.npmDownloads ?? 0), "npm"],
+    [fmt(stats.pypiDownloads ?? 0), "PyPI"],
+  ];
+  if ((stats.githubStars ?? 0) > 0) {
+    cells.push([fmt(stats.githubStars!), "GitHub stars"]);
+  }
+  const items = cells
+    .map(([value, label]) => `<div class="oss-stat"><strong>${value}</strong><span>${label}</span></div>`)
+    .join("");
+  const updated = stats.updatedAt ? ` · updated ${escape(stats.updatedAt)}` : "";
+  return `<div class="oss-stats" aria-label="Public package and release downloads">
+          <div class="oss-stats-grid">${items}</div>
+          <p class="oss-stats-note">Aggregated at build time from public registries (GitHub Releases, crates.io, npm, PyPI)${updated} · 0 cookies or browser tracking.</p>
+        </div>`;
 }
 
 /** The introduction of the newest release, and the names of its first new features. */

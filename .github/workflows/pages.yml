@@ -14,6 +14,9 @@ on:
       - 'Cargo.lock'
       - 'scripts/build-wasm-npm.sh'
       - '.github/workflows/pages.yml'
+  schedule:
+    # Refresh build-time public download & star counters daily (zero client-side tracking).
+    - cron: '0 6 * * *'
   workflow_dispatch:
 
 permissions:
@@ -46,9 +49,12 @@ jobs:
       # The page uses this package instead of the one on npm.
       - run: ./scripts/build-wasm-npm.sh
       - working-directory: examples/wasm-vite
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           npm ci --ignore-scripts
           npm install --no-save --ignore-scripts ../../dist/wasm-npm
+          node scripts/fetch-stats.ts
           npm test
           npm run build
       - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1

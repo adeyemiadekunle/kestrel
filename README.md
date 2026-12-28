@@ -1,8 +1,15 @@
 # Kestrel
 
-A fast coding agent for your terminal. It reads and edits your code, runs commands and checks its own work, with the AI model you choose: Claude, GPT, Gemini, Grok, DeepSeek, NVIDIA, Meta, or one on your own computer through Ollama.
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/kunemi-group/kestrel/blob/main/LICENSE)
+[![CI](https://github.com/kunemi-group/kestrel/actions/workflows/ci.yml/badge.svg)](https://github.com/kunemi-group/kestrel/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/kunemi-group/kestrel)](https://github.com/kunemi-group/kestrel/releases/latest)
+[![crates.io](https://img.shields.io/crates/v/kestrel-code)](https://crates.io/crates/kestrel-code)
+[![npm](https://img.shields.io/npm/v/@kestrel-code/sdk)](https://www.npmjs.com/package/@kestrel-code/sdk)
+[![PyPI](https://img.shields.io/pypi/v/kestrel-code-sdk)](https://pypi.org/project/kestrel-code-sdk/)
 
-**[Try it in your browser](https://kunemi-group.github.io/kestrel/)**, without installing anything.
+A fast, **MIT open-source** coding agent built in Rust—with zero telemetry, zero vendor lock-in, and verifiable open-source releases. It reads and edits your code, runs commands in an OS-enforced sandbox, and checks its own work with the AI model you choose: Claude, GPT (API key or ChatGPT OAuth), Gemini, Grok, DeepSeek, NVIDIA, Meta, OpenRouter, or local models through Ollama.
+
+**[Try it in your browser](https://kunemi-group.github.io/kestrel/)** · **[Kestrel Desktop](https://github.com/kunemi-group/kestrel-desktop)** · **[Docs](https://kunemi-group.github.io/kestrel/docs/)** · **[Contributing](https://github.com/kunemi-group/kestrel/blob/main/CONTRIBUTING.md)**
 
 ## Install
 
@@ -644,6 +651,42 @@ with KestrelClient(workspace=".", model="gemini/gemini-4-neon") as client:
 
 The Node.js and Python packages need the `kestrel` program. Other programs can connect to `kestrel serve`, with `--mcp`, `--stdio` (JSON-RPC) or `--http 127.0.0.1:7788`. [All methods, events and addresses](https://kunemi-group.github.io/kestrel/api/)
 
-## More
+## Open Source & Contributing
 
-[Changelog](https://github.com/kunemi-group/kestrel/blob/main/CHANGELOG.md) · [Contributing](https://github.com/kunemi-group/kestrel/blob/main/CONTRIBUTING.md) · [MIT License](https://github.com/kunemi-group/kestrel/blob/main/LICENSE)
+Kestrel is **100% open source under the [MIT License](https://github.com/kunemi-group/kestrel/blob/main/LICENSE)**, developed in public by [Kunemi Technology Limited](https://kunemi.com) and community contributors. There are no accounts, no telemetry beacons, and no proprietary proxies—your code talks directly to the model provider you configure.
+
+### Repository & Crate Map
+
+| Path / Repo | What it contains |
+|---|---|
+| `src/` | CLI, interactive TUI, agent harness loop, OS sandboxes (macOS/Linux/Windows), MCP client, ACP & JSON-RPC/HTTP server (`kestrel-code`) |
+| `crates/kestrel-core` | Portable zero-OS core: provider capabilities, request normalizers, BM25 tool search, Code Mode VM (`kestrel-code-core`) |
+| `crates/kestrel-sdk` | Embeddable headless Rust SDK (`kestrel-sdk`) |
+| `crates/kestrel-wasm` | WebAssembly bindings for browsers & Edge runtimes (`@kestrel-code/wasm`) |
+| `sdks/node` & `sdks/python` | Official TypeScript/Node.js (`@kestrel-code/sdk`) and Python (`kestrel-code-sdk`) SDKs |
+| `editors/vscode` | VS Code extension speaking the Agent Client Protocol (`kestrel acp`) |
+| `examples/wasm-vite` | The Kestrel website and live in-browser WebAssembly demo |
+| [`kunemi-group/kestrel-desktop`](https://github.com/kunemi-group/kestrel-desktop) | Native cross-platform desktop app (Tauri + React + `@kestrel-code/ui`) |
+
+### Build & Test Locally (No API Key Needed)
+
+```bash
+git clone https://github.com/kunemi-group/kestrel.git
+cd kestrel
+cargo test --workspace
+```
+
+All unit, integration, security, and eval suites use deterministic local mock servers so contributors can run the full test suite offline without spending API credits.
+
+### Verify Official Releases
+
+Every release publishes `SHA256SUMS.txt` and signed GitHub build provenance attestations:
+
+```bash
+gh attestation verify <downloaded-file> --repo kunemi-group/kestrel
+```
+
+### Get Involved
+
+- **Pull requests & issues**: See [CONTRIBUTING.md](https://github.com/kunemi-group/kestrel/blob/main/CONTRIBUTING.md) for development workflow, code style, and PR guidelines. `main` is protected and merges go through reviewed, CI-verified pull requests.
+- **Releases & history**: [CHANGELOG.md](https://github.com/kunemi-group/kestrel/blob/main/CHANGELOG.md) · [Releases](https://github.com/kunemi-group/kestrel/releases) · [MIT License](https://github.com/kunemi-group/kestrel/blob/main/LICENSE)
