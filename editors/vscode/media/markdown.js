@@ -171,9 +171,13 @@ export function codeBlock(text, language = "") {
   } else {
     code.append(text);
   }
+  let reset;
   const copy = (event) => {
-    navigator.clipboard.writeText(text);
-    event.currentTarget.textContent = "Copied";
+    const btn = event.currentTarget;
+    navigator.clipboard?.writeText(text);
+    btn.textContent = "Copied";
+    clearTimeout(reset);
+    reset = setTimeout(() => { btn.textContent = "Copy"; }, 1500);
   };
   const button = make("button", { class: "copy", title: "Copy this code", onclick: copy }, "Copy");
   return make("div", { class: "code" }, button, make("pre", {}, code));
