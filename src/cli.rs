@@ -275,12 +275,24 @@ pub enum Commands {
 
     /// Save an API key for a provider (shortcut for `kestrel auth login`)
     Login {
-        /// Provider: anthropic, openai, gemini, grok, nvidia, meta, deepseek, openrouter or compatible
+        /// Provider: anthropic, openai (or chatgpt), gemini, grok, nvidia, meta, deepseek, openrouter or compatible
         provider: String,
 
         /// Save without asking the provider whether the key works
         #[arg(long)]
         no_verify: bool,
+
+        /// Sign in with ChatGPT via browser OAuth 2.1 PKCE (OpenAI only)
+        #[arg(long)]
+        oauth: bool,
+
+        /// Sign in with ChatGPT via device code for SSH / headless terminals (OpenAI only)
+        #[arg(long)]
+        device_code: bool,
+
+        /// Print the OAuth sign-in URL without opening a browser
+        #[arg(long)]
+        no_browser: bool,
     },
 
     /// List curated & custom models, inspect capabilities, add/remove custom models, or query live /models API
@@ -507,12 +519,24 @@ pub enum AuthAction {
     /// Save an API key in the system's credential store. Reads it from a hidden prompt, or from
     /// stdin when piped. Use --base-url for a key that belongs to another endpoint
     Login {
-        /// Provider: anthropic, openai, gemini, grok, nvidia, meta, deepseek, openrouter or compatible
+        /// Provider: anthropic, openai (or chatgpt), gemini, grok, nvidia, meta, deepseek, openrouter or compatible
         provider: String,
 
         /// Save without asking the provider whether the key works
         #[arg(long)]
         no_verify: bool,
+
+        /// Sign in with ChatGPT via browser OAuth 2.1 PKCE (OpenAI only)
+        #[arg(long)]
+        oauth: bool,
+
+        /// Sign in with ChatGPT via device code for SSH / headless terminals (OpenAI only)
+        #[arg(long)]
+        device_code: bool,
+
+        /// Print the OAuth sign-in URL without opening a browser
+        #[arg(long)]
+        no_browser: bool,
     },
 
     /// Show which providers have a key and where it comes from, never the key itself
