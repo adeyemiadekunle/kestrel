@@ -450,7 +450,9 @@ fn main() -> Result<()> {
             config.default_model = model.clone();
             requested_model = model;
         } else {
-            requested_model = "mock://demo".into();
+            // Run the self-contained offline demo in an isolated temp folder instead of the
+            // user's real repository (`6f`).
+            return cmd_demo();
         }
     }
     if cli.base_url.is_none() {
@@ -551,11 +553,16 @@ fn main() -> Result<()> {
             if !json_events {
                 kestrel::notify::run_ended();
             }
-            // Also after a failure, so that a long task can go on from where it was.
-            let saved = harness.session.save();
-            if let Err(e) = &saved {
-                eprintln!("warning: this session could not be saved: {e:#}");
-            }
+            // Only persist sessions that actually received at least one message (`6i`).
+            let saved = if harness.session.has_messages() {
+                let s = harness.session.save();
+                if let Err(e) = &s {
+                    eprintln!("warning: this session could not be saved: {e:#}");
+                }
+                s.is_ok()
+            } else {
+                false
+            };
             // Report or detach any background tasks still running when `kestrel run` finishes (`3i`).
             let active_tasks = harness.tasks.running_tasks();
             if !active_tasks.is_empty() {
@@ -593,7 +600,7 @@ fn main() -> Result<()> {
             }
             if let Err(e) = result {
                 eprintln!("Error: {}", sanitize_terminal_multiline(&format!("{e:#}")));
-                if saved.is_ok() && harness.session.has_messages() {
+                if saved && harness.session.has_messages() {
                     eprintln!(
                         "\nThe conversation so far is saved. To go on: kestrel --resume {} run \"continue\"",
                         harness.session.id
@@ -617,7 +624,7 @@ fn main() -> Result<()> {
                 harness.outcome,
                 TurnOutcome::StepLimit | TurnOutcome::SpendingLimit
             ) {
-                if !json_events && saved.is_ok() {
+                if !json_events && saved {
                     eprintln!(
                         "\nContinue with: kestrel --resume {} run \"continue\"",
                         harness.session.id

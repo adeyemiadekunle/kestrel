@@ -14,8 +14,9 @@ use crate::theme::Theme;
 use crate::turn::TurnControl;
 use anyhow::Result;
 use crossterm::event::{
-    self, DisableBracketedPaste, DisableFocusChange, EnableBracketedPaste, EnableFocusChange,
-    Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers,
+    self, DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, EnableBracketedPaste,
+    EnableFocusChange, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers,
+    MouseEventKind,
 };
 use crossterm::execute;
 use crossterm::terminal::{
@@ -490,6 +491,12 @@ pub struct TuiApp {
     pub streaming_thinking: String,
     pub tools_log: Vec<ToolLogEntry>,
     pub scroll_from_bottom: u16,
+    /// Top row pinned when the user scrolled up during streaming so text never drifts (`6e`).
+    scroll_anchor: std::cell::Cell<Option<usize>>,
+    /// Session token baseline at the start of the active turn so mid-turn `poll_tasks` doesn't
+    /// zero out the turn footer delta (`6g`).
+    turn_start_in_tokens: u64,
+    turn_start_out_tokens: u64,
     pub total_in_tokens: u64,
     pub total_out_tokens: u64,
     total_cached_tokens: u64,
@@ -509,6 +516,11 @@ pub struct TuiApp {
     pub model_filter: String,
     pub model_picker_idx: usize,
     pub catalog: Vec<CatalogItem>,
+    /// Interactive searchable session picker opened by bare `/resume` (`6i`).
+    pub show_session_picker: bool,
+    pub session_filter: String,
+    pub session_picker_idx: usize,
+    pub session_entries: Vec<crate::session::SessionInfo>,
     pub show_command_palette: bool,
     pub command_filter: String,
     pub command_picker_idx: usize,
@@ -582,6 +594,7 @@ impl TuiApp {
         self.pending_approval.is_none()
             && self.pending_question.is_none()
             && !self.show_model_picker
+            && !self.show_session_picker
             && !self.show_command_palette
             && self.recall.is_none()
             && self.key_prompt.is_none()
@@ -659,6 +672,9 @@ impl TuiApp {
 
     /// What the keys do now, and what waits.
     fn input_hint(&self) -> String {
+        if self.pending_approval.is_some() {
+            return " Approval open: Up/Down choose | Enter confirm | Esc deny ".into();
+        }
         let mut waiting = Vec::new();
         if !self.steering.is_empty() {
             waiting.push(format!("{} for the next step", self.steering.len()));
@@ -969,11 +985,13 @@ impl TuiApp {
         self.pending_question = None;
         let is_box_open = self.key_prompt.is_some()
             || self.show_model_picker
+            || self.show_session_picker
             || self.show_command_palette
             || self.recall.is_some();
         if is_box_open {
             self.key_prompt = None;
             self.show_model_picker = false;
+            self.show_session_picker = false;
             self.show_command_palette = false;
             self.recall = None;
         } else if self.busy && !self.stopping {
@@ -1060,6 +1078,9 @@ impl TuiApp {
             show_commands: false,
             tools_log: Vec::new(),
             scroll_from_bottom: 0,
+            scroll_anchor: std::cell::Cell::new(None),
+            turn_start_in_tokens: harness.session.total_usage.input_tokens,
+            turn_start_out_tokens: harness.session.total_usage.output_tokens,
             total_in_tokens: harness.session.total_usage.input_tokens,
             total_out_tokens: harness.session.total_usage.output_tokens,
             total_cached_tokens: harness.session.total_usage.cached_tokens,
@@ -1077,6 +1098,10 @@ impl TuiApp {
             model_filter: String::new(),
             model_picker_idx: 0,
             catalog: config.all_models(),
+            show_session_picker: false,
+            session_filter: String::new(),
+            session_picker_idx: 0,
+            session_entries: Vec::new(),
             show_command_palette: false,
             command_filter: String::new(),
             command_picker_idx: 0,
@@ -1143,7 +1168,7 @@ impl TuiApp {
         app
     }
 
-    /// Shows the conversation of a session that goes on.
+    /// Shows the conversation of a session that goes on, including files edited earlier (`6d`).
     fn show_earlier(&mut self, session: &Session) {
         let earlier = session.transcript();
         if earlier.is_empty() {
@@ -1160,6 +1185,25 @@ impl TuiApp {
                     ChatEntry::System("Older messages were summarized for the model.".into())
                 }
             });
+        }
+        let mut edited = Vec::new();
+        for msg in &session.messages {
+            for tc in msg.tool_calls() {
+                if matches!(tc.name.as_str(), "edit_file" | "write_file") {
+                    if let Some(p) = tc.arguments.get("path").and_then(|v| v.as_str()) {
+                        let p = p.to_string();
+                        if !edited.contains(&p) {
+                            edited.push(p);
+                        }
+                    }
+                }
+            }
+        }
+        if !edited.is_empty() {
+            self.chat.push(ChatEntry::System(format!(
+                "Files edited in this session: {}",
+                edited.join(", ")
+            )));
         }
         self.chat.push(ChatEntry::System(
             "This session goes on from here. PgUp shows more of it.".into(),
@@ -1278,6 +1322,49 @@ impl TuiApp {
             .collect()
     }
 
+    /// Opens the model picker sorted with usable/configured models first, clearing stale filter
+    /// text and pre-selecting the currently active model (`6j`).
+    pub fn open_model_picker(&mut self, config: &HarnessConfig) {
+        let mut models = config.all_models();
+        models.sort_by_key(|m| {
+            let ready = !is_key_missing(&m.spec, &Default::default());
+            let active = m.spec == self.active_model;
+            (!active, !ready)
+        });
+        self.catalog = models;
+        self.model_filter.clear();
+        self.model_picker_idx = self
+            .catalog
+            .iter()
+            .position(|m| m.spec == self.active_model)
+            .unwrap_or(0);
+        self.list_offset.set(0);
+        self.show_model_picker = true;
+    }
+
+    pub fn open_session_picker(&mut self, workspace: &Path) {
+        self.session_entries = Session::overview(workspace).unwrap_or_default();
+        self.session_filter.clear();
+        self.session_picker_idx = 0;
+        self.list_offset.set(0);
+        self.show_session_picker = true;
+    }
+
+    pub fn filtered_sessions(&self) -> Vec<&crate::session::SessionInfo> {
+        let q = self.session_filter.trim().to_ascii_lowercase();
+        if q.is_empty() {
+            return self.session_entries.iter().collect();
+        }
+        self.session_entries
+            .iter()
+            .filter(|s| {
+                s.title.to_ascii_lowercase().contains(&q)
+                    || s.id.to_ascii_lowercase().contains(&q)
+                    || s.model.to_ascii_lowercase().contains(&q)
+            })
+            .collect()
+    }
+
     pub fn filtered_models(&self) -> Vec<&CatalogItem> {
         let q = self.model_filter.trim().to_ascii_lowercase();
         if q.is_empty() {
@@ -1308,15 +1395,27 @@ impl TuiApp {
                 self.status_message = format!("step {step}/{max_steps} on {model}");
             }
             HarnessEvent::RetryScheduled {
-                wait_ms, reason, ..
+                attempt,
+                wait_ms,
+                reason,
             } => {
                 let wait = Duration::from_millis(wait_ms);
                 let when = match status::seconds(wait) {
                     time if time.is_empty() => "now".to_string(),
                     time => format!("in{time}"),
                 };
-                self.chat
-                    .push(ChatEntry::System(format!("Trying again {when}: {reason}")));
+                let line = format!("Trying again (attempt {attempt}) {when}: {reason}");
+                // Replace consecutive retry notices instead of flooding the chat (`6g`).
+                if matches!(
+                    self.chat.last(),
+                    Some(ChatEntry::System(prev)) if prev.starts_with("Trying again")
+                ) {
+                    if let Some(ChatEntry::System(prev)) = self.chat.last_mut() {
+                        *prev = line;
+                    }
+                } else {
+                    self.chat.push(ChatEntry::System(line));
+                }
                 self.activity = Some((format!("Trying again {when}"), Instant::now()));
             }
             HarnessEvent::ReplyDiscarded => {
@@ -1342,16 +1441,17 @@ impl TuiApp {
                 name,
                 arguments,
             } => {
-                let preview = serde_json::to_string(&arguments).unwrap_or_default();
-                let short = if preview.chars().count() > 64 {
-                    format!("{}...", preview.chars().take(64).collect::<String>())
-                } else {
-                    preview
-                };
+                let short = format_tool_detail(&name, &arguments, &self.workspace);
                 if let Some(command) = CommandEntry::new(None, id, &name, &arguments) {
                     // What the model said comes before what it did.
                     self.finish_streaming();
                     self.chat.push(ChatEntry::Command(command));
+                } else if let Some(action_line) =
+                    format_inline_edit_action(&name, &arguments, &self.workspace)
+                {
+                    // Show edited files inline in chat so narrow terminals (<100 cols) see them too (`6d`).
+                    self.finish_streaming();
+                    self.chat.push(ChatEntry::System(action_line));
                 }
                 self.tools_log.push(ToolLogEntry {
                     name,
@@ -1412,6 +1512,7 @@ impl TuiApp {
                 before_est_tokens,
                 after_est_tokens,
             } => {
+                self.activity = None;
                 self.chat.push(ChatEntry::System(format!(
                     "Context compacted: ~{before_est_tokens} -> ~{after_est_tokens} tokens."
                 )));
@@ -1438,15 +1539,24 @@ impl TuiApp {
                 )));
             }
             HarnessEvent::TurnStopped => {
+                self.activity = None;
                 self.finish_streaming();
-                self.chat.push(ChatEntry::System("Stopped.".into()));
+                if !matches!(
+                    self.chat.last(),
+                    Some(ChatEntry::System(prev)) if prev == "Stopped."
+                ) {
+                    self.chat.push(ChatEntry::System("Stopped.".into()));
+                }
             }
             HarnessEvent::TurnFinished { steps, usage, .. } => {
                 self.activity = None;
                 self.finish_streaming();
-                // The usage is that of the whole session.
-                let added_in = usage.input_tokens.saturating_sub(self.total_in_tokens);
-                let added_out = usage.output_tokens.saturating_sub(self.total_out_tokens);
+                // Compute turn delta against the turn-start baseline so mid-turn `poll_tasks`
+                // updates do not zero out the footer (`6g`).
+                let added_in = usage.input_tokens.saturating_sub(self.turn_start_in_tokens);
+                let added_out = usage
+                    .output_tokens
+                    .saturating_sub(self.turn_start_out_tokens);
                 self.total_in_tokens = usage.input_tokens;
                 self.total_out_tokens = usage.output_tokens;
                 self.status_message =
@@ -1625,6 +1735,35 @@ impl TuiApp {
         self.approval_scroll.set(from.saturating_add_signed(lines));
     }
 
+    /// Scrolls the conversation by `delta` lines (positive = scroll up, negative = scroll down)
+    /// while maintaining a top-row anchor so streaming never shifts scrolled-up text (`6e`).
+    pub fn scroll_chat(&mut self, delta: isize) {
+        let max_scroll = self.max_scroll.get();
+        let current_first = if self.scroll_from_bottom == 0 {
+            max_scroll
+        } else {
+            self.scroll_anchor
+                .get()
+                .unwrap_or_else(|| max_scroll.saturating_sub(self.scroll_from_bottom as usize))
+                .min(max_scroll)
+        };
+        let next_first = if delta > 0 {
+            current_first.saturating_sub(delta as usize)
+        } else {
+            current_first
+                .saturating_add(delta.unsigned_abs())
+                .min(max_scroll)
+        };
+        if next_first >= max_scroll {
+            self.scroll_from_bottom = 0;
+            self.scroll_anchor.set(None);
+        } else {
+            self.scroll_anchor.set(Some(next_first));
+            self.scroll_from_bottom =
+                max_scroll.saturating_sub(next_first).min(u16::MAX as usize) as u16;
+        }
+    }
+
     /// Draws the suggestions right above the input box.
     fn render_suggestions(&self, f: &mut Frame, input: Rect) {
         let found = self.suggestions();
@@ -1796,14 +1935,27 @@ impl TuiApp {
         let count = wrapped.rows().count() + coming.len();
         let max_scroll = count.saturating_sub(visible_h);
         self.max_scroll.set(max_scroll);
-        let first = max_scroll.saturating_sub(self.scroll_from_bottom as usize);
+        // Keep scrolled-up text anchored at its top row while streaming (`6e`).
+        let first = if self.scroll_from_bottom == 0 {
+            self.scroll_anchor.set(None);
+            max_scroll
+        } else if let Some(anchor) = self.scroll_anchor.get() {
+            anchor.min(max_scroll)
+        } else {
+            let f_row = max_scroll.saturating_sub(self.scroll_from_bottom as usize);
+            self.scroll_anchor.set(Some(f_row));
+            f_row
+        };
+        let is_scrolled_up = first < max_scroll;
         let visible = wrapped.rows().chain(&coming).skip(first).take(visible_h);
         let visible: Vec<Line> = visible.cloned().collect();
-        let chat_widget = Paragraph::new(visible).block(
-            Block::default()
-                .borders(Borders::ALL)
-                .title(" Conversation (PgUp/PgDn scroll) "),
-        );
+        let chat_title = if is_scrolled_up {
+            " Conversation  ↓ More below (End / PgDn) "
+        } else {
+            " Conversation (PgUp/PgDn or wheel to scroll) "
+        };
+        let chat_widget =
+            Paragraph::new(visible).block(Block::default().borders(Borders::ALL).title(chat_title));
         f.render_widget(chat_widget, main_cols[0]);
 
         // Right sidebar: Tool/CodeMode Activity + Quick Help
@@ -1914,7 +2066,11 @@ impl TuiApp {
                 .constraints([Constraint::Length(3), Constraint::Min(5)])
                 .split(area);
 
-            let filter_bar = Paragraph::new(format!("Filter: {}", self.model_filter)).block(
+            let filter_bar = Paragraph::new(format!(
+                "Filter (or type provider/model): {}",
+                self.model_filter
+            ))
+            .block(
                 Block::default()
                     .borders(Borders::ALL)
                     .border_style(Style::default().fg(Color::Yellow))
@@ -1927,12 +2083,76 @@ impl TuiApp {
                 .iter()
                 .enumerate()
                 .map(|(i, item)| {
+                    let is_active = item.spec == self.active_model;
+                    let ready = !is_key_missing(&item.spec, &Default::default());
                     let label = match &item.alias {
                         Some(a) => format!("{a} -> {}", item.spec),
                         None => item.spec.clone(),
                     };
                     let selected = i == self.model_picker_idx;
+                    let prefix = match (selected, is_active) {
+                        (true, true) => "▶★",
+                        (true, false) => "▶ ",
+                        (false, true) => " ★",
+                        (false, false) => "  ",
+                    };
+                    let tag = if ready { "[ready]" } else { "[no key]" };
+                    let style = if selected {
+                        Style::default()
+                            .fg(Color::Black)
+                            .bg(Color::Cyan)
+                            .add_modifier(Modifier::BOLD)
+                    } else if is_active {
+                        Style::default()
+                            .fg(Color::Yellow)
+                            .add_modifier(Modifier::BOLD)
+                    } else if !ready {
+                        Style::default().fg(Color::DarkGray)
+                    } else {
+                        Style::default()
+                    };
+                    ListItem::new(Line::from(Span::styled(
+                        format!(
+                            "{prefix} {:<40} {:<8} {:<14} {}",
+                            label, tag, item.family, item.notes
+                        ),
+                        style,
+                    )))
+                })
+                .collect();
+            let list_title = if filtered.is_empty() && self.model_filter.contains('/') {
+                format!(" Press Enter to use custom `{}` ", self.model_filter.trim())
+            } else {
+                format!(" {} model(s) — ★ active ", filtered.len())
+            };
+            let list_widget = List::new(list_items)
+                .block(Block::default().borders(Borders::ALL).title(list_title));
+            self.render_list(f, list_widget, self.model_picker_idx, modal_chunks[1]);
+        }
+
+        if self.show_session_picker {
+            let area = centered_rect(76, 65, f.area());
+            f.render_widget(Clear, area);
+            let modal_chunks = Layout::default()
+                .direction(Direction::Vertical)
+                .constraints([Constraint::Length(3), Constraint::Min(5)])
+                .split(area);
+            let filter_bar = Paragraph::new(format!("Filter: {}", self.session_filter)).block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .border_style(Style::default().fg(Color::Cyan))
+                    .title(" Resume Session (Up/Down + Enter, Esc to close) "),
+            );
+            f.render_widget(filter_bar, modal_chunks[0]);
+
+            let filtered = self.filtered_sessions();
+            let list_items: Vec<ListItem> = filtered
+                .iter()
+                .enumerate()
+                .map(|(i, s)| {
+                    let selected = i == self.session_picker_idx;
                     let prefix = if selected { "▶ " } else { "  " };
+                    let pin = if s.pinned { "★ " } else { "" };
                     let style = if selected {
                         Style::default()
                             .fg(Color::Black)
@@ -1942,7 +2162,12 @@ impl TuiApp {
                         Style::default()
                     };
                     ListItem::new(Line::from(Span::styled(
-                        format!("{prefix}{:<44} {:<16} {}", label, item.family, item.notes),
+                        format!(
+                            "{prefix}{pin}{:<44} ({} turns · {})",
+                            status::fit(&s.title, 42),
+                            s.turns,
+                            s.model
+                        ),
                         style,
                     )))
                 })
@@ -1950,9 +2175,9 @@ impl TuiApp {
             let list_widget = List::new(list_items).block(
                 Block::default()
                     .borders(Borders::ALL)
-                    .title(format!(" {} model(s) ", filtered.len())),
+                    .title(format!(" {} saved session(s) ", filtered.len())),
             );
-            self.render_list(f, list_widget, self.model_picker_idx, modal_chunks[1]);
+            self.render_list(f, list_widget, self.session_picker_idx, modal_chunks[1]);
         }
 
         if let Some(recall) = &self.recall {
@@ -2243,7 +2468,8 @@ fn take_terminal() -> Result<()> {
         io::stdout(),
         EnterAlternateScreen,
         EnableBracketedPaste,
-        EnableFocusChange
+        EnableFocusChange,
+        EnableMouseCapture
     )?;
     Ok(())
 }
@@ -2252,6 +2478,7 @@ fn restore_terminal() {
     let _ = disable_raw_mode();
     let _ = execute!(
         io::stdout(),
+        DisableMouseCapture,
         DisableFocusChange,
         DisableBracketedPaste,
         LeaveAlternateScreen,
@@ -2285,14 +2512,22 @@ pub fn run_tui(
         }
     }));
 
-    let _guard = TerminalGuard;
+    let guard = TerminalGuard;
     take_terminal()?;
     let backend = CrosstermBackend::new(io::stdout());
     let mut terminal = Terminal::new(backend)?;
 
     let res = run_tui_loop(&mut terminal, harness, config, show_thinking);
     drop(std::panic::take_hook()); // back to the default hook
-    res
+    drop(guard);
+    match res {
+        Ok(Some(session_id)) => {
+            eprintln!("Resume this session with: kestrel -c  (or kestrel --resume {session_id})");
+            Ok(())
+        }
+        Ok(None) => Ok(()),
+        Err(e) => Err(e),
+    }
 }
 
 fn run_tui_loop(
@@ -2300,7 +2535,7 @@ fn run_tui_loop(
     mut harness: AgentHarness,
     config: &mut HarnessConfig,
     show_thinking: bool,
-) -> Result<()> {
+) -> Result<Option<String>> {
     let (approval_tx, approval_rx) = mpsc::channel::<ApprovalRequest>();
     let (question_tx, question_rx) = mpsc::channel::<QuestionRequest>();
     let handler = ChannelApprovalHandler::new(approval_tx).with_questions(question_tx);
@@ -2394,7 +2629,9 @@ fn run_tui_loop(
             app.approval_note.clear();
             app.pending_question = None;
             let unsent = h.control.take_unsent();
-            let go_on = res.is_ok() && !h.was_stopped;
+            let go_on =
+                res.is_ok() && !h.was_stopped && h.outcome == crate::agent::TurnOutcome::Finished;
+            app.activity = None;
             app.active_model = h.client.spec.canonical_id();
             app.total_in_tokens = h.session.total_usage.input_tokens;
             app.total_out_tokens = h.session.total_usage.output_tokens;
@@ -2504,6 +2741,15 @@ fn run_tui_loop(
                 Event::Key(key) if key.kind == KeyEventKind::Press => {
                     handle_key(&mut app, key, &mut harness_slot, &mut worker_rx, config);
                 }
+                Event::Mouse(mouse) => match mouse.kind {
+                    MouseEventKind::ScrollUp => {
+                        app.scroll_chat(3);
+                    }
+                    MouseEventKind::ScrollDown => {
+                        app.scroll_chat(-3);
+                    }
+                    _ => {}
+                },
                 // Arrives whole, so a multi-line paste is not submitted at its first newline.
                 Event::Paste(text) if app.key_prompt.is_some() => {
                     if let Some(p) = app.key_prompt.as_mut().filter(|p| p.checking.is_none()) {
@@ -2538,12 +2784,13 @@ fn run_tui_loop(
             }
         }
     }
+    let mut saved_id = None;
     if let Some(h) = harness_slot {
-        if h.session.has_messages() {
-            let _ = h.session.save();
+        if h.session.has_messages() && h.session.save().is_ok() {
+            saved_id = Some(h.session.id.clone());
         }
     }
-    Ok(())
+    Ok(saved_id)
 }
 
 /// Switches now, or after the running turn.
@@ -2864,10 +3111,50 @@ fn handle_key(
                 let chosen = app
                     .filtered_models()
                     .get(app.model_picker_idx)
-                    .map(|m| m.alias.clone().unwrap_or_else(|| m.spec.clone()));
+                    .map(|m| m.alias.clone().unwrap_or_else(|| m.spec.clone()))
+                    .or_else(|| {
+                        let raw = app.model_filter.trim();
+                        raw.contains('/').then(|| raw.to_string())
+                    });
                 app.show_model_picker = false;
                 if let Some(target) = chosen {
                     switch_model(app, &target, harness_slot, config);
+                }
+            }
+            _ => {}
+        }
+        return;
+    }
+
+    if app.show_session_picker {
+        match key.code {
+            KeyCode::Esc => {
+                app.show_session_picker = false;
+            }
+            KeyCode::Up | KeyCode::Down | KeyCode::PageUp | KeyCode::PageDown => {
+                let len = app.filtered_sessions().len();
+                app.session_picker_idx = moved(app.session_picker_idx, key.code, len);
+            }
+            KeyCode::Backspace => {
+                app.session_filter.pop();
+                app.session_picker_idx = 0;
+            }
+            KeyCode::Char(c) => {
+                app.session_filter.push(c);
+                app.session_picker_idx = 0;
+            }
+            KeyCode::Enter => {
+                let chosen = app
+                    .filtered_sessions()
+                    .get(app.session_picker_idx)
+                    .map(|s| s.id.clone());
+                app.show_session_picker = false;
+                if let (Some(id), Some(h)) = (chosen, harness_slot.as_mut()) {
+                    let said = match app.change_session(h, &id) {
+                        Ok(()) => ChatEntry::System("Resumed selected session.".into()),
+                        Err(e) => ChatEntry::Error(format!("{e:#}")),
+                    };
+                    app.chat.push(said);
                 }
             }
             _ => {}
@@ -2991,16 +3278,10 @@ fn handle_key(
             app.recall = Some(Recall::default());
         }
         KeyCode::F(2) => {
-            app.catalog = config.all_models();
-            app.model_filter.clear();
-            app.model_picker_idx = 0;
-            app.show_model_picker = true;
+            app.open_model_picker(config);
         }
         KeyCode::Char('p') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-            app.catalog = config.all_models();
-            app.model_filter.clear();
-            app.model_picker_idx = 0;
-            app.show_model_picker = true;
+            app.open_model_picker(config);
         }
         KeyCode::Char('v') if key.modifiers.contains(KeyModifiers::CONTROL) => {
             app.attach("clipboard", crate::images::from_clipboard());
@@ -3041,11 +3322,14 @@ fn handle_key(
             };
         }
         KeyCode::PageUp => {
-            let most = app.max_scroll.get().min(u16::MAX.into()) as u16;
-            app.scroll_from_bottom = app.scroll_from_bottom.saturating_add(8).min(most);
+            app.scroll_chat(8);
         }
         KeyCode::PageDown => {
-            app.scroll_from_bottom = app.scroll_from_bottom.saturating_sub(8);
+            app.scroll_chat(-8);
+        }
+        KeyCode::End if app.scroll_from_bottom > 0 && (app.input.is_empty() || control) => {
+            app.scroll_from_bottom = 0;
+            app.scroll_anchor.set(None);
         }
         KeyCode::Up if app.history_idx.is_some() || !app.cursor_line(true) => {
             app.show_history(true);
@@ -3154,6 +3438,8 @@ fn submit(
             )));
         }
         app.turn_start = app.chat.len();
+        app.turn_start_in_tokens = h.session.total_usage.input_tokens;
+        app.turn_start_out_tokens = h.session.total_usage.output_tokens;
         app.chat.push(ChatEntry::User(line.clone()));
         app.busy = true;
         app.turn_started = Some(Instant::now());
@@ -3290,6 +3576,10 @@ fn handle_tui_slash(
             let Some(h) = harness_slot.as_mut() else {
                 return false;
             };
+            if arg.trim().is_empty() {
+                app.open_session_picker(&h.policy.canonical_root);
+                return false;
+            }
             let said = match app.change_session(h, arg) {
                 Ok(()) => ChatEntry::System("The session before this one is saved.".into()),
                 Err(e) => ChatEntry::Error(format!("{e:#}")),
@@ -3317,10 +3607,7 @@ fn handle_tui_slash(
             app.show_command_palette = true;
         }
         "/models" => {
-            app.catalog = config.all_models();
-            app.model_filter.clear();
-            app.model_picker_idx = 0;
-            app.show_model_picker = true;
+            app.open_model_picker(config);
         }
         "/login" => {
             let current = harness_slot.as_ref().map(|h| &h.client);
@@ -3348,7 +3635,7 @@ fn handle_tui_slash(
         }
         "/model" => {
             if arg.is_empty() {
-                app.show_model_picker = true;
+                app.open_model_picker(config);
             } else {
                 let (model, keep) = crate::repl::keeps_model(arg);
                 if let Err(e) = config.check_model(model) {
@@ -3377,6 +3664,78 @@ fn handle_tui_slash(
         }
     }
     false
+}
+
+/// Formats a tool call cleanly for the sidebar instead of dumping raw truncated JSON (`6d`).
+fn format_tool_detail(name: &str, args: &serde_json::Value, workspace: &Path) -> String {
+    let rel_path = |key: &str| {
+        args.get(key).and_then(|v| v.as_str()).map(|raw| {
+            let p = Path::new(raw);
+            p.strip_prefix(workspace).unwrap_or(p).display().to_string()
+        })
+    };
+    let clean = match name {
+        "read_file" | "write_file" | "edit_file" | "list_dir" => rel_path("path"),
+        "bash" | "task_start" => args
+            .get("command")
+            .and_then(|v| v.as_str())
+            .map(|c| c.lines().next().unwrap_or(c).trim().to_string()),
+        "grep_search" => args
+            .get("pattern")
+            .and_then(|v| v.as_str())
+            .map(|p| format!("/{p}/")),
+        "glob_files" => args
+            .get("pattern")
+            .and_then(|v| v.as_str())
+            .map(ToString::to_string),
+        "apply_patch" => Some("patch files".into()),
+        _ => None,
+    };
+    let raw = clean.unwrap_or_else(|| serde_json::to_string(args).unwrap_or_default());
+    if raw.chars().count() > 64 {
+        format!("{}…", raw.chars().take(63).collect::<String>())
+    } else {
+        raw
+    }
+}
+
+/// Compact inline action line rendered in the TUI chat for file-mutating tools (`6d`).
+fn format_inline_edit_action(
+    name: &str,
+    args: &serde_json::Value,
+    workspace: &Path,
+) -> Option<String> {
+    let rel = |raw: &str| {
+        let p = Path::new(raw);
+        p.strip_prefix(workspace).unwrap_or(p).display().to_string()
+    };
+    match name {
+        "edit_file" => {
+            let path = rel(args.get("path")?.as_str()?);
+            let old_lines = args
+                .get("old_string")
+                .and_then(|v| v.as_str())
+                .map(|s| s.lines().count())
+                .unwrap_or(0);
+            let new_lines = args
+                .get("new_string")
+                .and_then(|v| v.as_str())
+                .map(|s| s.lines().count())
+                .unwrap_or(0);
+            Some(format!("Edited {path} (+{new_lines} -{old_lines})"))
+        }
+        "write_file" => {
+            let path = rel(args.get("path")?.as_str()?);
+            let lines = args
+                .get("content")
+                .and_then(|v| v.as_str())
+                .map(|s| s.lines().count())
+                .unwrap_or(0);
+            Some(format!("Wrote {path} ({lines} lines)"))
+        }
+        "apply_patch" => Some("Applied patch to workspace files".into()),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -4235,5 +4594,86 @@ mod tests {
             harness.control.take_mode(),
             Some(PermissionMode::Interactive)
         );
+    }
+
+    #[test]
+    fn tui_ux_inline_edits_scroll_anchor_token_delta_and_pickers() {
+        let dir = TempDir::new().unwrap();
+        let (mut app, _harness) = small_app(&dir);
+        let config = HarnessConfig::default();
+
+        // 6d: File edits appear inline in chat and cleanly formatted in sidebar.
+        app.ingest_event(HarnessEvent::ToolCallRequested {
+            id: "c1".into(),
+            name: "edit_file".into(),
+            arguments: serde_json::json!({
+                "path": "src/lib.rs",
+                "old_string": "a\nb",
+                "new_string": "a\nb\nc"
+            }),
+        });
+        assert!(app
+            .chat
+            .iter()
+            .any(|e| e.text().contains("Edited src/lib.rs (+3 -2)")));
+        assert_eq!(app.tools_log.last().unwrap().detail, "src/lib.rs");
+
+        // 6g: Mid-turn total_in_tokens update doesn't zero out the TurnFinished delta, and retries dedup.
+        app.turn_start_in_tokens = 100;
+        app.turn_start_out_tokens = 20;
+        app.total_in_tokens = 250;
+        app.total_out_tokens = 80;
+        app.ingest_event(HarnessEvent::RetryScheduled {
+            attempt: 1,
+            wait_ms: 1000,
+            reason: "502".into(),
+        });
+        app.ingest_event(HarnessEvent::RetryScheduled {
+            attempt: 2,
+            wait_ms: 2000,
+            reason: "502".into(),
+        });
+        let retry_count = app
+            .chat
+            .iter()
+            .filter(|e| e.text().starts_with("Trying again"))
+            .count();
+        assert_eq!(retry_count, 1);
+        app.ingest_event(HarnessEvent::TurnFinished {
+            steps: 1,
+            usage: crate::llm::types::TokenUsage {
+                input_tokens: 250,
+                output_tokens: 80,
+                ..Default::default()
+            },
+            cost_usd: 0.0,
+            session_id: app.session_id.clone(),
+            answer: None,
+            outcome: crate::agent::TurnOutcome::Finished,
+        });
+        assert!(
+            app.status_message.contains("+150 in / +60 out tokens"),
+            "{}",
+            app.status_message
+        );
+
+        // 6e: Scrolled-up anchor stays fixed as streaming adds lines.
+        for i in 0..40 {
+            app.chat.push(ChatEntry::Assistant(format!("line {i}")));
+        }
+        let _ = drawn(&app, 100);
+        app.scroll_chat(10);
+        let anchor_before = app.scroll_anchor.get().unwrap();
+        app.streaming_text
+            .push_str("more\nstreaming\ntext\nlines\n");
+        let _ = drawn(&app, 100);
+        assert_eq!(app.scroll_anchor.get(), Some(anchor_before));
+        assert!(screen(&app).contains("More below"));
+
+        // 6j: Model picker clears stale filter & highlights active model.
+        app.model_filter = "stale".into();
+        app.open_model_picker(&config);
+        assert!(app.model_filter.is_empty());
+        assert!(app.show_model_picker);
     }
 }
