@@ -17,6 +17,256 @@ use anyhow::Result;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+/// Canonical built-in slash command entry shared across TUI, REPL, ACP, and CLI surfaces (`4i`).
+#[derive(Debug, Clone, Copy)]
+pub struct BuiltinCommand {
+    pub name: &'static str,
+    pub description: &'static str,
+    pub hint: Option<&'static str>,
+    pub acp: bool,
+}
+
+/// Single source of truth for Kestrel's built-in slash commands (`4i`).
+pub const BUILTIN_COMMANDS: &[BuiltinCommand] = &[
+    BuiltinCommand {
+        name: "undo",
+        description: "Take back the file changes of the last turn",
+        hint: None,
+        acp: true,
+    },
+    BuiltinCommand {
+        name: "redo",
+        description: "Bring back what was undone last",
+        hint: None,
+        acp: true,
+    },
+    BuiltinCommand {
+        name: "rewind",
+        description: "Go back to before one of your messages, with the files",
+        hint: Some("<number>, or nothing for a list"),
+        acp: true,
+    },
+    BuiltinCommand {
+        name: "fork",
+        description: "Keep a copy of the conversation as it is now",
+        hint: None,
+        acp: true,
+    },
+    BuiltinCommand {
+        name: "rename",
+        description: "Give this session a name",
+        hint: Some("<name>"),
+        acp: true,
+    },
+    BuiltinCommand {
+        name: "pin",
+        description: "Pin or unpin this session",
+        hint: Some("undo, or nothing"),
+        acp: true,
+    },
+    BuiltinCommand {
+        name: "archive",
+        description: "Archive this session",
+        hint: None,
+        acp: true,
+    },
+    BuiltinCommand {
+        name: "export",
+        description: "Write the conversation to a Markdown file in the project",
+        hint: Some("<file>, or nothing for a new one"),
+        acp: true,
+    },
+    BuiltinCommand {
+        name: "compact",
+        description: "Shorten the conversation for the model",
+        hint: Some("<what the summary has to keep>, or nothing"),
+        acp: true,
+    },
+    BuiltinCommand {
+        name: "tokens",
+        description: "Show the tokens used, and what fills the context",
+        hint: None,
+        acp: true,
+    },
+    BuiltinCommand {
+        name: "context",
+        description: "Show what fills the context window",
+        hint: None,
+        acp: true,
+    },
+    BuiltinCommand {
+        name: "diff",
+        description: "Show files changed by the last turn",
+        hint: None,
+        acp: true,
+    },
+    BuiltinCommand {
+        name: "plan",
+        description: "Show the current task plan",
+        hint: None,
+        acp: true,
+    },
+    BuiltinCommand {
+        name: "mode",
+        description: "Switch permission mode",
+        hint: Some("read-only | workspace-write | interactive"),
+        acp: true,
+    },
+    BuiltinCommand {
+        name: "tasks",
+        description: "List or stop background commands",
+        hint: Some("stop <number>, or nothing"),
+        acp: true,
+    },
+    BuiltinCommand {
+        name: "skills",
+        description: "List available skills",
+        hint: None,
+        acp: true,
+    },
+    BuiltinCommand {
+        name: "plugins",
+        description: "List installed plugins",
+        hint: None,
+        acp: true,
+    },
+    BuiltinCommand {
+        name: "agents",
+        description: "List the subagents that are set up",
+        hint: None,
+        acp: true,
+    },
+    BuiltinCommand {
+        name: "sessions",
+        description: "List or search saved sessions in this project",
+        hint: Some("<words>, or nothing"),
+        acp: true,
+    },
+    BuiltinCommand {
+        name: "memory",
+        description: "Show what Kestrel remembers between sessions",
+        hint: Some("delete <number>"),
+        acp: true,
+    },
+    BuiltinCommand {
+        name: "usage",
+        description: "Show what all sessions have used and cost",
+        hint: Some("<days>, 30 without a number"),
+        acp: true,
+    },
+    BuiltinCommand {
+        name: "limit",
+        description: "Stop when this session has cost that much",
+        hint: Some("<dollars>, or off"),
+        acp: true,
+    },
+    BuiltinCommand {
+        name: "add-dir",
+        description: "Work in another folder too",
+        hint: Some("<folder>, or nothing for a list"),
+        acp: true,
+    },
+    BuiltinCommand {
+        name: "remove-dir",
+        description: "Stop working in an added folder",
+        hint: Some("<folder>"),
+        acp: true,
+    },
+    BuiltinCommand {
+        name: "thinking",
+        description: "How much the model thinks before it answers",
+        hint: Some("low, medium, high, xhigh, max or default"),
+        acp: true,
+    },
+    // Terminal / surface-only commands (recognized so ACP/headless don't leak them to the LLM):
+    BuiltinCommand {
+        name: "help",
+        description: "Show available commands",
+        hint: None,
+        acp: false,
+    },
+    BuiltinCommand {
+        name: "clear",
+        description: "Start a fresh session",
+        hint: None,
+        acp: false,
+    },
+    BuiltinCommand {
+        name: "quit",
+        description: "Exit Kestrel",
+        hint: None,
+        acp: false,
+    },
+    BuiltinCommand {
+        name: "exit",
+        description: "Exit Kestrel",
+        hint: None,
+        acp: false,
+    },
+    BuiltinCommand {
+        name: "stop",
+        description: "Stop the running turn",
+        hint: None,
+        acp: false,
+    },
+    BuiltinCommand {
+        name: "resume",
+        description: "Resume an earlier session",
+        hint: Some("<session>"),
+        acp: false,
+    },
+    BuiltinCommand {
+        name: "model",
+        description: "Switch the active model",
+        hint: Some("<model>"),
+        acp: false,
+    },
+    BuiltinCommand {
+        name: "models",
+        description: "List or manage models",
+        hint: None,
+        acp: false,
+    },
+    BuiltinCommand {
+        name: "login",
+        description: "Save an API key for a provider",
+        hint: Some("<provider>"),
+        acp: false,
+    },
+    BuiltinCommand {
+        name: "edit",
+        description: "Compose a prompt in your external editor",
+        hint: None,
+        acp: false,
+    },
+    BuiltinCommand {
+        name: "copy",
+        description: "Copy the last reply to clipboard",
+        hint: None,
+        acp: false,
+    },
+    BuiltinCommand {
+        name: "theme",
+        description: "Change the terminal color theme",
+        hint: Some("auto | dark | light"),
+        acp: false,
+    },
+    BuiltinCommand {
+        name: "image",
+        description: "Attach an image file",
+        hint: Some("<path>"),
+        acp: false,
+    },
+];
+
+/// Looks up a built-in slash command (with or without leading `/`).
+pub fn lookup_builtin(cmd: &str) -> Option<&'static BuiltinCommand> {
+    let bare = cmd.trim().trim_start_matches('/');
+    BUILTIN_COMMANDS
+        .iter()
+        .find(|c| c.name.eq_ignore_ascii_case(bare))
+}
+
 /// The numbers that a turn changes, as of its last step.
 #[derive(Debug, Default, Clone)]
 pub(crate) struct Usage {
@@ -148,7 +398,7 @@ impl Watch {
 }
 
 /// Lists the background tasks with their last lines, or stops one.
-fn tasks(tasks: &BackgroundTaskManager, arg: &str) -> Result<String> {
+pub(crate) fn tasks(tasks: &BackgroundTaskManager, arg: &str) -> Result<String> {
     let mut all = tasks.list();
     all.sort_by(|a, b| (a.started_at, &a.id).cmp(&(b.started_at, &b.id)));
     let mut words = arg.split_whitespace();
@@ -224,9 +474,14 @@ pub(crate) fn run(
 ) -> Option<Result<String>> {
     let sub = arg.split_whitespace().next();
     Some(match command {
-        "/plan" | "/diff" | "/tokens" | "/usage" | "/tasks" | "/memory" => {
+        "/plan" | "/diff" | "/tokens" | "/context" | "/usage" | "/tasks" | "/memory" => {
             harness.note_usage();
-            return Watch::new(harness).run(command, arg);
+            let mapped = if command == "/context" {
+                "/tokens"
+            } else {
+                command
+            };
+            return Watch::new(harness).run(mapped, arg);
         }
         "/skills" => Ok(skills(harness)),
         "/plugins" => Ok(plugins(harness)),
@@ -258,7 +513,7 @@ pub(crate) fn run(
     })
 }
 
-fn plan(plan: &[PlanStep]) -> String {
+pub(crate) fn plan(plan: &[PlanStep]) -> String {
     if plan.is_empty() {
         return "There is no plan at the moment.".into();
     }
@@ -267,14 +522,14 @@ fn plan(plan: &[PlanStep]) -> String {
     steps.collect::<Vec<_>>().join("\n")
 }
 
-fn changes(checkpoints: &CheckpointManager) -> String {
+pub(crate) fn changes(checkpoints: &CheckpointManager) -> String {
     match checkpoints.changes_of_last_turn() {
         changes if changes.is_empty() => "The last turn changed no files.".into(),
         changes => visible(&changes.join("\n\n")),
     }
 }
 
-fn skills(harness: &AgentHarness) -> String {
+pub(crate) fn skills(harness: &AgentHarness) -> String {
     if harness.skills.is_empty() {
         return "No SKILL.md skills discovered.".into();
     }
@@ -285,7 +540,7 @@ fn skills(harness: &AgentHarness) -> String {
     lines.collect::<Vec<_>>().join("\n")
 }
 
-fn plugins(harness: &AgentHarness) -> String {
+pub(crate) fn plugins(harness: &AgentHarness) -> String {
     if harness.plugins.is_empty() {
         return "No plugins installed.".into();
     }
@@ -307,7 +562,7 @@ fn plugins(harness: &AgentHarness) -> String {
     lines.collect::<Vec<_>>().join("\n")
 }
 
-fn sessions(harness: &AgentHarness, words: &str) -> Result<String> {
+pub(crate) fn sessions(harness: &AgentHarness, words: &str) -> Result<String> {
     let root = &harness.policy.workspace_root;
     if !words.is_empty() {
         let found = crate::session::search_list(root, words)?;
@@ -416,7 +671,7 @@ fn pin(harness: &mut AgentHarness, choice: &str) -> Result<String> {
     })
 }
 
-fn archive(harness: &mut AgentHarness, choice: &str) -> Result<String> {
+pub(crate) fn archive(harness: &mut AgentHarness, choice: &str) -> Result<String> {
     let title = visible(&harness.archive_session(choice, true)?);
     Ok(format!(
         "Archived: {title}. /sessions no longer lists it, but `kestrel sessions archived` does. The \
@@ -485,7 +740,7 @@ fn allowed(mode: PermissionMode) -> std::result::Result<(), String> {
         .ok_or_else(|| rules.refuse(&what()))
 }
 
-fn set_mode(harness: &mut AgentHarness, arg: &str) -> String {
+pub(crate) fn set_mode(harness: &mut AgentHarness, arg: &str) -> String {
     let Some(mode) = mode_named(arg) else {
         return MODE_USAGE.into();
     };

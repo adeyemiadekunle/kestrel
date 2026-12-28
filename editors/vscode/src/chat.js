@@ -103,12 +103,23 @@ class Chat extends EventEmitter {
   }
 
   /**
-   * Sends a message, or keeps it for after the running turn. `attached` are files, as
+   * Sends a message, steering the running turn when busy (unless `queue` is set or files are
+   * attached, or an older Kestrel does not support `_kestrel/steer`). `attached` are files, as
    * `{ path }`, parts of files, as `{ path, lines, text }`, and images, as `{ image, type }`.
    */
-  async send(text, attached = []) {
+  async send(text, attached = [], { queue = false } = {}) {
     const message = { text, attached };
     if (this.isBusy) {
+      if (!queue && !this.isAsking && attached.length === 0 && text.trim()) {
+        const res = await this.connection
+          .request("_kestrel/steer", { sessionId: this.id, text })
+          .catch(() => null);
+        if (res?.steered) {
+          this._add({ kind: "user", text, attached: [] });
+          this.emit("state");
+          return;
+        }
+      }
       this.queue.push(message);
       this.emit("state");
       return;

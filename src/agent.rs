@@ -1177,6 +1177,24 @@ impl AgentHarness {
         self.reports = Default::default();
     }
 
+    /// Applies updated configuration settings to a live harness (`4e`) so callers (CLI, SDK,
+    /// Desktop) do not have to mutate internal fields directly.
+    pub fn apply_settings(&mut self, config: &crate::config::HarnessConfig) {
+        let managed = crate::managed::rules();
+        self.config.max_steps = config.max_steps;
+        self.config.max_cost_usd = managed.cost(config.max_cost_usd);
+        self.config.compact_at_tokens = config.compact_at_tokens;
+        self.config.line_numbers = config.line_numbers;
+        self.config.cached_summaries = config.cached_summaries;
+        self.config.verify = config.verify;
+        self.config.verify_command = config.verify_command.clone();
+        self.config.stream = config.stream;
+        self.policy.sandbox_mode = managed.sandbox(config.sandbox_mode);
+        self.policy.file_rules = crate::file_rules::FileRules::managed();
+        self.policy.use_config(config);
+        self.set_harness_config(config.clone());
+    }
+
     /// Marks a turn as running. What a subagent does is reported as a part of the call that started
     /// it, which its signal knows already.
     fn start_turn(&self) -> crate::turn::RunningTurn {

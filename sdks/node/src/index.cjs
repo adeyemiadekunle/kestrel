@@ -208,6 +208,12 @@ class KestrelClient {
       return;
     }
 
+    // 3b. An approval request from Kestrel in interactive mode
+    if (msg.method === "approval.ask" && msg.id !== undefined) {
+      this._dispatchApproval(msg.id, msg.params || {}).catch(() => {});
+      return;
+    }
+
     // 4. Response to a client RPC request
     if (msg.id !== undefined && this._pending.has(msg.id)) {
       const entry = this._pending.get(msg.id);
@@ -272,6 +278,27 @@ class KestrelClient {
     this._writeJson({ jsonrpc: "2.0", id: reqId, result });
   }
 
+  async _dispatchApproval(reqId, params) {
+    let result = { decision: "deny" };
+    try {
+      const reply = await this.options.onApproval?.(params);
+      if (typeof reply === "boolean") {
+        result = { decision: reply ? "allow_once" : "deny" };
+      } else if (typeof reply === "string") {
+        result = { decision: reply };
+      } else if (reply && typeof reply === "object") {
+        result = {
+          decision: reply.decision ?? (reply.approved ? "allow_once" : "deny"),
+          ...(reply.note ? { note: String(reply.note) } : {}),
+        };
+      }
+    } catch (err) {
+      const why = err instanceof Error ? err.stack : String(err);
+      process.emitWarning(`onApproval failed, denying action: ${why}`);
+    }
+    this._writeJson({ jsonrpc: "2.0", id: reqId, result });
+  }
+
   rpc(method, params = {}) {
     if (!this._proc) this._start();
     const id = this._nextId++;
@@ -303,9 +330,11 @@ class KestrelClient {
     try {
       return await this.rpc("session.prompt", {
         prompt: promptText,
+        images: opts.images,
         expand_commands: opts.expandCommands ?? true,
         queue: opts.queue ?? false,
         questions: this._takesQuestions(),
+        approvals: this._takesApprovals(),
         schema: opts.schema,
       });
     } finally {
@@ -315,6 +344,10 @@ class KestrelClient {
 
   _takesQuestions() {
     return typeof this.options.onQuestion === "function";
+  }
+
+  _takesApprovals() {
+    return typeof this.options.onApproval === "function";
   }
 
   async steer(message) {
@@ -348,8 +381,10 @@ class KestrelClient {
     const off = this.onEvent((ev) => push(ev));
     const reqPromise = this.rpc("session.prompt", {
       prompt: promptText,
+      images: opts.images,
       expand_commands: opts.expandCommands ?? true,
       questions: this._takesQuestions(),
+      approvals: this._takesApprovals(),
       schema: opts.schema,
     }).then(
       (res) => {
@@ -413,6 +448,18 @@ class KestrelClient {
 
   async switchModel(model, opts = {}) {
     return this.rpc("session.switch_model", { model, queue: opts.queue ?? false });
+  }
+
+  async setMode(mode) {
+    return this.rpc("session.set_mode", { mode });
+  }
+
+  async listTasks() {
+    return this.rpc("tasks.list", {}).then((r) => r.tasks || []);
+  }
+
+  async stopTask(id) {
+    return (await this.rpc("tasks.stop", { id })).task;
   }
 
   async setMaxCost(usd) {
@@ -641,9 +688,14 @@ class KestrelHttpClient {
   prompt(promptText, opts = {}) {
     return this._json("POST", "/v1/prompt", {
       prompt: promptText,
+      images: opts.images,
       expand_commands: opts.expandCommands ?? true,
       schema: opts.schema,
     });
+  }
+
+  stop() {
+    return this._json("POST", "/v1/stop").then((r) => Boolean(r.stopped));
   }
 
   execCode(code, opts = {}) {

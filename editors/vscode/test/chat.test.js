@@ -216,7 +216,7 @@ test("a question for permission keeps all that Kestrel says", () => {
   assert.equal(heading, "run command `ls`");
 });
 
-test("a turn can be stopped, and messages wait for its end", async (t) => {
+test("a turn can be stopped, steered mid-turn, and messages can wait for its end", async (t) => {
   let release;
   const held = new Promise((resolve) => (release = resolve));
   const { chat, asked } = await chatWith(t, async (_, n) => {
@@ -225,16 +225,38 @@ test("a turn can be stopped, and messages wait for its end", async (t) => {
   });
   await chat.start();
   const first = chat.send("first");
-  await chat.send("second");
-  await chat.send("third");
+  await chat.send("second", [], { queue: true });
+  await chat.send("third", [], { queue: true });
   chat.dropQueued(1);
   assert.deepEqual(chat.queue.map(({ text }) => text), ["second"]);
   release();
   await first;
   assert.deepEqual(chat.items.map(({ text }) => text), ["first", "Answer 0", "second", "Answer 1"]);
 
+  // Mid-turn send steers the running turn instead of waiting until it finishes.
+  let releaseTool;
+  const heldTool = new Promise((resolve) => (releaseTool = resolve));
+  const { chat: steerChat, asked: steerAsked } = await chatWith(t, async (_, n) => {
+    if (n === 0) {
+      await heldTool;
+      return call("read_file", { path: "missing.txt" });
+    }
+    return { content: "Steered done" };
+  });
+  await steerChat.start();
+  const steeringTurn = steerChat.send("start work");
+  while (steerAsked.length === 0) await new Promise((r) => setTimeout(r, 10));
+  await steerChat.send("switch focus now");
+  assert.deepEqual(steerChat.queue, []);
+  releaseTool();
+  await steeringTurn;
+  assert.ok(
+    JSON.stringify(steerAsked.at(-1).messages).includes("switch focus now"),
+    JSON.stringify(steerAsked.at(-1).messages),
+  );
+
   const turn = chat.send("fourth");
-  await chat.send("fifth");
+  await chat.send("fifth", [], { queue: true });
   assert.deepEqual(chat.stop().map(({ text }) => text), ["fifth"]);
   await turn;
   assert.equal(chat.isBusy, false);

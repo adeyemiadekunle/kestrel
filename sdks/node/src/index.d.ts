@@ -35,10 +35,48 @@ export interface KestrelConnectOptions {
     question: Question
   ) => string | null | undefined | Promise<string | null | undefined>;
   /**
+   * Lets your program approve or deny side-effecting actions when Kestrel runs in interactive mode.
+   * Return a boolean, a decision string (`"allow_once" | "always_session" | "always_save" | "deny"`),
+   * or `{ decision, note? }`.
+   */
+  onApproval?: (
+    request: ApprovalRequest
+  ) => ApprovalReply | Promise<ApprovalReply>;
+  /**
    * Is called when a background command of the model has ended by itself, which can be long after
    * the prompt. The model hears of it with the next prompt.
    */
   onTaskEnd?: (task: EndedTask) => void | Promise<void>;
+}
+
+export interface ApprovalRequest {
+  action: string;
+  can_save: boolean;
+}
+
+export type ApprovalDecision = "allow_once" | "always_session" | "always_save" | "deny";
+
+export type ApprovalReply =
+  | boolean
+  | ApprovalDecision
+  | { decision?: ApprovalDecision; approved?: boolean; note?: string };
+
+export interface PromptImage {
+  media_type: string;
+  data_base64: string;
+}
+
+export interface TaskSummary {
+  id: string;
+  label: string | null;
+  command: string;
+  pid: number;
+  state: "running" | "completed" | "stopped";
+  exit_code: number | null;
+  log_path: string;
+  started_at: number;
+  finished_at: number | null;
+  buffered_lines: number;
 }
 
 /** A background command that has ended. */
@@ -301,6 +339,7 @@ export class KestrelClient {
     promptText: string,
     opts?: {
       onEvent?: (event: Record<string, unknown>) => void;
+      images?: PromptImage[];
       expandCommands?: boolean;
       /**
        * While another turn runs, wait for it instead of failing. The prompt is dropped if that
@@ -317,7 +356,7 @@ export class KestrelClient {
   stop(): Promise<boolean>;
   streamPrompt(
     promptText: string,
-    opts?: { expandCommands?: boolean; schema?: Record<string, unknown> }
+    opts?: { images?: PromptImage[]; expandCommands?: boolean; schema?: Record<string, unknown> }
   ): AsyncGenerator<Record<string, unknown>, void, unknown>;
   execCode(code: string, opts?: { dryRun?: boolean; atomic?: boolean }): Promise<CodeExecResult>;
   registerTool(
@@ -326,6 +365,12 @@ export class KestrelClient {
   ): Promise<{ registered: string; read_only: boolean }>;
   /** With `queue`, waits for the running turn to end instead of failing. */
   switchModel(model: string, opts?: { queue?: boolean }): Promise<{ model: string; context_window: number; base_url: string | null }>;
+  /** Changes the session permission mode (`read-only`, `workspace-write`, or `interactive`). */
+  setMode(mode: PermissionMode): Promise<{ permission_mode: PermissionMode; label: string }>;
+  /** Lists running and finished background commands. */
+  listTasks(): Promise<TaskSummary[]>;
+  /** Stops a running background command by its ID. */
+  stopTask(id: string): Promise<TaskSummary>;
   /**
    * Changes what the session may cost in total, or removes the limit with `null`. This is how to go
    * on after `spending_limit`. It fails while a turn runs.
@@ -413,7 +458,11 @@ export class KestrelHttpClient {
   usageReport(opts?: { days?: number; onlyHere?: boolean }): Promise<UsageReport>;
   /** As in `KestrelClient`, but it waits for a prompt: the daemon does one thing at a time. */
   suggest(cursor: Cursor): Promise<Suggestion>;
-  prompt(promptText: string, opts?: { expandCommands?: boolean; schema?: Record<string, unknown> }): Promise<PromptResult>;
+  prompt(
+    promptText: string,
+    opts?: { images?: PromptImage[]; expandCommands?: boolean; schema?: Record<string, unknown> }
+  ): Promise<PromptResult>;
+  stop(): Promise<boolean>;
   execCode(code: string, opts?: { dryRun?: boolean; atomic?: boolean }): Promise<CodeExecResult>;
   repoMap(opts?: { query?: string; maxTokens?: number }): Promise<string>;
 }

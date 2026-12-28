@@ -320,6 +320,16 @@ impl Server {
                 let root = &self.session(params)?.view.root;
                 Ok(json!({ "messages": Session::written_before(root, "") }))
             }
+            "_kestrel/steer" => {
+                let session = self.session(params)?;
+                let message = params
+                    .get("text")
+                    .or_else(|| params.get("message"))
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| (INVALID_PARAMS, "`text` is missing".to_string()))?;
+                let steered = !message.trim().is_empty() && session.control.steer(message);
+                Ok(json!({ "steered": steered }))
+            }
             "session/close" => {
                 let id = text(params, "sessionId")?;
                 if let Some(session) = self.sessions.lock().unwrap().remove(id) {
@@ -453,78 +463,29 @@ impl Server {
         let Some(harness) = harness.as_ref() else {
             return;
         };
-        let mut commands = vec![
-            json!({ "name": "undo", "description": "Take back the file changes of the last turn" }),
-            json!({ "name": "redo", "description": "Bring back what was undone last" }),
-            json!({
-                "name": "rewind",
-                "description": "Go back to before one of your messages, with the files",
-                "input": { "hint": "<number>, or nothing for a list" },
-            }),
-            json!({ "name": "fork", "description": "Keep a copy of the conversation as it is now" }),
-            json!({
-                "name": "rename",
-                "description": "Give this session a name",
-                "input": { "hint": "<name>" },
-            }),
-            json!({
-                "name": "export",
-                "description": "Write the conversation to a Markdown file in the project",
-                "input": { "hint": "<file>, or nothing for a new one" },
-            }),
-            json!({
-                "name": "compact",
-                "description": "Shorten the conversation for the model",
-                "input": { "hint": "<what the summary has to keep>, or nothing" },
-            }),
-            json!({ "name": "tokens", "description": "Show the tokens used, and what fills the context" }),
-            json!({ "name": "agents", "description": "List the subagents that are set up" }),
-            json!({
-                "name": "memory",
-                "description": "Show what Kestrel remembers between sessions",
-                "input": { "hint": "delete <number>" },
-            }),
-            json!({
-                "name": "usage",
-                "description": "Show what all sessions have used and cost",
-                "input": { "hint": "<days>, 30 without a number" },
-            }),
-            json!({
-                "name": "limit",
-                "description": "Stop when this session has cost that much",
-                "input": { "hint": "<dollars>, or off" },
-            }),
-            json!({
-                "name": "add-dir",
-                "description": "Work in another folder too",
-                "input": { "hint": "<folder>, or nothing for a list" },
-            }),
-            json!({
-                "name": "thinking",
-                "description": "How much the model thinks before it answers",
-                "input": { "hint": "low, medium, high, xhigh, max or default" },
-            }),
-        ];
+        let mut commands: Vec<Value> = crate::session_commands::BUILTIN_COMMANDS
+            .iter()
+            .filter(|c| c.acp)
+            .map(|c| {
+                let mut item = json!({
+                    "name": c.name,
+                    "description": c.description,
+                });
+                if let Some(hint) = c.hint {
+                    item["input"] = json!({ "hint": hint });
+                }
+                item
+            })
+            .collect();
         let known = harness.commands.list();
         let known = known.iter().map(|c| (&c.name, &c.description));
         let skills = harness.skills.list();
         let skills = skills.iter().map(|s| (&s.meta.name, &s.meta.description));
-        let mut seen = HashSet::from([
-            "undo".to_string(),
-            "rewind".to_string(),
-            "fork".to_string(),
-            "rename".to_string(),
-            "export".to_string(),
-            "redo".to_string(),
-            "compact".to_string(),
-            "tokens".to_string(),
-            "agents".to_string(),
-            "memory".to_string(),
-            "usage".to_string(),
-            "limit".to_string(),
-            "thinking".to_string(),
-            "add-dir".to_string(),
-        ]);
+        let mut seen: HashSet<String> = crate::session_commands::BUILTIN_COMMANDS
+            .iter()
+            .filter(|c| c.acp)
+            .map(|c| c.name.to_string())
+            .collect();
         for (name, description) in known.chain(skills) {
             if seen.insert(name.to_ascii_lowercase()) {
                 commands.push(json!({
@@ -705,103 +666,120 @@ impl Server {
             usage: harness.usage_now.clone(),
         };
         let command = line.trim();
-        let argument = |name: &str| {
-            let arg = command.strip_prefix(name)?;
-            (arg.is_empty() || arg.starts_with(char::is_whitespace)).then_some(arg)
-        };
-        let (memory, limit) = (argument("/memory"), argument("/limit"));
-        let thinking = argument("/thinking");
-        let (rewind, rename) = (argument("/rewind"), argument("/rename"));
-        let (export, usage) = (argument("/export"), argument("/usage"));
-        let (compact, folder) = (argument("/compact"), argument("/add-dir"));
-        let left = argument("/remove-dir");
-        let own = memory.is_some()
-            || rewind.is_some()
-            || rename.is_some()
-            || export.is_some()
-            || usage.is_some()
-            || limit.is_some()
-            || thinking.is_some()
-            || compact.is_some()
-            || folder.is_some()
-            || left.is_some()
-            || matches!(command, "/undo" | "/redo" | "/fork" | "/tokens" | "/agents");
+        let first_word = command.split_whitespace().next().unwrap_or("");
+        let rest_arg = command[first_word.len()..].trim();
+        let builtin = first_word
+            .starts_with('/')
+            .then(|| crate::session_commands::lookup_builtin(first_word))
+            .flatten();
+        let own = builtin.is_some();
         let result = match command {
             _ if own => {
+                let builtin = builtin.unwrap();
                 let turn = harness.control.run();
                 let _turn = crate::turn::join(Some(turn.signal.clone()));
                 harness.was_stopped = false;
-                let said = match command {
-                    _ if memory.is_some() => {
-                        crate::session_commands::memory(&harness.memory, memory.unwrap_or_default())
-                    }
-                    _ if usage.is_some() => crate::usage::command(usage.unwrap_or_default())
-                        .map(|said| fenced(&said, "")),
-                    _ if limit.is_some() => {
-                        crate::session_commands::limit(harness, limit.unwrap_or_default().trim())
-                    }
-                    _ if folder.is_some() => {
-                        crate::session_commands::add_folder(harness, folder.unwrap_or_default())
-                    }
-                    _ if left.is_some() => {
-                        crate::session_commands::remove_folder(harness, left.unwrap_or_default())
-                    }
-                    _ if thinking.is_some() => {
-                        let level = thinking.unwrap_or_default().trim();
-                        let said = crate::session_commands::thinking(harness, level);
-                        let options = config_options(harness, &session.config);
-                        self.wire.update(&id, json!({ "sessionUpdate": "config_option_update", "configOptions": options }));
-                        said
-                    }
-                    _ if rewind.is_some() => {
-                        let arg = rewind.unwrap_or_default();
-                        crate::session_commands::rewind(harness, arg).map(|(said, text)| {
-                            view.show_plan(harness);
-                            match text {
-                                Some(text) => format!(
-                                    "{said}\n\nYour editor may still show what came after it. The \
-                                     message was:\n\n{}",
-                                    fenced(&text, "")
-                                ),
-                                // A list in the plain text of a terminal.
-                                None => fenced(&said, ""),
-                            }
-                        })
-                    }
-                    _ if rename.is_some() => {
-                        let name = rename.unwrap_or_default().trim();
-                        let said = crate::session_commands::rename(harness, name);
-                        let title = harness.session.title();
-                        self.wire.update(
-                            &id,
-                            json!({ "sessionUpdate": "session_info_update", "title": title }),
-                        );
-                        said
-                    }
-                    _ if export.is_some() => {
-                        crate::session_commands::export(harness, export.unwrap_or_default().trim())
-                    }
-                    "/fork" => crate::session_commands::fork(harness),
-                    "/agents" => Ok(fenced(&crate::session_commands::agents(harness), "")),
-                    "/tokens" => Ok(fenced(&harness.usage().text(), "")),
-                    "/undo" => harness.undo().map(|undone| {
-                        let note = undone.note().map(|note| format!(" {note}"));
-                        match undone.restored.len() {
-                            0 => "Nothing to undo.".to_string(),
-                            n => format!(
-                                "Took back the changes to {n} file(s).{}",
-                                note.unwrap_or_default()
-                            ),
+                let said = if !builtin.acp {
+                    Ok(format!(
+                        "`/{}` is a terminal-only command and is handled through your editor UI here.",
+                        builtin.name
+                    ))
+                } else {
+                    match builtin.name {
+                        "memory" => crate::session_commands::memory(&harness.memory, rest_arg),
+                        "usage" => crate::usage::command(rest_arg).map(|said| fenced(&said, "")),
+                        "limit" => crate::session_commands::limit(harness, rest_arg),
+                        "add-dir" => crate::session_commands::add_folder(harness, rest_arg),
+                        "remove-dir" => crate::session_commands::remove_folder(harness, rest_arg),
+                        "thinking" => {
+                            let said = crate::session_commands::thinking(harness, rest_arg);
+                            let options = config_options(harness, &session.config);
+                            self.wire.update(
+                                &id,
+                                json!({ "sessionUpdate": "config_option_update", "configOptions": options }),
+                            );
+                            said
                         }
-                    }),
-                    "/redo" => harness.redo().map(|files| match files.len() {
-                        0 => "Nothing to redo.".to_string(),
-                        n => format!("Brought back the changes to {n} file(s)."),
-                    }),
-                    _ => {
-                        let focus = compact.map(str::trim).filter(|focus| !focus.is_empty());
-                        let sizes = harness.compact_about(0, focus);
-                        sizes.map(crate::session_commands::compacted)
+                        "mode" => {
+                            let said = crate::session_commands::set_mode(harness, rest_arg);
+                            let options = config_options(harness, &session.config);
+                            self.wire.update(
+                                &id,
+                                json!({ "sessionUpdate": "config_option_update", "configOptions": options }),
+                            );
+                            Ok(said)
+                        }
+                        "tasks" => crate::session_commands::tasks(&harness.tasks, rest_arg)
+                            .map(|said| fenced(&said, "")),
+                        "plan" => Ok(fenced(
+                            &crate::session_commands::plan(&harness.plan.lock().unwrap()),
+                            "",
+                        )),
+                        "diff" => Ok(fenced(
+                            &crate::session_commands::changes(&harness.checkpoints),
+                            "diff",
+                        )),
+                        "skills" => Ok(fenced(&crate::session_commands::skills(harness), "")),
+                        "plugins" => Ok(fenced(&crate::session_commands::plugins(harness), "")),
+                        "sessions" => crate::session_commands::sessions(harness, rest_arg)
+                            .map(|said| fenced(&said, "")),
+                        "pin" => {
+                            let on = rest_arg != "undo";
+                            harness.pin_session("", on).map(|title| {
+                                if on {
+                                    format!("Pinned: {title}")
+                                } else {
+                                    format!("No longer pinned: {title}")
+                                }
+                            })
+                        }
+                        "archive" => crate::session_commands::archive(harness, rest_arg),
+                        "rewind" => {
+                            crate::session_commands::rewind(harness, rest_arg).map(|(said, text)| {
+                                view.show_plan(harness);
+                                match text {
+                                    Some(text) => format!(
+                                        "{said}\n\nYour editor may still show what came after it. The \
+                                         message was:\n\n{}",
+                                        fenced(&text, "")
+                                    ),
+                                    // A list in the plain text of a terminal.
+                                    None => fenced(&said, ""),
+                                }
+                            })
+                        }
+                        "rename" => {
+                            let said = crate::session_commands::rename(harness, rest_arg);
+                            let title = harness.session.title();
+                            self.wire.update(
+                                &id,
+                                json!({ "sessionUpdate": "session_info_update", "title": title }),
+                            );
+                            said
+                        }
+                        "export" => crate::session_commands::export(harness, rest_arg),
+                        "fork" => crate::session_commands::fork(harness),
+                        "agents" => Ok(fenced(&crate::session_commands::agents(harness), "")),
+                        "tokens" | "context" => Ok(fenced(&harness.usage().text(), "")),
+                        "undo" => harness.undo().map(|undone| {
+                            let note = undone.note().map(|note| format!(" {note}"));
+                            match undone.restored.len() {
+                                0 => "Nothing to undo.".to_string(),
+                                n => format!(
+                                    "Took back the changes to {n} file(s).{}",
+                                    note.unwrap_or_default()
+                                ),
+                            }
+                        }),
+                        "redo" => harness.redo().map(|files| match files.len() {
+                            0 => "Nothing to redo.".to_string(),
+                            n => format!("Brought back the changes to {n} file(s)."),
+                        }),
+                        _ => {
+                            let focus = (!rest_arg.is_empty()).then_some(rest_arg);
+                            let sizes = harness.compact_about(0, focus);
+                            sizes.map(crate::session_commands::compacted)
+                        }
                     }
                 };
                 harness.was_stopped = said.is_err() && turn.signal.is_stopped();

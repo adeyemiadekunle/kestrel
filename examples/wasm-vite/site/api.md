@@ -28,9 +28,10 @@ A `?` marks what you can leave out.
 
 | Method | Parameters | Result |
 |---|---|---|
-| `session.prompt` | `prompt`, `expand_commands?` (default true: a `/command` stands for its text), `queue?` (wait for the running turn instead of failing), `questions?` (the model and MCP servers [can ask you](#questions)), `schema?` (the answer has to be [JSON that fits it](#answers-as-json)) | `reply`, `answer` (with a `schema`), `stopped`, `outcome` (as in [`turn_finished`](#events)), `usage`, `estimated_cost_usd`, `turns_completed`, `session_id`, `unsent` (messages that the model never saw) |
+| `session.prompt` | `prompt`, `images?` (list of `{"media_type", "data_base64"}`), `expand_commands?` (default true: a `/command` stands for its text), `queue?` (wait for the running turn instead of failing), `questions?` (the model and MCP servers [can ask you](#questions)), `approvals?` (Kestrel asks your program via `approval.ask` before commands or edits in interactive mode), `schema?` (the answer has to be [JSON that fits it](#answers-as-json)) | `reply`, `answer` (with a `schema`), `stopped`, `outcome` (as in [`turn_finished`](#events)), `usage`, `estimated_cost_usd`, `turns_completed`, `session_id`, `unsent` (messages that the model never saw) |
 | `session.steer` | `message`, for the running turn | `accepted` |
 | `session.stop` | | `stopped`: whether a turn was running |
+| `session.set_mode` | `mode`: `read-only`, `workspace-write`, or `interactive` | `permission_mode`, `label` |
 | `session.switch_model` | `model`, `base_url?`, `api_key?`, `queue?` | `model`, `context_window`, `base_url` |
 | `session.set_max_cost` | `max_cost_usd`: what the whole session may cost, or null for no limit | `max_cost_usd` |
 | `session.set_thinking` | `level`: `low`, `medium`, `high`, `xhigh`, `max`, or null for what the settings say | `level`: what the model really gets, `levels`: those it has |
@@ -60,6 +61,8 @@ A `?` marks what you can leave out.
 | `harness.info` | | `version`, `session_id`, `model`, `permission_mode`, `workspace`, `administrator_rules` (one line for each), and from version 0.11.0 on `reports_to` (where [reports](https://github.com/kunemi-group/kestrel#reports-for-your-company) go, or `null`) |
 | `models.list` | `provider?` | `models` |
 | `session.list` | `query?`: words that were said, `archived?`: only the archived ones, from version 0.11.0 on | `sessions`: the saved ones, each with `session_id`, `title`, `model`, `turns_completed`, `modified`, `is_copy`, `excerpt`, and from version 0.11.0 on `pinned` and `archived` |
+| `tasks.list` | | `tasks`: running and finished background commands |
+| `tasks.stop` | `id` | `task`: the stopped background command |
 | `usage.report` | `days?` (default 30, up to 366), `here?`: only this project | `total`, `sessions`, and `by_model`, `by_project` and `by_day` with a `name`, `requests`, tokens and `cost_usd` |
 | `code.suggest` | `before`, `after?`: the text of the file on both sides of the cursor, `path?`, `others?`: parts of other files as `{"path", "text"}` | `text` to insert, or null, `cost_usd`, `model`. From version 0.11.0 on. It needs a [`suggestion_model`](../docs/#suggestions-while-you-type), and does not wait for a running turn |
 | `skills.list` | `query?` | `skills` |
@@ -127,6 +130,8 @@ An MCP server can also ask while one of its tools runs, for example which accoun
 
 If the turn is stopped, the question is void. Without `questions`, and always over HTTP, the model decides by itself.
 
+With `"approvals": true` in a `session.prompt`, Kestrel sends `approval.ask` with `{"action", "can_save"}` whenever a command, write, or external tool needs approval. Answer with `{"decision": "allow_once" | "always_session" | "always_save" | "deny", "note?": "..."}` (or `{"approved": true | false}`).
+
 ## Events
 
 Each has a `type`. New versions can add types and fields, so skip what you do not know.
@@ -173,12 +178,13 @@ Every request needs the header `Authorization: Bearer <token>`, except `/health`
 
 | Address | Like |
 |---|---|
-| `GET /health` | Whether it runs |
-| `POST /v1/prompt` | `session.prompt`. With the header `Accept: text/event-stream`, it answers with the events, followed by one named `done` that has the result. They all come at the end |
+| `GET /health` | Whether it runs (never blocks while a prompt runs) |
+| `POST /v1/prompt` | `session.prompt`. With the header `Accept: text/event-stream`, it streams each event live as it happens, followed by `done` with the result |
+| `POST /v1/stop` | `session.stop`. Stops an active prompt immediately |
 | `POST /v1/codemode` | `codemode.exec` |
 | `GET /v1/models` | `models.list`. With `?live=true`, it asks the providers that you have keys for |
 | `GET /v1/usage` | `usage.report`, such as `?days=7&here=true` |
-| `POST /v1/suggest` | `code.suggest`. Over HTTP, it waits for a running prompt |
+| `POST /v1/suggest` | `code.suggest`. Runs concurrently without waiting for a prompt |
 | `POST /v1/completions` | The same in the format of OpenAI's completions, for editors such as Zed: `prompt`, with the marks of Qwen or StarCoder for the cursor, or with a `suffix`. The answer has one choice |
 | `GET /v1/skills` | `skills.list` |
 | `GET /v1/plugins` | `plugins.list` |

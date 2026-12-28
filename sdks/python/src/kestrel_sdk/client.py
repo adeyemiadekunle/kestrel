@@ -239,6 +239,7 @@ class KestrelClient:
         suggestion_model: Optional[str] = None,
         thinking: Optional[str] = None,
         on_question: Optional[Callable[[Question], Optional[str]]] = None,
+        on_approval: Optional[Callable[[Dict[str, Any]], Any]] = None,
         on_task_end: Optional[Callable[[Dict[str, Any]], None]] = None,
     ) -> None:
         """`timeout` limits each RPC in seconds, except prompts and Code Mode runs, which take
@@ -282,6 +283,7 @@ class KestrelClient:
         self._suggestion_model = suggestion_model
         self._thinking = thinking
         self._on_question = on_question
+        self._on_approval = on_approval
         self._on_task_end = on_task_end
 
         self._proc: Optional[subprocess.Popen[str]] = None
@@ -452,10 +454,16 @@ class KestrelClient:
                 ).start()
             return
 
-        if method in ("tool.invoke", "question.ask") and "id" in msg:
-            is_tool = method == "tool.invoke"
+        if method in ("tool.invoke", "question.ask", "approval.ask") and "id" in msg:
+            target = (
+                self._dispatch_host_tool
+                if method == "tool.invoke"
+                else self._dispatch_question
+                if method == "question.ask"
+                else self._dispatch_approval
+            )
             threading.Thread(
-                target=self._dispatch_host_tool if is_tool else self._dispatch_question,
+                target=target,
                 args=(msg["id"], msg.get("params") or {}),
                 daemon=True,
             ).start()
@@ -522,6 +530,29 @@ class KestrelClient:
         except KestrelRpcError:
             pass  # the client was closed while the user thought about it
 
+    def _dispatch_approval(self, req_id: Any, params: Dict[str, Any]) -> None:
+        result: Dict[str, Any] = {"decision": "deny"}
+        if self._on_approval is not None:
+            try:
+                reply = self._on_approval(params)
+                if isinstance(reply, bool):
+                    result = {"decision": "allow_once" if reply else "deny"}
+                elif isinstance(reply, str):
+                    result = {"decision": reply}
+                elif isinstance(reply, dict):
+                    decision = reply.get("decision")
+                    if decision is None and "approved" in reply:
+                        decision = "allow_once" if reply["approved"] else "deny"
+                    result = {"decision": str(decision or "deny")}
+                    if reply.get("note"):
+                        result["note"] = str(reply["note"])
+            except Exception:
+                _log.exception("on_approval failed, denying action")
+        try:
+            self._write_json({"jsonrpc": "2.0", "id": req_id, "result": result})
+        except KestrelRpcError:
+            pass
+
     def rpc(
         self,
         method: str,
@@ -568,6 +599,7 @@ class KestrelClient:
         self,
         prompt_text: str,
         *,
+        images: Optional[List[Dict[str, str]]] = None,
         on_event: Optional[Callable[[Dict[str, Any]], None]] = None,
         expand_commands: bool = True,
         queue: bool = False,
@@ -582,15 +614,19 @@ class KestrelClient:
             with self._state_lock:
                 self._event_listeners.append(on_event)
         try:
+            payload: Dict[str, Any] = {
+                "prompt": prompt_text,
+                "expand_commands": expand_commands,
+                "queue": queue,
+                "questions": self._on_question is not None,
+                "approvals": self._on_approval is not None,
+                "schema": schema,
+            }
+            if images:
+                payload["images"] = images
             res = self.rpc(
                 "session.prompt",
-                {
-                    "prompt": prompt_text,
-                    "expand_commands": expand_commands,
-                    "queue": queue,
-                    "questions": self._on_question is not None,
-                    "schema": schema,
-                },
+                payload,
                 timeout=timeout,
             )
             return PromptResult.from_dict(res)
@@ -614,6 +650,7 @@ class KestrelClient:
         self,
         prompt_text: str,
         *,
+        images: Optional[List[Dict[str, str]]] = None,
         expand_commands: bool = True,
         schema: Optional[Dict[str, Any]] = None,
     ) -> Iterator[Dict[str, Any]]:
@@ -627,6 +664,7 @@ class KestrelClient:
             try:
                 res = self.prompt(
                     prompt_text,
+                    images=images,
                     on_event=listener,
                     expand_commands=expand_commands,
                     schema=schema,
@@ -721,6 +759,18 @@ class KestrelClient:
             {"model": model, "queue": queue},
             timeout=None if queue else _DEFAULT_TIMEOUT,
         )
+
+    def set_mode(self, mode: str) -> Dict[str, Any]:
+        """Changes the session permission mode (`read-only`, `workspace-write`, or `interactive`)."""
+        return self.rpc("session.set_mode", {"mode": mode})
+
+    def list_tasks(self) -> List[Dict[str, Any]]:
+        """Lists running and finished background commands."""
+        return list(self.rpc("tasks.list", {}).get("tasks", []))
+
+    def stop_task(self, task_id: str) -> Dict[str, Any]:
+        """Stops a running background command by its ID."""
+        return dict(self.rpc("tasks.stop", {"id": task_id})["task"])
 
     def set_max_cost(self, usd: Optional[float]) -> None:
         """Changes what the session may cost in total, or removes the limit with None. This is
@@ -901,10 +951,11 @@ class AsyncKestrelClient:
         on_question: Optional[
             Callable[[Question], Union[Optional[str], Awaitable[Optional[str]]]]
         ] = None,
+        on_approval: Optional[Callable[[Dict[str, Any]], Any]] = None,
         **kwargs: Any,
     ) -> None:
-        """Takes what `KestrelClient` takes. `on_question` can also be an `async def`, which then
-        runs in the event loop of the prompt."""
+        """Takes what `KestrelClient` takes. `on_question` and `on_approval` can also be
+        `async def`, which then runs in the event loop of the prompt."""
         self._loop: Optional[asyncio.AbstractEventLoop] = None
 
         def ask(question: Question) -> Optional[str]:
@@ -919,8 +970,23 @@ class AsyncKestrelClient:
             assert self._loop is not None
             return asyncio.run_coroutine_threadsafe(wait(), self._loop).result()
 
+        def approve(request: Dict[str, Any]) -> Any:
+            assert on_approval is not None
+            reply = on_approval(request)
+            if not inspect.isawaitable(reply):
+                return reply
+
+            async def wait() -> Any:
+                return await reply
+
+            assert self._loop is not None
+            return asyncio.run_coroutine_threadsafe(wait(), self._loop).result()
+
         self._sync = KestrelClient(
-            *args, on_question=None if on_question is None else ask, **kwargs
+            *args,
+            on_question=None if on_question is None else ask,
+            on_approval=None if on_approval is None else approve,
+            **kwargs,
         )
 
     async def info(self) -> Dict[str, Any]:
@@ -930,6 +996,7 @@ class AsyncKestrelClient:
         self,
         prompt_text: str,
         *,
+        images: Optional[List[Dict[str, str]]] = None,
         expand_commands: bool = True,
         queue: bool = False,
         schema: Optional[Dict[str, Any]] = None,
@@ -938,6 +1005,7 @@ class AsyncKestrelClient:
         return await asyncio.to_thread(
             self._sync.prompt,
             prompt_text,
+            images=images,
             expand_commands=expand_commands,
             queue=queue,
             schema=schema,
@@ -951,6 +1019,15 @@ class AsyncKestrelClient:
 
     async def switch_model(self, model: str, *, queue: bool = False) -> Dict[str, Any]:
         return await asyncio.to_thread(self._sync.switch_model, model, queue=queue)
+
+    async def set_mode(self, mode: str) -> Dict[str, Any]:
+        return await asyncio.to_thread(self._sync.set_mode, mode)
+
+    async def list_tasks(self) -> List[Dict[str, Any]]:
+        return await asyncio.to_thread(self._sync.list_tasks)
+
+    async def stop_task(self, task_id: str) -> Dict[str, Any]:
+        return await asyncio.to_thread(self._sync.stop_task, task_id)
 
     async def set_max_cost(self, usd: Optional[float]) -> None:
         await asyncio.to_thread(self._sync.set_max_cost, usd)
@@ -1172,18 +1249,29 @@ class KestrelHttpClient:
         self,
         prompt_text: str,
         *,
+        images: Optional[List[Dict[str, str]]] = None,
         expand_commands: bool = True,
         timeout: Optional[float] = None,
         schema: Optional[Dict[str, Any]] = None,
     ) -> PromptResult:
+        payload: Dict[str, Any] = {
+            "prompt": prompt_text,
+            "expand_commands": expand_commands,
+            "schema": schema,
+        }
+        if images:
+            payload["images"] = images
         return PromptResult.from_dict(
             self._request(
                 "POST",
                 "/v1/prompt",
-                {"prompt": prompt_text, "expand_commands": expand_commands, "schema": schema},
+                payload,
                 timeout=timeout,
             )
         )
+
+    def stop(self) -> bool:
+        return bool(self._request("POST", "/v1/stop").get("stopped", False))
 
     def exec_code(
         self,
