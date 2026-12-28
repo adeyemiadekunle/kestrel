@@ -14,7 +14,7 @@ use std::path::Path;
 /// Deliberately never read from `.env`.
 pub const TRUST_ENV_VAR: &str = "KESTREL_TRUST_WORKSPACE";
 
-const CONFIG_FILES: [&str; 2] = ["harness.toml", "kestrel.toml"];
+const CONFIG_FILES: [&str; 1] = ["kestrel.toml"];
 
 /// How workspace-supplied settings are vetted while loading configuration.
 #[derive(Debug, Clone)]

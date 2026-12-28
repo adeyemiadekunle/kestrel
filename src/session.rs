@@ -704,21 +704,7 @@ impl Session {
 
     pub(crate) fn path_of(workspace_root: &Path, id: &str) -> Result<PathBuf> {
         Self::check_id(id)?;
-        let primary = workspace_root
-            .join(".kestrel")
-            .join("sessions")
-            .join(format!("{id}.json"));
-        let legacy = workspace_root
-            .join(".harness")
-            .join("sessions")
-            .join(format!("{id}.json"));
-        Ok(if primary.is_file() {
-            primary
-        } else if legacy.is_file() {
-            legacy
-        } else {
-            Self::sessions_dir(workspace_root).join(format!("{id}.json"))
-        })
+        Ok(Self::sessions_dir(workspace_root).join(format!("{id}.json")))
     }
 
     pub fn load(workspace_root: &Path, id: &str) -> Result<Self> {
@@ -735,11 +721,8 @@ impl Session {
 
     fn ids(workspace_root: &Path) -> Result<BTreeSet<String>> {
         let mut ids = BTreeSet::new();
-        for dir in [".kestrel", ".harness"] {
-            let dir = workspace_root.join(dir).join("sessions");
-            if !dir.exists() {
-                continue;
-            }
+        let dir = Self::sessions_dir(workspace_root);
+        if dir.exists() {
             for entry in std::fs::read_dir(&dir)? {
                 let path = entry?.path();
                 if path.extension().is_some_and(|e| e == "json") {

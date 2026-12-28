@@ -154,7 +154,6 @@ pub struct HeadlessHarnessBuilder {
     stream: Option<bool>,
     thinking_level: Option<ThinkingLevel>,
     thinking_budget_tokens: Option<u32>,
-    planner_model: Option<String>,
     fast_model: Option<String>,
     fallback_models: Vec<String>,
     custom_tools: Vec<Arc<dyn Tool>>,
@@ -189,7 +188,6 @@ impl HeadlessHarnessBuilder {
             stream: None,
             thinking_level: None,
             thinking_budget_tokens: None,
-            planner_model: None,
             fast_model: None,
             fallback_models: Vec::new(),
             custom_tools: Vec::new(),
@@ -303,11 +301,6 @@ impl HeadlessHarnessBuilder {
     /// The same as a number of tokens. A level counts instead of it.
     pub fn thinking_budget_tokens(mut self, budget: u32) -> Self {
         self.thinking_budget_tokens = Some(budget);
-        self
-    }
-
-    pub fn planner_model(mut self, spec: impl Into<String>) -> Self {
-        self.planner_model = Some(spec.into());
         self
     }
 
@@ -441,14 +434,6 @@ impl HeadlessHarnessBuilder {
         let client = Arc::new(LlmClient::from_spec(&resolved_spec, opts));
         let mut router = ModelRouter::new(client);
 
-        if let Some(pm) = self
-            .planner_model
-            .as_deref()
-            .or(config.router.planner_model.as_deref())
-        {
-            let (p_spec, p_opts) = config.resolve_model_and_options(pm, None, None, None);
-            router = router.with_planner(Some(Arc::new(LlmClient::from_spec(&p_spec, p_opts))));
-        }
         if let Some(fm) = self
             .fast_model
             .as_deref()

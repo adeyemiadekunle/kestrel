@@ -157,14 +157,6 @@ fn secret_env_scrubbing_blocks_api_key_leak() {
 #[test]
 fn multi_model_router_planner_fast_and_failover() {
     let tmp = TempDir::new().unwrap();
-    let planner_tr = MockSeqTransport::new(vec![(
-        200,
-        json!({
-            "model": "planner-model",
-            "choices": [{"message": {"role": "assistant", "content": "1. Inspect files\n2. Reply"}, "finish_reason": "stop"}]
-        })
-        .to_string(),
-    )]);
     let failing_exec_tr = MockSeqTransport::new(vec![(
         503,
         json!({"error": {"message": "overloaded"}}).to_string(),
@@ -178,15 +170,6 @@ fn multi_model_router_planner_fast_and_failover() {
         .to_string(),
     )]);
 
-    let planner = Arc::new(LlmClient::from_spec(
-        "openai/gpt-4o",
-        ClientOptions {
-            base_url: Some("http://mock.local".into()),
-            api_key: Some("k".into()),
-            transport: Some(planner_tr),
-            ..Default::default()
-        },
-    ));
     let primary = Arc::new(LlmClient::from_spec(
         "openai/gpt-4o",
         ClientOptions {
@@ -206,9 +189,7 @@ fn multi_model_router_planner_fast_and_failover() {
         },
     ));
 
-    let router = ModelRouter::new(primary)
-        .with_planner(Some(planner))
-        .with_fallbacks(vec![fallback]);
+    let router = ModelRouter::new(primary).with_fallbacks(vec![fallback]);
 
     let policy =
         WorkspacePolicy::new(tmp.path().to_path_buf(), PermissionMode::WorkspaceWrite).unwrap();
@@ -226,9 +207,6 @@ fn multi_model_router_planner_fast_and_failover() {
     assert_eq!(reply, "Recovered via fallback!");
 
     let events = sink.events.lock().unwrap();
-    assert!(events
-        .iter()
-        .any(|e| matches!(e, HarnessEvent::ArchitectPlanGenerated { .. })));
     assert!(events
         .iter()
         .any(|e| matches!(e, HarnessEvent::ModelFailover { .. })));

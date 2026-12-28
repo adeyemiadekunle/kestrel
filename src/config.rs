@@ -584,13 +584,8 @@ impl PartialHarnessConfig {
         {
             ignored.push("sandbox_localhost = true".into());
         }
-        for (label, slot) in [
-            ("router.planner_model", &mut self.router.planner_model),
-            ("router.fast_model", &mut self.router.fast_model),
-        ] {
-            if let Some(m) = slot.take_if(|m| is_refused(m)) {
-                ignored.push(format!("{label} = {m}"));
-            }
+        if let Some(m) = self.router.fast_model.take_if(|m| is_refused(m)) {
+            ignored.push(format!("router.fast_model = {m}"));
         }
         self.router.fallback_models.retain(|m| {
             let keep = !is_refused(m);
@@ -677,19 +672,23 @@ pub(crate) fn local_data_dir() -> Option<PathBuf> {
     found
 }
 
-/// Returns the active Kestrel workspace data directory (`.kestrel`),
-/// automatically falling back to legacy `.harness` if `.kestrel` does not
-/// exist yet and `.harness` is already present.
+/// Returns the active Kestrel workspace data directory (`.kestrel`).
 pub fn workspace_data_dir(workspace_root: &Path) -> PathBuf {
-    let primary = workspace_root.join(".kestrel");
-    if primary.exists() {
-        return primary;
+    workspace_root.join(".kestrel")
+}
+
+/// Returns a one-line migration hint if pre-v0.6.0 `.harness/` or `harness.toml` files exist (`2M`).
+pub fn legacy_harness_notice(workspace_root: &Path) -> Option<String> {
+    let has_dir = workspace_root.join(".harness").exists();
+    let has_file = workspace_root.join("harness.toml").is_file();
+    if has_dir || has_file {
+        Some(
+            "Note: pre-v0.6.0 `.harness/` and `harness.toml` paths are no longer loaded; rename them to `.kestrel/` and `kestrel.toml`."
+                .into(),
+        )
+    } else {
+        None
     }
-    let legacy = workspace_root.join(".harness");
-    if legacy.exists() {
-        return legacy;
-    }
-    primary
 }
 
 impl HarnessConfig {
@@ -707,14 +706,6 @@ impl HarnessConfig {
         let mut cfg = Self::default();
 
         if let Some(conf_dir) = dirs::config_dir() {
-            // Load legacy global config first, then primary Kestrel config so Kestrel overrides legacy.
-            let legacy_global_dir = conf_dir.join("coding-agent-harness");
-            crate::llm::load_dotenv_path(&legacy_global_dir.join(".env"));
-            let legacy_global_path = legacy_global_dir.join("harness.toml");
-            if legacy_global_path.is_file() {
-                cfg.merge_file(&legacy_global_path)?;
-            }
-
             let global_dir = conf_dir.join("kestrel");
             crate::llm::load_dotenv_path(&global_dir.join(".env"));
             let global_path = global_dir.join("kestrel.toml");
@@ -757,26 +748,21 @@ impl HarnessConfig {
             cfg.ignored_workspace_settings.push(format!(".env: {key}"));
         }
 
-        // Load legacy local harness.toml first, then primary kestrel.toml.
-        for name in ["harness.toml", "kestrel.toml"] {
-            let path = workspace_root.join(name);
-            if path.is_file() {
-                let mut parsed = cfg.parse_file(&path)?;
-                if !trusted {
-                    let ignored = parsed.strip_untrusted(&cfg, &borrowed);
-                    cfg.ignored_workspace_settings.extend(ignored);
-                }
-                cfg.merge(parsed);
+        let path = workspace_root.join("kestrel.toml");
+        if path.is_file() {
+            let mut parsed = cfg.parse_file(&path)?;
+            if !trusted {
+                let ignored = parsed.strip_untrusted(&cfg, &borrowed);
+                cfg.ignored_workspace_settings.extend(ignored);
             }
+            cfg.merge(parsed);
         }
 
         if let Some(p) = explicit_path {
             cfg.merge_file(p)?;
         }
 
-        if let Some(env_model) = crate::llm::get_env_var("KESTREL_MODEL")
-            .or_else(|| crate::llm::get_env_var("HARNESS_MODEL"))
-        {
+        if let Some(env_model) = crate::llm::get_env_var("KESTREL_MODEL") {
             cfg.default_model = env_model;
         }
 
@@ -954,9 +940,6 @@ impl HarnessConfig {
         self.sandbox_readable.extend(parsed.sandbox_readable);
         if let Some(localhost) = parsed.sandbox_localhost {
             self.sandbox_localhost = localhost;
-        }
-        if parsed.router.planner_model.is_some() {
-            self.router.planner_model = parsed.router.planner_model;
         }
         if parsed.router.fast_model.is_some() {
             self.router.fast_model = parsed.router.fast_model;
@@ -1179,9 +1162,9 @@ impl HarnessConfig {
         })
     }
 
-    /// Resolves the main model, applying `KESTREL_API_KEY` and `KESTREL_BASE_URL` (or their
-    /// `HARNESS_*` names) where no value is given, and remembers both for later calls to
-    /// [`Self::resolve_model_and_options`] that name a model from the same provider.
+    /// Resolves the main model, applying `KESTREL_API_KEY` and `KESTREL_BASE_URL` where no value
+    /// is given, and remembers both for later calls to [`Self::resolve_model_and_options`] that
+    /// name a model from the same provider.
     pub fn resolve_main_model(
         &mut self,
         requested: &str,
@@ -1190,10 +1173,7 @@ impl HarnessConfig {
         tool_mode: Option<ToolCallMode>,
     ) -> (String, ClientOptions) {
         self.main_connection = MainConnection::default();
-        let env = |name: &str| {
-            crate::llm::get_env_var(&format!("KESTREL_{name}"))
-                .or_else(|| crate::llm::get_env_var(&format!("HARNESS_{name}")))
-        };
+        let env = |name: &str| crate::llm::get_env_var(&format!("KESTREL_{name}"));
         let base_given = base_url.is_some();
         let api_key = api_key.or_else(|| env("API_KEY"));
         let (spec, mut opts) =
@@ -1361,16 +1341,8 @@ impl HarnessConfig {
         let mut out = Vec::new();
         if let Some(conf_dir) = dirs::config_dir() {
             out.push(conf_dir.join("kestrel").join("kestrel.toml"));
-            let legacy_global = conf_dir.join("coding-agent-harness").join("harness.toml");
-            if legacy_global.is_file() {
-                out.push(legacy_global);
-            }
         }
         out.push(workspace_root.join("kestrel.toml"));
-        let legacy_local = workspace_root.join("harness.toml");
-        if legacy_local.is_file() {
-            out.push(legacy_local);
-        }
         out.push(workspace_root.join(".env"));
         out
     }
@@ -1387,26 +1359,9 @@ impl HarnessConfig {
         }
     }
 
-    /// Returns both primary (`kestrel.toml`) and legacy (`harness.toml`) config paths for
-    /// removing custom model aliases or tools so entries in loaded legacy files are cleaned up.
+    /// Returns the `kestrel.toml` path(s) used when removing custom model aliases or tools.
     pub fn user_config_removal_paths(workspace_root: &Path, local: bool) -> Vec<PathBuf> {
-        if local {
-            return vec![
-                workspace_root.join("kestrel.toml"),
-                workspace_root.join("harness.toml"),
-            ];
-        }
-        if let Some(conf_dir) = dirs::config_dir() {
-            vec![
-                conf_dir.join("kestrel").join("kestrel.toml"),
-                conf_dir.join("coding-agent-harness").join("harness.toml"),
-            ]
-        } else {
-            vec![
-                workspace_root.join("kestrel.toml"),
-                workspace_root.join("harness.toml"),
-            ]
-        }
+        vec![Self::default_user_config_path(workspace_root, local)]
     }
 
     /// Returns all curated built-in models merged with user-added `[profiles.*]` models.

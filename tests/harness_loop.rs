@@ -1084,8 +1084,31 @@ fn old_settings_for_the_execution_mode_still_load() {
         assert_eq!(config.max_steps, 7);
     }
     use clap::Parser;
-    kestrel::cli::Cli::try_parse_from(["kestrel", "--execution-mode", "classic", "run", "hi"])
-        .unwrap();
+    // `--execution-mode` was removed (`2N`); agent flags work both before and after `run` (`6l`).
+    assert!(kestrel::cli::Cli::try_parse_from([
+        "kestrel",
+        "--execution-mode",
+        "classic",
+        "run",
+        "hi"
+    ])
+    .is_err());
+    let mut before =
+        kestrel::cli::Cli::try_parse_from(["kestrel", "-m", "mock/echo", "run", "hi"]).unwrap();
+    before.merge_subcommand_args();
+    assert_eq!(before.model.as_deref(), Some("mock/echo"));
+
+    let mut after =
+        kestrel::cli::Cli::try_parse_from(["kestrel", "run", "-m", "mock/echo", "hi"]).unwrap();
+    after.merge_subcommand_args();
+    assert_eq!(after.model.as_deref(), Some("mock/echo"));
+
+    // `kestrel login` top-level alias parses cleanly (`6l`).
+    let login = kestrel::cli::Cli::try_parse_from(["kestrel", "login", "openai"]).unwrap();
+    assert!(matches!(
+        login.command,
+        Some(kestrel::cli::Commands::Login { .. })
+    ));
 }
 
 #[test]

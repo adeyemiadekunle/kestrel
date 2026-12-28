@@ -272,7 +272,6 @@ impl Tool for DeclarativeUserTool {
             };
             let args_json = serde_json::to_string(&args).unwrap_or_else(|_| "{}".into());
             cmd.env("KESTREL_TOOL_ARGS_JSON", &args_json);
-            cmd.env("HARNESS_TOOL_ARGS_JSON", &args_json);
             cmd.env("KESTREL_WORKSPACE_ROOT", &ctx.policy.canonical_root);
             if let Some(ref root) = self.cfg.plugin_root {
                 cmd.env("KESTREL_PLUGIN_ROOT", root);
@@ -294,7 +293,6 @@ impl Tool for DeclarativeUserTool {
                         other => other.to_string(),
                     };
                     cmd.env(format!("KESTREL_ARG_{normalized}"), &env_v);
-                    cmd.env(format!("HARNESS_ARG_{normalized}"), &env_v);
                 }
             }
             let timeout_secs = self.cfg.timeout_secs.unwrap_or(120).clamp(1, 600);
