@@ -30,10 +30,11 @@ gh attestation verify <file> --repo kunemi-group/kestrel
 
 ### "no API key for …"
 
-Save a key for that provider, or choose a model from a provider you have a key for:
+Save a key for that provider (or sign in with OpenAI OAuth), or choose a model from a provider you already connected:
 
 ```bash
-kestrel auth login anthropic
+kestrel login anthropic
+kestrel login openai --oauth        # browser PKCE sign-in (or --device-code for headless SSH)
 ```
 
 A key in an environment variable is used first, and so is one in the `.env` of a project that you trust. If Kestrel uses the wrong one, `kestrel auth list` shows where it comes from.

@@ -86,7 +86,8 @@
       </section>
       <section id="terminal" aria-label="Try Kestrel">
         <div class="bar">
-          <h2>Try it here</h2>
+          <h2 id="bar-title">Try it here</h2>
+          <select id="model-select" aria-label="Model" hidden></select>
           <button id="open-key" type="button">Use your key</button>
           <button id="expand" type="button" aria-pressed="false">Expand</button>
         </div>
@@ -111,9 +112,9 @@
         <h2>Kestrel Desktop</h2>
         <div>
           <p>
-            The same agent as an app for macOS, Windows and Linux. Let it work on one thing while you
-            read another, see each change beside the conversation, and go on in the terminal with the
-            same sessions.
+            The same agent as an app for macOS, Windows and Linux. Run parallel sessions in isolated
+            Git worktrees, review cumulative session diffs beside the conversation, sign in with
+            ChatGPT or your own API keys, and continue the same sessions in the terminal.
           </p>
           <p id="download"><a class="action" href="https://github.com/kunemi-group/kestrel-desktop/releases/latest">Download the app</a></p>
           <p class="links">
@@ -135,23 +136,23 @@
         <dl>
           <div>
             <dt>Any model <code>/model</code></dt>
-            <dd>Claude, GPT, Gemini, Grok, DeepSeek and others with your own key, through OpenRouter, or in your company's cloud. A model on your own computer, with Ollama, needs no key at all. <a href="./docs/#choose-a-model">Choose a model</a></dd>
+            <dd>Claude, GPT (with an API key or ChatGPT OAuth sign-in), Gemini, Grok, DeepSeek and others, through OpenRouter, or in your company's cloud. A model on your own computer, with Ollama, needs no key at all. <a href="./docs/#choose-a-model">Choose a model</a></dd>
           </div>
           <div>
             <dt>Your permission <code>--mode interactive</code></dt>
-            <dd>Kestrel can ask before each change and command, or only read. Without that, it works in your project by itself, and asks before a command uses the network. <a href="./docs/#what-kestrel-may-do">What it may do</a></dd>
+            <dd>Kestrel can ask before each change and command, or only read. Decline an action and tell it what to do instead in one step, and scope permanent allow rules to a single command family. <a href="./docs/#what-kestrel-may-do">What it may do</a></dd>
           </div>
           <div>
             <dt>A sandbox <code>kestrel doctor</code></dt>
-            <dd>Commands can change files only in your project and in temporary folders. This works on macOS, on Windows, and on Linux with <code>bubblewrap</code>.</dd>
+            <dd>Commands can change files only in your project and temporary folders, with credential directories masked and API keys scrubbed from child environments. Works on macOS, Windows, and Linux with <code>bubblewrap</code>.</dd>
           </div>
           <div>
-            <dt>A way back <code>/undo</code></dt>
-            <dd>Take back the changes of the last turn, or go back to an earlier message with <code>/rewind</code>, also after a restart.</dd>
+            <dt>Worktrees and undo <code>--worktree</code></dt>
+            <dd>Start isolated Git worktree sessions with <code>kestrel --worktree</code>, inspect whole-session changes with <code>/diff all</code>, or take back edits with <code>/undo</code> and <code>/rewind</code> even after a restart.</dd>
           </div>
           <div>
-            <dt>A spending limit <code>--max-cost 5</code></dt>
-            <dd>Kestrel stops when a session has cost as much as you allow, subagents included. <code>kestrel usage</code> shows where the money went.</dd>
+            <dt>Spending limits <code>--max-cost 5</code></dt>
+            <dd>Cap spend per session, per day, or per month, subagents included. <code>kestrel usage</code> shows where the money went.</dd>
           </div>
         </dl>
       </section>
@@ -161,19 +162,19 @@
         <dl>
           <div>
             <dt>Terminal <code>kestrel</code></dt>
-            <dd>A full-screen app, or single tasks for your scripts with <code>kestrel run</code>. <a href="./docs/#start">Start</a></dd>
+            <dd>A full-screen TUI with inline edit diffs, keyboard pickers, <code>/review</code>, <code>/btw</code>, and single tasks via <code>kestrel run</code>. <a href="./docs/#start">Start</a></dd>
           </div>
           <div>
             <dt>VS Code</dt>
-            <dd>A chat beside your code, where you compare and approve each change. <a href="./docs/#in-your-editor">Get the extension</a></dd>
+            <dd>A chat beside your code where you compare changes, steer mid-turn, and approve or decline with a note. <a href="./docs/#in-your-editor">Get the extension</a></dd>
           </div>
           <div>
             <dt>Zed and JetBrains <code>kestrel acp</code></dt>
-            <dd>Kestrel works in every editor that speaks the Agent Client Protocol. <a href="./docs/#in-your-editor">Set it up</a></dd>
+            <dd>Kestrel works in every editor that speaks the Agent Client Protocol, including built-in slash commands. <a href="./docs/#in-your-editor">Set it up</a></dd>
           </div>
           <div>
             <dt>GitHub Actions</dt>
-            <dd>Let it review each pull request, or answer a question about your code in a workflow. <a href="./code/#github-actions">Add it to a workflow</a></dd>
+            <dd>Review every pull request with inline review comments, or run automated tasks in a workflow. <a href="./code/#github-actions">Add it to a workflow</a></dd>
           </div>
           <div>
             <dt>Your own programs</dt>
@@ -278,7 +279,7 @@ irm $url -OutFile kestrel.zip; Expand-Archive kestrel.zip "$HOME\.kestrel\bin" -
       </form>
       <p>The key stays in this tab, is only sent to OpenRouter, and is gone when you close the tab. <a href="./privacy/">Privacy</a></p>
       <footer>
-        <button id="forget" type="button">Forget the key</button>
+        <button id="forget" type="button" hidden>Forget the key</button>
         <button id="key-close" type="button">Close</button>
       </footer>
     </dialog>

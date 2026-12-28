@@ -70,6 +70,8 @@ From version 0.11.0 on, `.file_rule(FileRule::new("secrets/", FileAccess::None)?
 
 From version 0.11.0 on, your program can [report its work](../docs/#reports-for-your-company) to the OpenTelemetry collector of your company, without anything of the conversations. This is a setting, and `ReportsConfig` in the code. `Session::written_before(folder, "")` gives what the user wrote in all sessions of a project, for an input box with a history.
 
+Across the Rust, Node.js, and Python SDKs (and `kestrel serve`), sessions also support interactive `approval.ask` callbacks (including `DenyWithNote`), `session.set_mode`, `tasks.list` / `tasks.stop`, image attachments, whole-session diffs (`scope = "session"`), in-place `apply_settings`, and live HTTP SSE streaming with `POST /v1/stop`.
+
 [docs.rs](https://docs.rs/kestrel-sdk) describes everything else.
 
 ## Browsers (WebAssembly)
@@ -164,11 +166,12 @@ To use [your company's cloud](../docs/#models-in-your-companys-cloud), sign in w
 | `mode` | `read-only`, or `workspace-write` to change files and run commands | `read-only` |
 | `max-cost` | The most it may cost, in US dollars by list prices. Empty for no limit | `5` |
 | `thinking` | How much the model thinks: `low`, `medium`, `high`, `xhigh` or `max` | What your settings say, or else the company behind the model |
-| `max-steps` | The most steps | 50, or what your settings say |
+| `max-steps` | The most steps | 80, or what your settings say |
 | `sandbox` | With `os-enforced`, no command runs without a sandbox | `os-enforced` |
 | `working-directory` | The folder of the project | `.` |
 | `folders` | [Other folders](../docs/#work-in-several-folders) to work in too, one on each line, such as a second checkout. Relative to the working directory. From version 0.11.0 on | |
 | `schema` | A [JSON Schema](../api/#answers-as-json), as a file in the project or as text. The answer is then JSON that fits it | |
+| `review-comments` | Post structured review findings as inline GitHub PR review comments (`pull-requests: write` required) | `false` |
 | `summary` | Show the answer on the page of the run | `true` |
 | `version` | The version of Kestrel | That of the action |
 | `executable` | A Kestrel program to use instead of downloading one | |
