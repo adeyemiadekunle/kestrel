@@ -103,6 +103,12 @@ pub struct EvalTry {
     /// How often Kestrel's own check of the edits found a problem.
     #[serde(default)]
     pub checks_failed: usize,
+    /// Number of retried provider requests during the run (`1m`).
+    #[serde(default)]
+    pub retries: usize,
+    /// Final turn outcome reported by the harness (`1m`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<crate::agent::TurnOutcome>,
     /// The end of what the hidden checks printed, if they failed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub check_output: Option<String>,
@@ -592,8 +598,99 @@ fn can_run(task: &EvalTask) -> bool {
     crate::process::run_captured(cmd, None, Duration::from_secs(30)).is_ok_and(|out| out.success())
 }
 
-/// Loads an evaluation suite by name (`default`, `real-repo`, `polyglot`, `long`, `all`), or from
-/// a `.toml` or `.jsonl` file with `EvalTask` or SWE-bench records.
+/// Stress-test eval tasks covering multi-crate refactoring, tight-compaction memory retention,
+/// ambiguous-patch recovery, and resumed multi-turn sessions (`1m`).
+pub fn builtin_stress_eval_tasks() -> Vec<EvalTask> {
+    vec![
+        EvalTask {
+            id: "multi_crate_refactor".into(),
+            title: "Propagate Currency enum across core, pricing, and checkout modules".into(),
+            files: BTreeMap::from([
+                (
+                    "core.rs".into(),
+                    "#[derive(Debug, Clone, Copy, PartialEq, Eq)]\npub enum Currency { Usd, Eur }\n#[derive(Debug, Clone, Copy, PartialEq, Eq)]\npub struct Money { pub cents: i64, pub currency: Currency }\nimpl Money {\n    pub fn new(cents: i64, currency: Currency) -> Self { Self { cents, currency } }\n}\n".into(),
+                ),
+                (
+                    "pricing.rs".into(),
+                    "use crate::core::Money;\npub fn subtotal(items: &[i64]) -> Money {\n    Money::new(items.iter().sum())\n}\n".into(),
+                ),
+                (
+                    "checkout.rs".into(),
+                    "mod core;\nmod pricing;\nuse core::{Currency, Money};\npub fn total(items: &[i64], currency: Currency) -> Money {\n    let _ = currency;\n    pricing::subtotal(items)\n}\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn test_eur_total() {\n        assert_eq!(total(&[100, 250], Currency::Eur), Money::new(350, Currency::Eur));\n    }\n}\n".into(),
+                ),
+            ]),
+            prompt: "Update pricing::subtotal and checkout::total so Currency is threaded through cleanly, and verify with rustc --edition 2021 --test checkout.rs.".into(),
+            verify_cmd: "rustc --edition 2021 --test checkout.rs -o eval_t && ./eval_t".into(),
+            init_git: true,
+            hidden_files: BTreeMap::new(),
+            hidden_verify_cmd: None,
+            requires: Some("rustc --version".into()),
+            setup_cmd: None,
+            then: Vec::new(),
+            compact_at_tokens: None,
+        },
+        EvalTask {
+            id: "ambiguous_patch_recovery".into(),
+            title: "Edit only the second identical retry block without breaking the first".into(),
+            files: BTreeMap::from([(
+                "retry.rs".into(),
+                "pub fn fast_limit() -> usize {\n    let mut n = 1;\n    n += 1;\n    n\n}\n\npub fn slow_limit() -> usize {\n    let mut n = 1;\n    n += 1;\n    n\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn test_limits() {\n        assert_eq!(fast_limit(), 2);\n        assert_eq!(slow_limit(), 5);\n    }\n}\n".into(),
+            )]),
+            prompt: "Update only `slow_limit` in retry.rs so it returns 5 while keeping `fast_limit` returning 2, then verify with rustc --edition 2021 --test retry.rs.".into(),
+            verify_cmd: "rustc --edition 2021 --test retry.rs -o eval_t && ./eval_t".into(),
+            init_git: false,
+            hidden_files: BTreeMap::new(),
+            hidden_verify_cmd: None,
+            requires: Some("rustc --version".into()),
+            setup_cmd: None,
+            then: Vec::new(),
+            compact_at_tokens: None,
+        },
+        EvalTask {
+            id: "compaction_constraint_retention".into(),
+            title: "Retain explicit formatting constraint across tight context compaction".into(),
+            files: BTreeMap::from([(
+                "notes.txt".into(),
+                "alpha\nbeta\ngamma\n".into(),
+            )]),
+            prompt: "Remember this strict rule for the next turn: every output line must start with `OK:`. First summarize notes.txt.".into(),
+            verify_cmd: "grep -q '^OK: alpha$' out.txt && grep -q '^OK: gamma$' out.txt".into(),
+            init_git: false,
+            hidden_files: BTreeMap::new(),
+            hidden_verify_cmd: None,
+            requires: None,
+            setup_cmd: None,
+            then: vec![EvalTurn {
+                prompt: "Now write each line from notes.txt into out.txt following the strict rule from turn 1.".into(),
+                session: EvalSession::Same,
+            }],
+            compact_at_tokens: Some(6_000),
+        },
+        EvalTask {
+            id: "resumed_session_followup".into(),
+            title: "Continue an edit cleanly after session save and resume".into(),
+            files: BTreeMap::from([(
+                "calc.rs".into(),
+                "pub fn add(a: i32, b: i32) -> i32 { a - b }\npub fn mul(a: i32, b: i32) -> i32 { a + b }\n".into(),
+            )]),
+            prompt: "Fix `add` in calc.rs so it returns `a + b`.".into(),
+            verify_cmd: "rustc --edition 2021 --crate-type lib calc.rs && python3 -c 's=open(\"calc.rs\").read(); assert \"a + b\" in s and \"a * b\" in s'".into(),
+            init_git: true,
+            hidden_files: BTreeMap::new(),
+            hidden_verify_cmd: None,
+            requires: Some("rustc --version && python3 --version".into()),
+            setup_cmd: None,
+            then: vec![EvalTurn {
+                prompt: "Now also fix `mul` in calc.rs so it returns `a * b`.".into(),
+                session: EvalSession::Resumed,
+            }],
+            compact_at_tokens: None,
+        },
+    ]
+}
+
+/// Loads an evaluation suite by name (`default`, `real-repo`, `polyglot`, `long`, `stress`, `all`),
+/// or from a `.toml` or `.jsonl` file with `EvalTask` or SWE-bench records.
 pub fn load_eval_suite(path: Option<&Path>) -> Result<Vec<EvalTask>> {
     match path {
         None => Ok(builtin_eval_tasks()),
@@ -604,11 +701,13 @@ pub fn load_eval_suite(path: Option<&Path>) -> Result<Vec<EvalTask>> {
                     "real-repo" | "real_repo" | "repo" => return Ok(builtin_real_repo_eval_tasks()),
                     "polyglot" | "hard" => return Ok(builtin_polyglot_eval_tasks()),
                     "long" => return Ok(builtin_long_eval_tasks()),
+                    "stress" => return Ok(builtin_stress_eval_tasks()),
                     "all" => {
                         let mut all = builtin_eval_tasks();
                         all.extend(builtin_real_repo_eval_tasks());
                         all.extend(builtin_polyglot_eval_tasks());
                         all.extend(builtin_long_eval_tasks());
+                        all.extend(builtin_stress_eval_tasks());
                         return Ok(all);
                     }
                     _ => {}
@@ -975,6 +1074,8 @@ fn run_once(model: &str, task: &EvalTask, config: &HarnessConfig, attempt: usize
         compactions: 0,
         subagents: 0,
         checks_failed: 0,
+        retries: 0,
+        outcome: None,
         check_output: None,
     };
     let sink = CollectingEventSink::default();
@@ -1040,6 +1141,7 @@ fn run_once(model: &str, task: &EvalTask, config: &HarnessConfig, attempt: usize
             }
             HarnessEvent::ContextCompacted { .. } => one.compactions += 1,
             HarnessEvent::EditsChecked { passed: false, .. } => one.checks_failed += 1,
+            HarnessEvent::RetryScheduled { .. } => one.retries += 1,
             _ => {}
         }
     }
@@ -1104,8 +1206,12 @@ fn talk(
             }
         }
         match harness.run_prompt(&turn.prompt, Vec::new(), sink) {
-            Ok(reply) => replies.push(reply),
+            Ok(reply) => {
+                one.outcome = Some(harness.outcome);
+                replies.push(reply);
+            }
             Err(e) => {
+                one.outcome = Some(harness.outcome);
                 count_usage(&harness, one);
                 return Err(e);
             }

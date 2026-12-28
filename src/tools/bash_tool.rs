@@ -352,7 +352,7 @@ impl Tool for BashTool {
         let mut content = format!(
             "exit_code: {}\n{}",
             run.code(),
-            truncate_keeping_all(&combined, 24_000, 400, root)
+            truncate_keeping_all(&combined, 10_000, 200, root)
         );
         let changes = before.and_then(|b| ctx.checkpoints.mark_changed_since(&b, &ctx.policy));
         if changes.is_none() {

@@ -728,7 +728,7 @@ const FAILURE_MEMORY: usize = 12;
 impl Default for AgentConfig {
     fn default() -> Self {
         Self {
-            max_steps: 50,
+            max_steps: 80,
             max_cost_usd: None,
             max_retries: 6,
             stream: true,
