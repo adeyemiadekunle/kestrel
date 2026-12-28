@@ -61,7 +61,14 @@ fn elsewhere() -> TempDir {
     if cfg!(windows) {
         TempDir::new().unwrap()
     } else {
-        TempDir::new_in(env!("CARGO_MANIFEST_DIR")).unwrap()
+        let dir = TempDir::new_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+        let canon = dir.path().canonicalize().unwrap();
+        assert!(
+            !canon.starts_with("/tmp") && !canon.starts_with("/private/tmp"),
+            "sandbox tests must not run inside /tmp or /private/tmp (the sandbox always permits writes there): {}",
+            canon.display()
+        );
+        dir
     }
 }
 

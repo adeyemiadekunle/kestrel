@@ -813,8 +813,6 @@ pub struct AgentHarness {
     answer_tool: Option<Arc<AnswerTool>>,
     /// How the last turn ended.
     pub outcome: TurnOutcome,
-    /// Files that the user has undone or redone since the model last heard of it.
-    undone: Vec<(&'static str, Vec<std::path::PathBuf>)>,
     /// What the user should know about how this agent was set up.
     pub notes: Vec<String>,
     /// Saves the session after each step, so that little is lost if the program is ended during a
@@ -1002,7 +1000,6 @@ impl AgentHarness {
             answer: None,
             answer_tool: None,
             outcome: TurnOutcome::default(),
-            undone: Vec::new(),
             notes,
             save_each_step: false,
             undo_dir: None,
@@ -1209,7 +1206,6 @@ impl AgentHarness {
         self.activated_skills.clear();
         self.skill_index_sent = false;
         self.subagent_index_sent = false;
-        self.undone.clear();
     }
 
     /// Takes back what the last turn did to files. The model hears of it with the next message.
@@ -1220,8 +1216,10 @@ impl AgentHarness {
         self.session.note_changes(&before, &now);
         self.save_undo();
         let undone = undone?;
-        self.undone
-            .push(("undid your changes to", undone.restored.clone()));
+        self.session
+            .undone
+            .push(("undid your changes to".into(), undone.restored.clone()));
+        self.save_step();
         Ok(undone)
     }
 
@@ -1230,8 +1228,10 @@ impl AgentHarness {
         let files = self.checkpoints.redo();
         self.save_undo();
         let files = files?;
-        self.undone
-            .push(("brought back your changes to", files.clone()));
+        self.session
+            .undone
+            .push(("brought back your changes to".into(), files.clone()));
+        self.save_step();
         Ok(files)
     }
 
@@ -1392,8 +1392,9 @@ impl AgentHarness {
         self.forget_what_was_sent();
         self.cached = None;
         // The model does not know of these any more.
-        self.undone.push((
-            "went back to this point of the conversation and kept later changes of yours to",
+        self.session.undone.clear();
+        self.session.undone.push((
+            "went back to this point of the conversation and kept later changes of yours to".into(),
             kept.unwrap_or_default(),
         ));
         if let Some(copy) = &mut copy {
@@ -2114,7 +2115,7 @@ impl AgentHarness {
                 self.policy.canonical_root.display()
             ));
         }
-        for (what, files) in std::mem::take(&mut self.undone) {
+        for (what, files) in std::mem::take(&mut self.session.undone) {
             if files.is_empty() {
                 continue;
             }
@@ -2527,6 +2528,9 @@ impl AgentHarness {
                         "skill_load" => {
                             let skills = self.skills.clone();
                             let name = tc.arguments["name"].as_str().unwrap_or_default();
+                            if !name.trim().is_empty() {
+                                self.activated_skills.insert(name.to_ascii_lowercase());
+                            }
                             let tools = skills.get(name).map(|s| s.tools()).unwrap_or_default();
                             if !self.load_tools_if_cheap(tools) {
                                 out.content.push_str(
@@ -3124,14 +3128,23 @@ impl AgentHarness {
                 < estimate_request_tokens(&self.session.messages, &tools);
             // A summary of a few short messages can be longer than they are.
             if compacted.len() < full.len() && shorter {
+                let prev_activated = std::mem::take(&mut self.activated_skills);
+                let had_skill_index = self.skill_index_sent;
+                let had_subagent_index = self.subagent_index_sent;
                 self.session.messages = compacted;
                 self.reload_recent_files(budget, before);
-                // The summary may have replaced skill bodies or the skill index; let them be
-                // attached again.
-                self.activated_skills.clear();
+                // The summary replaced earlier harness context (skills, preferences, workspace
+                // state, indices); restore them right away so mid-turn compaction keeps them (`1a`),
+                // without ever making a short conversation longer than `before`.
                 self.skill_index_sent = false;
                 self.subagent_index_sent = false;
-                self.add_open_work();
+                self.add_open_work(&prev_activated, had_skill_index, had_subagent_index, before);
+                if self.context_tokens() > before {
+                    self.session.messages = full;
+                    self.activated_skills = prev_activated;
+                    self.skill_index_sent = had_skill_index;
+                    self.subagent_index_sent = had_subagent_index;
+                }
             }
         }
         // Nothing of the old conversation is cached any more.
@@ -3148,9 +3161,42 @@ impl AgentHarness {
         Ok((before, self.context_tokens()))
     }
 
-    /// Adds the plan and the running tasks to a new summary, which may not name all of them.
-    fn add_open_work(&mut self) {
+    /// Restores active plan, running tasks, user preferences, workspace state, tool indices, and
+    /// active skills onto a freshly compacted summary so mid-turn compaction never loses them (`1a`).
+    fn add_open_work(
+        &mut self,
+        prev_activated: &std::collections::HashSet<String>,
+        had_skill_index: bool,
+        had_subagent_index: bool,
+        tokens_before: usize,
+    ) {
         let mut notes = Vec::new();
+        let (saved, known) = self.memory.preferences();
+        if let Some(block) = crate::context::user_preferences(saved, &self.session.messages) {
+            notes.push(block);
+        }
+        let skills = self.skills.clone();
+        let mut skill_bytes = 0usize;
+        const MAX_RESTORED_SKILL_BYTES: usize = 24_000;
+        let mut names: Vec<&String> = prev_activated.iter().collect();
+        names.sort();
+        for name in names {
+            if let Some(sk) = skills.get(name) {
+                let block = format!(
+                    "<auto_activated_skill name=\"{}\" source=\"{}\">\n{}{}\n</auto_activated_skill>",
+                    sk.meta.name,
+                    sk.source.label(),
+                    skills.details(sk),
+                    sk.body
+                );
+                if skill_bytes + block.len() <= MAX_RESTORED_SKILL_BYTES {
+                    skill_bytes += block.len();
+                    self.activated_skills
+                        .insert(sk.meta.name.to_ascii_lowercase());
+                    notes.push(block);
+                }
+            }
+        }
         let plan = self.plan.lock().unwrap().clone();
         let is_done = |status: &str| matches!(status, "completed" | "done");
         if plan.iter().any(|step| !is_done(&step.status)) {
@@ -3170,11 +3216,62 @@ impl AgentHarness {
         if !tasks.is_empty() {
             notes.push(format!("Background tasks that are running now:{tasks}"));
         }
-        let messages = &mut self.session.messages;
-        if let Some(summary) = messages.iter_mut().find(|m| m.role == Role::User) {
-            summary
-                .parts
-                .extend(notes.into_iter().map(ContentPart::text));
+        let append = |messages: &mut Vec<Message>, block: String| {
+            if let Some(summary) = messages.iter_mut().find(|m| m.role == Role::User) {
+                summary.parts.push(ContentPart::text(block));
+            }
+        };
+        for note in notes {
+            append(&mut self.session.messages, note);
+        }
+        // Only re-attach optional ambient indices/workspace state if they were already in the
+        // conversation and still leave the compacted context strictly smaller than `tokens_before`.
+        let mut optional: Vec<(String, Option<&str>)> = Vec::new();
+        let latest_prompt = self
+            .session
+            .transcript()
+            .into_iter()
+            .rev()
+            .find_map(|said| match said {
+                crate::session::Said::User(text) => Some(text),
+                _ => None,
+            })
+            .unwrap_or_default();
+        if let Some(state) = workspace_state(
+            &self.policy.workspace_root,
+            &self.policy.folders,
+            self.policy.file_rules.note(),
+            self.memory.recall(&latest_prompt, 6, &known),
+            &self.session.messages,
+        ) {
+            optional.push((state, None));
+        }
+        if had_skill_index && self.catalog.get("skill_load").is_some() {
+            if let Some(skill_index) = self.skills.render_prompt_index() {
+                optional.push((skill_index, Some("skill")));
+            }
+        }
+        if had_subagent_index && self.catalog.get("subagent").is_some() {
+            if let Some(index) = crate::tools::subagent_tool::index(&self.subagent_presets) {
+                optional.push((index, Some("subagent")));
+            }
+        }
+        for (block, flag) in optional {
+            append(&mut self.session.messages, block);
+            if self.context_tokens() < tokens_before {
+                match flag {
+                    Some("skill") => self.skill_index_sent = true,
+                    Some("subagent") => self.subagent_index_sent = true,
+                    _ => {}
+                }
+            } else if let Some(summary) = self
+                .session
+                .messages
+                .iter_mut()
+                .find(|m| m.role == Role::User)
+            {
+                summary.parts.pop();
+            }
         }
     }
 

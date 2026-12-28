@@ -109,12 +109,13 @@ impl Tool for WorktreeMergeTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: "worktree_merge".into(),
-            description: "Merge a worktree branch back into the parent workspace. Auto-cleans up on clean merge; aborts safely and preserves worktree on conflicts.".into(),
+            description: "Merge a worktree branch back into the parent workspace (applies changes to the working tree with file checkpoints by default; set `commit: true` to create a Git commit with the user's identity). Auto-cleans up on clean merge; aborts safely and preserves worktree on conflicts.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "id": { "type": "string", "description": "Worktree ID (wt-...) or branch name (kestrel/wt-...)" },
-                    "cleanup": { "type": "boolean", "description": "Remove worktree & ephemeral branch after a clean merge (default true)" }
+                    "cleanup": { "type": "boolean", "description": "Remove worktree & ephemeral branch after a clean merge (default true)" },
+                    "commit": { "type": "boolean", "description": "Create a Git merge commit using the user's Git identity instead of applying uncommitted changes (default false)" }
                 },
                 "required": ["id"]
             }),
@@ -141,9 +142,13 @@ impl Tool for WorktreeMergeTool {
             .get("cleanup")
             .and_then(|v| v.as_bool())
             .unwrap_or(true);
+        let commit = args
+            .get("commit")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
         let root = &ctx.policy.canonical_root;
         match ctx.checkpoints.recording(|before_write| {
-            WorktreeManager::merge_recording(root, id, cleanup, before_write)
+            WorktreeManager::merge_with_options(root, id, cleanup, commit, before_write)
         }) {
             Ok(outcome) => {
                 let text = serde_json::to_string_pretty(&outcome)

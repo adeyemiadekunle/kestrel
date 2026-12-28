@@ -153,20 +153,25 @@ test("a question waits for the answer of the user", async (t) => {
   const command = call("bash", { command: "echo hello-there" });
   const { chat, asked } = await chatWith(t, (_, n) => (n % 2 ? { content: "Fine." } : command), ["--mode", "interactive"]);
   await chat.start();
-  for (const [choice, status, output] of [["no", "failed", /denied/], ["once", "completed", /hello-there/]]) {
+  for (const [choice, words, status, output] of [
+    ["no", undefined, "failed", /denied/],
+    [undefined, "Use printf instead", "failed", /The user said: Use printf instead/],
+    ["once", undefined, "completed", /hello-there/],
+  ]) {
     const turn = chat.send("Say hello");
     await until(chat, "ask");
     const number = chat.items.findLastIndex(({ kind }) => kind === "tool");
     const { question } = chat.items[number];
     assert.equal(question.heading, "Run this command?");
     assert.equal(question.code, "echo hello-there");
-    assert.equal(question.takesOwnWords, false);
-    assert.ok(question.choices.some(({ id }) => id === choice));
+    assert.equal(question.takesOwnWords, true);
+    if (choice) assert.ok(question.choices.some(({ id }) => id === choice));
     assert.ok(chat.isAsking);
-    chat.answer(number, choice);
+    chat.answer(number, choice, words);
     await turn;
     assert.equal(chat.items[number].status, status);
     assert.equal(chat.items[number].question, undefined);
+    if (words) assert.equal(chat.items[number].answered, words);
     assert.match(JSON.stringify(asked.at(-1).messages.at(-1)), output);
   }
 });

@@ -1421,8 +1421,9 @@ fn cmd_worktree(action: Option<&WorktreeAction>, workspace: &Path) -> Result<()>
             let diff = WorktreeManager::diff(workspace, id)?;
             println!("{diff}");
         }
-        Some(WorktreeAction::Merge { id, keep }) => {
-            let outcome = WorktreeManager::merge_into_workspace(workspace, id, !*keep)?;
+        Some(WorktreeAction::Merge { id, keep, commit }) => {
+            let outcome =
+                WorktreeManager::merge_with_options(workspace, id, !*keep, *commit, &|_| Ok(()))?;
             println!("{}", outcome.summary);
             if !outcome.diff.is_empty() {
                 println!("\n{}", outcome.diff);

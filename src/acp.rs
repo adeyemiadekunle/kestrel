@@ -848,12 +848,6 @@ impl View {
         self.id.lock().unwrap().clone()
     }
 
-    /// Lets the user choose one of these options, and returns its id. Also ends when the turn is
-    /// stopped.
-    fn choose(&self, call: &Value, options: &[Value]) -> Option<String> {
-        self.ask(json!({ "toolCall": call, "options": options }))?.0
-    }
-
     /// Returns the id of the chosen option, and what the user wrote instead.
     fn ask(&self, mut params: Value) -> Option<(Option<String>, Option<String>)> {
         let (tx, rx) = mpsc::channel();
@@ -1075,7 +1069,7 @@ struct Approval(Weak<View>);
 
 impl ApprovalHandler for Approval {
     fn confirm(&self, summary: &str) -> bool {
-        self.decide(summary) != ApprovalDecision::Deny
+        self.decide(summary).is_allowed()
     }
 
     fn decide(&self, summary: &str) -> ApprovalDecision {
@@ -1146,23 +1140,31 @@ impl ApprovalHandler for Approval {
         }
         options.push(json!({ "optionId": "no", "name": "Deny", "kind": "reject_once" }));
 
-        let chosen = view.choose(&call, &options);
-        let decision = match chosen.as_deref() {
-            Some("once") => ApprovalDecision::AllowOnce,
-            Some("session") => {
-                view.always_allowed.lock().unwrap().insert(category);
-                ApprovalDecision::AllowOnce
-            }
-            Some("project") if options.len() == 4 => ApprovalDecision::AlwaysSave,
+        let mut params = json!({ "toolCall": call, "options": options });
+        if view.wire.takes_own_words.load(Ordering::Relaxed) {
+            params["_meta"] = json!({ "kestrel": { "takesOwnWords": true } });
+        }
+        let answered = view.ask(params);
+        let decision = match answered {
+            Some((_, Some(words))) => ApprovalDecision::DenyWithNote(words),
+            Some((Some(choice), None)) => match choice.as_str() {
+                "once" => ApprovalDecision::AllowOnce,
+                "session" => {
+                    view.always_allowed.lock().unwrap().insert(category);
+                    ApprovalDecision::AllowOnce
+                }
+                "project" if options.len() == 4 => ApprovalDecision::AlwaysSave,
+                _ => ApprovalDecision::Deny,
+            },
             _ => ApprovalDecision::Deny,
         };
         view.update(json!({
             "sessionUpdate": "tool_call_update",
             "toolCallId": call["toolCallId"],
-            "status": match (decision, known.is_none()) {
-                (ApprovalDecision::Deny, _) => "failed",
-                (_, true) => "completed",
-                _ => "in_progress",
+            "status": match (decision.is_allowed(), known.is_none()) {
+                (false, _) => "failed",
+                (true, true) => "completed",
+                (true, false) => "in_progress",
             },
         }));
         decision
@@ -1230,24 +1232,24 @@ fn busy() -> (i64, String) {
 
 fn modes(sandbox: crate::sandbox::SandboxMode) -> [(&'static str, &'static str, &'static str); 3] {
     let work_description = if crate::sandbox::is_enforced(sandbox) {
-        "Changes files in the project and runs commands in a sandbox"
+        "Edits files and runs commands in a sandbox"
     } else {
-        "Changes files in the project and runs commands without an OS sandbox"
+        "Edits files and runs commands without an OS sandbox"
     };
     [
         (
             PermissionMode::ReadOnly.as_str(),
-            "Read only",
+            PermissionMode::ReadOnly.label(),
             "Looks at the project and changes nothing",
         ),
         (
             PermissionMode::Interactive.as_str(),
-            "Ask first",
-            "Asks before it changes files or runs commands",
+            PermissionMode::Interactive.label(),
+            "Asks before editing files or running commands",
         ),
         (
             PermissionMode::WorkspaceWrite.as_str(),
-            "Work in the project",
+            PermissionMode::WorkspaceWrite.label(),
             work_description,
         ),
     ]

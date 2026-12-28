@@ -410,7 +410,7 @@ impl HookedApproval {
 
 impl ApprovalHandler for HookedApproval {
     fn confirm(&self, question: &str) -> bool {
-        self.decide(question) != ApprovalDecision::Deny
+        self.decide(question).is_allowed()
     }
 
     fn decide(&self, question: &str) -> ApprovalDecision {

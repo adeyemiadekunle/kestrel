@@ -515,6 +515,10 @@ pub struct TuiApp {
     pub palette_entries: Vec<PaletteEntry>,
     pub pending_approval: Option<ApprovalRequest>,
     pub pending_question: Option<OpenQuestion>,
+    /// Selected option row in the open approval dialog (`6a` + `6b`).
+    approval_row: usize,
+    /// Optional instruction typed in the open approval dialog ("say no and what to do instead").
+    approval_note: String,
     /// The first line shown of what is to be approved.
     approval_scroll: std::cell::Cell<usize>,
     /// The first row shown in the open list of models or commands.
@@ -958,6 +962,8 @@ impl TuiApp {
     /// Stops, closes or clears one thing after the other. Only a second press leaves Kestrel.
     fn interrupt(&mut self) {
         if let Some(request) = self.pending_approval.take() {
+            self.approval_row = 0;
+            self.approval_note.clear();
             let _ = request.reply_tx.send(ApprovalDecision::Deny);
         }
         self.pending_question = None;
@@ -1077,6 +1083,8 @@ impl TuiApp {
             palette_entries: Self::build_palette_entries(harness),
             pending_approval: None,
             pending_question: None,
+            approval_row: 0,
+            approval_note: String::new(),
             approval_scroll: Default::default(),
             list_offset: Default::default(),
             turn_start: 0,
@@ -1731,9 +1739,9 @@ impl TuiApp {
                     .fg(Color::Yellow)
                     .add_modifier(Modifier::BOLD),
             ),
-            Span::raw("  |  perm:"),
+            Span::raw("  |  "),
             Span::styled(
-                self.permission_mode.as_str(),
+                self.permission_mode.label(),
                 Style::default().fg(Color::Magenta),
             ),
             Span::raw(used),
@@ -2026,22 +2034,24 @@ impl TuiApp {
                 .flat_map(|line| wrap_exactly(line, inner))
                 .collect();
             let mut choices = vec![
-                ("[y] Allow once".to_string(), Color::Green),
+                ("Allow once".to_string(), Color::Green),
                 (
                     format!(
-                        "[a] Allow {} for this session",
+                        "Allow {} in this session",
                         ChannelApprovalHandler::always_label(&req.action_summary)
                     ),
                     Color::Cyan,
                 ),
-                ("[n / Esc] Deny".to_string(), Color::Red),
+                ("Deny".to_string(), Color::Red),
             ];
             if let Some(label) = ChannelApprovalHandler::save_label(&req.action_summary) {
-                let label = format!("[s] Allow {label} from now on");
+                let label = format!("Always allow {label}");
                 choices.insert(2, (label, Color::Cyan));
             }
-            // The choices always show. The text scrolls if there is no room for all of it.
-            let others = choices.len() as u16 + 4;
+            let note_row = choices.len();
+            let selected = self.approval_row.min(note_row);
+            // The choices + reply line + hint always show. The text scrolls if there is no room.
+            let others = choices.len() as u16 + 6;
             let room = usize::from(screen.height.saturating_sub(others)).max(1);
             let rows = text.len().min(room);
             let last = text.len() - rows;
@@ -2062,7 +2072,7 @@ impl TuiApp {
             lines.push(if last > 0 {
                 Line::styled(
                     format!(
-                        "[Up/Down] lines {}-{} of {}",
+                        "[PgUp/PgDn] lines {}-{} of {}",
                         from + 1,
                         from + rows,
                         text.len()
@@ -2072,10 +2082,34 @@ impl TuiApp {
             } else {
                 Line::from("")
             });
-            lines.extend(choices.into_iter().map(|(label, color)| {
-                let style = Style::default().fg(color).add_modifier(Modifier::BOLD);
-                Line::styled(label, style)
-            }));
+            lines.extend(
+                choices
+                    .into_iter()
+                    .enumerate()
+                    .map(|(idx, (label, color))| {
+                        let prefix = if selected == idx { "> " } else { "  " };
+                        let style = Style::default().fg(color).add_modifier(Modifier::BOLD);
+                        Line::styled(format!("{prefix}{}. {label}", idx + 1), style)
+                    }),
+            );
+            let note_prefix = if selected == note_row { "> " } else { "  " };
+            let note_line = if self.approval_note.is_empty() {
+                format!("{note_prefix}Or type what to do instead, then Enter")
+            } else {
+                format!("{note_prefix}Say no instead: {}█", self.approval_note)
+            };
+            lines.push(Line::styled(
+                note_line,
+                Style::default().fg(if selected == note_row {
+                    Color::Yellow
+                } else {
+                    Color::DarkGray
+                }),
+            ));
+            lines.push(Line::styled(
+                "[↑/↓] select  [Enter] confirm  [Esc] deny",
+                Style::default().fg(Color::DarkGray),
+            ));
             let popup = Paragraph::new(lines).block(
                 Block::default()
                     .borders(Borders::ALL)
@@ -2303,11 +2337,12 @@ fn run_tui_loop(
                 app.tell = Some("has a question for you");
                 changed = true;
             } else if let Ok(req) = approval_rx.try_recv() {
-                let save = if req.can_be_saved() { " [s] save," } else { "" };
-                app.status_message = format!(
-                    "Approval required — press [y] allow, [a] this session,{save} [n] deny"
-                );
+                app.status_message =
+                    "Approval required — [↑/↓] select, [Enter] confirm, [Esc] deny, or type what to do instead"
+                        .into();
                 app.pending_approval = Some(req);
+                app.approval_row = 0;
+                app.approval_note.clear();
                 app.approval_scroll.set(0);
                 app.ring = true;
                 app.tell = Some("needs your approval");
@@ -2355,6 +2390,8 @@ fn run_tui_loop(
             let was_own = std::mem::take(&mut app.runs_own);
             app.steering.clear();
             app.pending_approval = None;
+            app.approval_row = 0;
+            app.approval_note.clear();
             app.pending_question = None;
             let unsent = h.control.take_unsent();
             let go_on = res.is_ok() && !h.was_stopped;
@@ -2691,37 +2728,101 @@ fn handle_key(
     let typed =
         matches!(key.code, KeyCode::Char(_)) && !key.modifiers.contains(KeyModifiers::CONTROL);
     if app.pending_approval.is_some() && !(typed && app.is_typing()) {
-        let decision = match key.code {
-            KeyCode::Up | KeyCode::PageUp | KeyCode::Down | KeyCode::PageDown => {
-                app.scroll_approval(match key.code {
-                    KeyCode::Up => -1,
-                    KeyCode::PageUp => -10,
-                    KeyCode::Down => 1,
-                    _ => 10,
-                });
-                None
+        let can_save = app
+            .pending_approval
+            .as_ref()
+            .is_some_and(ApprovalRequest::can_be_saved);
+        let choice_count = if can_save { 4 } else { 3 };
+        let note_row = choice_count;
+        let mut decision: Option<ApprovalDecision> = None;
+        match key.code {
+            KeyCode::PageUp => app.scroll_approval(-10),
+            KeyCode::PageDown => app.scroll_approval(10),
+            KeyCode::Up => {
+                if app.approval_row == 0 {
+                    app.scroll_approval(-1);
+                } else {
+                    app.approval_row = app.approval_row.saturating_sub(1);
+                }
             }
-            // Not Enter: it is easily pressed for something else as the question appears.
-            KeyCode::Char('y') | KeyCode::Char('Y') => Some(ApprovalDecision::AllowOnce),
-            KeyCode::Char('a') | KeyCode::Char('A') => Some(ApprovalDecision::AlwaysAllowCategory),
-            KeyCode::Char('s') | KeyCode::Char('S')
-                if app
-                    .pending_approval
-                    .as_ref()
-                    .is_some_and(ApprovalRequest::can_be_saved) =>
-            {
-                Some(ApprovalDecision::AlwaysSave)
+            KeyCode::Down => {
+                app.approval_row = (app.approval_row + 1).min(note_row);
             }
-            KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => Some(ApprovalDecision::Deny),
-            _ => None,
-        };
+            KeyCode::Esc => {
+                decision = Some(ApprovalDecision::Deny);
+            }
+            KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                app.approval_note.clear();
+            }
+            KeyCode::Backspace => {
+                app.approval_note.pop();
+            }
+            KeyCode::Enter => {
+                let trimmed = app.approval_note.trim();
+                if !trimmed.is_empty() {
+                    let lower = trimmed.to_ascii_lowercase();
+                    decision = Some(match lower.as_str() {
+                        "y" | "yes" => ApprovalDecision::AllowOnce,
+                        "a" | "allow" | "always" => ApprovalDecision::AlwaysAllowCategory,
+                        "s" | "save" if can_save => ApprovalDecision::AlwaysSave,
+                        "n" | "no" => ApprovalDecision::Deny,
+                        _ => ApprovalDecision::DenyWithNote(trimmed.to_string()),
+                    });
+                } else {
+                    let row = app.approval_row.min(note_row);
+                    decision = match (can_save, row) {
+                        (_, 0) => Some(ApprovalDecision::AllowOnce),
+                        (_, 1) => Some(ApprovalDecision::AlwaysAllowCategory),
+                        (true, 2) => Some(ApprovalDecision::AlwaysSave),
+                        (true, 3) | (false, 2) => Some(ApprovalDecision::Deny),
+                        _ => None,
+                    };
+                }
+            }
+            // Single letters never submit immediately (`6a`): digits select a row when the note box
+            // is empty, and all other text accumulates in the "say no instead" input until Enter.
+            KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                if app.approval_note.is_empty()
+                    && app.approval_row < choice_count
+                    && c.to_digit(10)
+                        .is_some_and(|n| (1..=choice_count as u32).contains(&n))
+                {
+                    app.approval_row = c.to_digit(10).unwrap() as usize - 1;
+                } else {
+                    app.approval_row = note_row;
+                    app.approval_note.push(c);
+                }
+            }
+            _ => {}
+        }
         if let Some(dec) = decision {
+            app.approval_row = 0;
+            app.approval_note.clear();
             if let Some(req) = app.pending_approval.take() {
-                let label = match dec {
-                    ApprovalDecision::AlwaysSave => "Allowed from now on",
-                    ApprovalDecision::AllowOnce => "Allowed once",
-                    ApprovalDecision::AlwaysAllowCategory => "Always allowed for session",
-                    ApprovalDecision::Deny => "Denied",
+                let summary = req.action_summary.clone();
+                let label = match &dec {
+                    ApprovalDecision::AlwaysSave => {
+                        let what =
+                            ChannelApprovalHandler::save_label(&summary).unwrap_or("this action");
+                        let undo_hint = if summary.starts_with("open the website ") {
+                            "Remove it from `web_hosts` in your kestrel.toml."
+                        } else {
+                            "Remove it anytime with `kestrel rules list` and `kestrel rules remove`."
+                        };
+                        app.chat.push(ChatEntry::System(format!(
+                            "Saved permanent allow rule for {what}. {undo_hint}"
+                        )));
+                        "Always allowed (saved)".to_string()
+                    }
+                    ApprovalDecision::AllowOnce => "Allowed once".to_string(),
+                    ApprovalDecision::AlwaysAllowCategory => "Allowed in this session".to_string(),
+                    ApprovalDecision::Deny => "Denied".to_string(),
+                    ApprovalDecision::DenyWithNote(note) => {
+                        app.chat.push(ChatEntry::System(format!(
+                            "Denied and told Kestrel: {note}"
+                        )));
+                        "Denied with note".to_string()
+                    }
                 };
                 app.status_message = format!("Approval: {label}");
                 let _ = req.reply_tx.send(dec);
@@ -3534,8 +3635,53 @@ mod tests {
         );
         assert!(app.input == "may" && reply.try_recv().is_err());
         app.last_typed = Instant::now().checked_sub(Duration::from_secs(2));
+        // A single letter never approves without Enter (`6a`).
         press(&mut app, &mut config, &[KeyCode::Char('y')]);
+        assert!(reply.try_recv().is_err());
+        press(&mut app, &mut config, &[KeyCode::Enter]);
         assert_eq!(reply.try_recv().unwrap(), ApprovalDecision::AllowOnce);
+
+        // Typing "stop" at a saveable command prompt must not save a permanent rule (`6a` + `6b`).
+        let (reply_tx, reply) = mpsc::channel();
+        app.pending_approval = Some(ApprovalRequest {
+            action_summary: "run command `npm install` with network access".into(),
+            reply_tx,
+        });
+        app.approval_row = 0;
+        app.approval_note.clear();
+        press(
+            &mut app,
+            &mut config,
+            &[
+                KeyCode::Char('s'),
+                KeyCode::Char('t'),
+                KeyCode::Char('o'),
+                KeyCode::Char('p'),
+            ],
+        );
+        assert!(reply.try_recv().is_err());
+        press(&mut app, &mut config, &[KeyCode::Enter]);
+        assert_eq!(
+            reply.try_recv().unwrap(),
+            ApprovalDecision::DenyWithNote("stop".into())
+        );
+
+        // Saving a permanent rule requires Enter and logs the undo hint in chat (`6a`).
+        let (reply_tx, reply) = mpsc::channel();
+        app.pending_approval = Some(ApprovalRequest {
+            action_summary: "run command `npm test`".into(),
+            reply_tx,
+        });
+        app.approval_row = 0;
+        app.approval_note.clear();
+        press(&mut app, &mut config, &[KeyCode::Char('3')]);
+        assert!(reply.try_recv().is_err());
+        press(&mut app, &mut config, &[KeyCode::Enter]);
+        assert_eq!(reply.try_recv().unwrap(), ApprovalDecision::AlwaysSave);
+        assert!(app.chat.iter().any(|entry| matches!(
+            entry,
+            ChatEntry::System(text) if text.contains("kestrel rules remove")
+        )));
     }
 
     #[test]

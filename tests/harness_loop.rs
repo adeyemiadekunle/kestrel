@@ -1087,3 +1087,118 @@ fn old_settings_for_the_execution_mode_still_load() {
     kestrel::cli::Cli::try_parse_from(["kestrel", "--execution-mode", "classic", "run", "hi"])
         .unwrap();
 }
+
+#[test]
+fn mid_turn_compaction_preserves_active_skills_and_user_preferences() {
+    let dir = TempDir::new().unwrap();
+    let skill_dir = dir.path().join(".kestrel/skills/strict-style");
+    std::fs::create_dir_all(&skill_dir).unwrap();
+    std::fs::write(
+        skill_dir.join("SKILL.md"),
+        "---\nname: strict-style\ndescription: enforce strict style\ntriggers:\n  - \"strict-style-token\"\n---\nUNIQUE_SKILL_RULE_9911\n",
+    )
+    .unwrap();
+    // Large distinct files so mid-turn compaction cannot avoid full LLM summarization.
+    for i in 0..5 {
+        std::fs::write(
+            dir.path().join(format!("big{i}.txt")),
+            format!("file-{i}-content-").repeat(1_400),
+        )
+        .unwrap();
+    }
+
+    let (provider, mut h) = harness(
+        dir.path(),
+        vec![
+            Call("read_file", json!({ "path": "big0.txt" })),
+            Call("read_file", json!({ "path": "big1.txt" })),
+            Call("read_file", json!({ "path": "big2.txt" })),
+            Call("read_file", json!({ "path": "big3.txt" })),
+            Say("Summary of earlier work."),
+            Say("All done."),
+        ],
+        AgentConfig {
+            compact_at_tokens: Some(12_000),
+            ..Default::default()
+        },
+    );
+    h.memory
+        .save(
+            "UNIQUE_PREF_4488",
+            Some("user_preference".into()),
+            vec!["preference".into()],
+            kestrel::memory::MemoryScope::Workspace,
+            5,
+        )
+        .unwrap();
+    h.skills = Arc::new(kestrel::skills::SkillManager::discover(dir.path(), &[]));
+
+    let sink = CollectingEventSink::default();
+    let reply = h
+        .run_prompt("apply strict-style-token please", Vec::new(), &sink)
+        .unwrap();
+    assert_eq!(reply, "All done.");
+
+    let compacted = sink
+        .events
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|e| matches!(e, HarnessEvent::ContextCompacted { .. }));
+    assert!(compacted, "expected mid-turn compaction to trigger");
+
+    // The final request after mid-turn compaction must still carry both the skill and preferences (`1a`).
+    let last_req = provider.requests.lock().unwrap().last().unwrap().0.clone();
+    let combined: String = last_req.iter().map(all_text).collect::<Vec<_>>().join("\n");
+    assert!(
+        combined.contains("UNIQUE_SKILL_RULE_9911"),
+        "active skill lost after mid-turn compaction"
+    );
+    assert!(
+        combined.contains("UNIQUE_PREF_4488"),
+        "user preference lost after mid-turn compaction"
+    );
+}
+
+#[test]
+fn undo_notice_survives_session_save_and_resume() {
+    let dir = TempDir::new().unwrap();
+    std::fs::write(dir.path().join("note.txt"), "before\n").unwrap();
+
+    let (_p1, mut h1) = harness(
+        dir.path(),
+        vec![write("note.txt", "after\n"), Say("Updated.")],
+        AgentConfig::default(),
+    );
+    h1.save_each_step = true;
+    h1.run_prompt("edit note.txt", Vec::new(), &CollectingEventSink::default())
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("note.txt")).unwrap(),
+        "after\n"
+    );
+
+    h1.undo().unwrap();
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("note.txt")).unwrap(),
+        "before\n"
+    );
+    let session_id = h1.session.id.clone();
+
+    // Simulate restarting Kestrel and resuming the saved session (`4c`).
+    let loaded = kestrel::session::Session::load(dir.path(), &session_id).unwrap();
+    let (p2, mut h2) = harness(dir.path(), vec![Say("Got it.")], AgentConfig::default());
+    h2.resume(loaded);
+    h2.run_prompt(
+        "what is in note.txt now?",
+        Vec::new(),
+        &CollectingEventSink::default(),
+    )
+    .unwrap();
+
+    let sent = p2.last_message(0);
+    assert!(
+        sent.contains("undid your changes to") && sent.contains("note.txt"),
+        "model was not told about persisted undo after resume: {sent}"
+    );
+}

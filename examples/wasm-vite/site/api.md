@@ -6,7 +6,7 @@
 | `kestrel serve --http 127.0.0.1:7788` | Requests over HTTP. [A part of it](#over-http) works there |
 | `kestrel run "…" --json-events` | One task. It prints an [event](#events) per line |
 
-`--workspace`, `--model` and `--mode` choose the project, the model and what Kestrel may do, `--add-dir ../api` lets it [work in another folder too](../docs/#work-in-several-folders) (from version 0.11.0 on), `--max-cost 2` stops a session when it has cost $2, and `--thinking high` lets the model think more. This page describes version 0.10.0.
+`--workspace`, `--model` and `--mode` choose the project, the model and what Kestrel may do, `--add-dir ../api` lets it [work in another folder too](../docs/#work-in-several-folders) (from version 0.11.0 on), `--max-cost 2` stops a session when it has cost $2, and `--thinking high` lets the model think more. This page describes version 0.11.0.
 
 ## Send a request
 
