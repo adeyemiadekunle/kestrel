@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-28
+
 ### Security
 - **Hardened OS sandboxing and credential isolation**: Linux `bwrap` mounts now mask sensitive credential paths (`~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.config/gcloud`, `.env*`, etc.) and isolate IPC/network namespaces when network is off; child commands and untrusted MCP subprocesses scrub ambient API keys and auth tokens; `kestrel doctor` probes Linux `bwrap`/seccomp availability; and child process resource limits (`RLIMIT_NPROC`/`RLIMIT_NOFILE` on Unix, Job Objects on Windows) bound runaway processes.
 - **Authenticated loopback suggestions and `keep_out_of_files` parity**: `kestrel serve --http` requires a session bearer token for `/v1/suggest` and `/v1/completions` (wired into VS Code), and inline suggestions honor `keep_out_of_files` / `[[file_rules]]` across target and neighbor buffers.
