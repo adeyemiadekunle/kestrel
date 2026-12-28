@@ -577,15 +577,27 @@ function page(source, style, script) {
 <body>
   <main id="scroll">
     <div id="notice" hidden>
-      ${BIRD}
-      <h2>What should Kestrel do?</h2>
-      <p>It reads your files, changes them and runs commands. You decide what it may do.</p>
-      <div>
-        <button type="button" class="start">Explain this project to me</button>
-        <button type="button" class="start">Find a bug and fix it</button>
-        <button type="button" class="start">Review my changes</button>
+      <div class="notice-head">
+        <div class="notice-emblem">${BIRD}</div>
+        <span class="notice-pill">MIT Open Source</span>
       </div>
-      <p>Type / for commands. To ask about some code, select it and choose “Add the Selection to the Chat” from its menu.</p>
+      <h2>What should Kestrel do?</h2>
+      <p>Kestrel reads your code, edits files, and runs commands right here. You approve what it may do.</p>
+      <div class="ideas">
+        <button type="button" class="start" data-prompt="Explain this project to me">
+          <span class="start-title">Explain this project</span>
+          <span class="start-hint">Architecture &amp; entry points</span>
+        </button>
+        <button type="button" class="start" data-prompt="Find a bug and fix it">
+          <span class="start-title">Find a bug and fix it</span>
+          <span class="start-hint">Trace root cause &amp; patch</span>
+        </button>
+        <button type="button" class="start" data-prompt="Review my changes">
+          <span class="start-title">Review my changes</span>
+          <span class="start-hint">Check uncommitted diffs</span>
+        </button>
+      </div>
+      <p class="notice-tip">Type <kbd>/</kbd> for commands, or select code and choose “Add the Selection to the Chat”.</p>
     </div>
     <div id="log" role="log" aria-label="Chat"></div>
     <div id="working" role="status" hidden>${BIRD}<span>Working</span></div>

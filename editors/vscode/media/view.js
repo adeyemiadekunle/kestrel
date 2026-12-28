@@ -66,8 +66,21 @@ function element(item, number) {
         files.length > 0 && make("div", { class: "chips" }, ...files),
       );
     }
-    case "agent":
-      return markdown(item.text, open);
+    case "agent": {
+      let timer;
+      const copy = (event) => {
+        const btn = event.currentTarget;
+        navigator.clipboard?.writeText(item.text);
+        btn.textContent = "Copied";
+        clearTimeout(timer);
+        timer = setTimeout(() => { btn.textContent = "Copy"; }, 1500);
+      };
+      return make(
+        "div", { class: "reply" },
+        markdown(item.text, open),
+        make("button", { type: "button", class: "reply-copy", title: "Copy reply", onclick: copy }, "Copy"),
+      );
+    }
     case "thought":
       return make(
         "details", { class: "thought" },
@@ -151,7 +164,12 @@ function ask({ heading, code, more, isPermission, takesOwnWords, choices }, numb
   const is = (...kinds) => choices.filter(({ kind }) => kinds.includes(kind));
   const about = make(
     "div", { class: "about", tabindex: -1 },
-    make("div", { class: isPermission ? "text heading" : "text" }, ...(isPermission ? [heading] : words(heading))),
+    make(
+      "div",
+      { class: isPermission ? "heading" : "heading heading-question" },
+      make("span", { class: "signal-dot", "aria-hidden": "true" }),
+      make("span", { class: "text" }, ...(isPermission ? [heading] : words(heading))),
+    ),
     code && make("pre", {}, make("code", {}, code)),
     more && make("div", { class: "text note" }, more),
   );
@@ -485,7 +503,7 @@ at("box").addEventListener("click", ({ target }) => {
 // The words go into the message, where the user can change them first.
 for (const button of document.querySelectorAll(".start")) {
   button.addEventListener("click", () => {
-    input.value = button.textContent;
+    input.value = button.dataset.prompt ?? button.textContent;
     input.focus();
     fit();
   });
