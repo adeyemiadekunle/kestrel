@@ -1,5 +1,5 @@
 /** The newest Kestrel Desktop. Its files have the version in their names, so this changes with each release. */
-export const DESKTOP = "0.2.0";
+export const DESKTOP = "0.2.1";
 
 const FILES = `https://github.com/kunemi-group/kestrel-desktop/releases/download/v${DESKTOP}/Kestrel_${DESKTOP}`;
 
