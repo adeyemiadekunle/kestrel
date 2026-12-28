@@ -61,4 +61,6 @@ test("home and subpages include the theme toggle, studio tabs, and open-source s
   assert.ok(pages[""].includes('id="tab-editor"'));
   assert.ok(pages[""].includes('id="surface-copy"'));
   assert.ok(pages[""].includes('class="oss-band"'));
+  assert.ok(pages[""].includes('class="oss-stats"'));
+  assert.ok(pages[""].includes("0 cookies or browser tracking"));
 });
