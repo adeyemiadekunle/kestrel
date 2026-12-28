@@ -834,6 +834,8 @@ pub struct AgentHarness {
     pub(crate) usage_now: Arc<Mutex<crate::session_commands::Usage>>,
     /// One-shot notice injected into the next turn if the repo changed while the session was closed (`2J`).
     repo_changed_notice: Option<String>,
+    /// Elapsed milliseconds of the most recent context compaction (`3h`).
+    last_compaction_ms: std::sync::atomic::AtomicU64,
 }
 
 /// How a turn ended.
@@ -1012,6 +1014,7 @@ impl AgentHarness {
             open_session: None,
             usage_now: Default::default(),
             repo_changed_notice: None,
+            last_compaction_ms: std::sync::atomic::AtomicU64::new(0),
         }
     }
 
@@ -1867,9 +1870,9 @@ impl AgentHarness {
         self.policy.keep_to_rules();
         self.config.max_cost_usd = crate::managed::rules().cost(self.config.max_cost_usd);
         if self.depth == 0 {
-            let spent = self.session.total_cost_usd;
-            let limit = self.config.max_cost_usd;
-            self.budget = limit.map(|limit| Arc::new(Mutex::new(limit - spent)));
+            self.budget = self
+                .remaining_budget()
+                .map(|left| Arc::new(Mutex::new(left)));
             self.offer_questions();
         }
         let mut progress = Progress::default();
@@ -1898,6 +1901,17 @@ impl AgentHarness {
 
         self.answer = self.given_answer();
         self.session.turns_completed += 1;
+        // Optional proactive pre-compaction between turns (`3h`) when approaching threshold.
+        if self.depth == 0
+            && self.outcome == TurnOutcome::Finished
+            && self
+                .harness_config
+                .as_deref()
+                .is_some_and(|cfg| cfg.pre_compact)
+            && self.context_tokens() >= (self.compact_at() * 85) / 100
+        {
+            let _ = self.compact_about(0, None);
+        }
         self.note_state();
         sink.on_event(&HarnessEvent::TurnFinished {
             steps: progress.steps,
@@ -2821,6 +2835,81 @@ impl AgentHarness {
         }
     }
 
+    /// Tightest remaining USD budget across session, daily, and 30-day monthly caps (`2I`).
+    fn remaining_budget(&self) -> Option<f64> {
+        let managed = crate::managed::rules();
+        let cfg = self.harness_config.as_deref();
+        let session_limit = managed.cost(self.config.max_cost_usd);
+        let day_limit = managed.cost_per_day(cfg.and_then(|c| c.max_cost_usd_per_day));
+        let month_limit = managed.cost_per_month(cfg.and_then(|c| c.max_cost_usd_per_month));
+
+        let mut left = session_limit.map(|limit| limit - self.session.total_cost_usd);
+        if day_limit.is_some() || month_limit.is_some() {
+            if let Some(dir) = self.usage_dir.clone().or_else(crate::usage::default_dir) {
+                if let Some(limit) = day_limit {
+                    let spent = crate::usage::report(&dir, 1, None)
+                        .map(|r| r.total.cost_usd)
+                        .unwrap_or(0.0);
+                    let rem = limit - spent;
+                    left = Some(left.map_or(rem, |prev| prev.min(rem)));
+                }
+                if let Some(limit) = month_limit {
+                    let spent = crate::usage::report(&dir, 30, None)
+                        .map(|r| r.total.cost_usd)
+                        .unwrap_or(0.0);
+                    let rem = limit - spent;
+                    left = Some(left.map_or(rem, |prev| prev.min(rem)));
+                }
+            }
+        }
+        left
+    }
+
+    /// Asks a quick ephemeral side-question (`/btw`) reusing the current conversation's cached
+    /// prefix with tools disabled, without adding the Q&A to session history (`3g`).
+    pub fn ask_btw(&mut self, question: &str) -> Result<String> {
+        let trimmed = question.trim();
+        if trimmed.is_empty() {
+            anyhow::bail!("Usage: /btw <question>");
+        }
+        let mut messages = Vec::with_capacity(self.session.messages.len() + 2);
+        messages.push(Message::system(self.system_prompt()));
+        messages.extend(self.session.messages.iter().cloned());
+        messages.push(Message::user(format!(
+            "[Side question — answer concisely from the conversation context without calling tools]\n{trimmed}"
+        )));
+        let req = CompletionRequest {
+            model: self.client.spec.model.clone(),
+            messages,
+            tools: Vec::new(),
+            max_tokens: Some(self.client.capabilities.default_max_tokens.min(2048)),
+            temperature: Some(0.2),
+            stream: false,
+            thinking_level: None,
+            thinking_budget_tokens: None,
+            tool_choice: crate::llm::types::ToolChoice::None,
+            stop_sequences: Vec::new(),
+            extra_headers: Default::default(),
+        };
+        let (resp, _) = self
+            .client
+            .complete(&req, None)
+            .map_err(|e| anyhow::anyhow!("side question (/btw) failed: {e}"))?;
+        let bill = Bill {
+            model: self.client.spec.canonical_id(),
+            cost_usd: self.client.estimate_cost_usd(&resp.usage),
+        };
+        self.charge(&resp.usage, &bill);
+        self.note_usage();
+        Ok(resp.message.text_content())
+    }
+
+    /// Elapsed milliseconds of the most recent compaction (`3h`).
+    pub fn last_compaction_ms(&self) -> u64 {
+        self.last_compaction_ms
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     fn is_budget_spent(&self) -> bool {
         let left = self.budget.as_ref().map(|budget| *budget.lock().unwrap());
         // A limit that is not a number allows nothing.
@@ -2830,13 +2919,34 @@ impl AgentHarness {
     /// Ends the turn at the spending limit. The model is not asked for a report, as that costs too.
     fn stop_spending(&mut self, sink: &dyn EventSink) -> String {
         self.outcome = TurnOutcome::SpendingLimit;
-        let limit = usd(self.config.max_cost_usd.unwrap_or_default());
+        let managed = crate::managed::rules();
+        let cfg = self.harness_config.as_deref();
+        let day_limit = managed.cost_per_day(cfg.and_then(|c| c.max_cost_usd_per_day));
+        let month_limit = managed.cost_per_month(cfg.and_then(|c| c.max_cost_usd_per_month));
         let text = if self.depth == 0 {
-            format!(
-                "[Stopped at the spending limit of {limit}: this session has cost {}. The work \
-                 may be half done. To go on, raise the limit with /limit, --max-cost or max_cost_usd.]",
-                usd(self.session.total_cost_usd)
-            )
+            if let Some(limit) = self.config.max_cost_usd {
+                format!(
+                    "[Stopped at the spending limit of {}: this session has cost {}. The work \
+                     may be half done. To go on, raise the limit with /limit, --max-cost or max_cost_usd.]",
+                    usd(limit),
+                    usd(self.session.total_cost_usd)
+                )
+            } else if let Some(limit) = day_limit {
+                format!(
+                    "[Stopped at the daily spending limit of {} (`max_cost_usd_per_day`). Raise it in settings to continue.]",
+                    usd(limit)
+                )
+            } else if let Some(limit) = month_limit {
+                format!(
+                    "[Stopped at the monthly spending limit of {} (`max_cost_usd_per_month`). Raise it in settings to continue.]",
+                    usd(limit)
+                )
+            } else {
+                format!(
+                    "[Stopped at the spending limit: this session has cost {}.]",
+                    usd(self.session.total_cost_usd)
+                )
+            }
         } else {
             "[This subagent stopped at the user's spending limit, so its work is not finished.]"
                 .into()
@@ -2958,6 +3068,20 @@ impl AgentHarness {
     }
 
     pub(crate) fn compact_about(
+        &mut self,
+        target: usize,
+        focus: Option<&str>,
+    ) -> Result<(usize, usize)> {
+        let started = std::time::Instant::now();
+        let outcome = self.compact_about_inner(target, focus);
+        self.last_compaction_ms.store(
+            started.elapsed().as_millis() as u64,
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        outcome
+    }
+
+    fn compact_about_inner(
         &mut self,
         target: usize,
         focus: Option<&str>,
@@ -4475,5 +4599,25 @@ mod tests {
         let gone = LlmError::Transport("refused".into());
         assert_eq!(retry_wait(&gone, 0, false), Some(1_000));
         assert_eq!(retry_wait(&gone, 0, true), None);
+    }
+
+    #[test]
+    fn btw_answers_ephemerally_without_mutating_session_history() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let client = Arc::new(LlmClient::from_spec(
+            "mock://echo",
+            crate::llm::ClientOptions::default(),
+        ));
+        let policy =
+            WorkspacePolicy::new(tmp.path().to_path_buf(), PermissionMode::ReadOnly).unwrap();
+        let mut harness = AgentHarness::new(client, policy, AgentConfig::default());
+        let before_len = harness.session.messages.len();
+        let reply = harness.ask_btw("What port does this use?").unwrap();
+        assert!(reply.contains("What port does this use?"), "{reply}");
+        assert_eq!(
+            harness.session.messages.len(),
+            before_len,
+            "/btw must not append to session history"
+        );
     }
 }

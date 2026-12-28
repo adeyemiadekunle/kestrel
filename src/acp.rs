@@ -761,6 +761,7 @@ impl Server {
                         "fork" => crate::session_commands::fork(harness),
                         "agents" => Ok(fenced(&crate::session_commands::agents(harness), "")),
                         "tokens" | "context" => Ok(fenced(&harness.usage().text(), "")),
+                        "btw" => harness.ask_btw(rest_arg),
                         "undo" => harness.undo().map(|undone| {
                             let note = undone.note().map(|note| format!(" {note}"));
                             match undone.restored.len() {

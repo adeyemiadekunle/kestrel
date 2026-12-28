@@ -149,6 +149,33 @@ if [ "$INPUT_SUMMARY" = true ] && [ -n "$short" ]; then
   printf '## Kestrel\n\n%s\n' "$short" >> "$GITHUB_STEP_SUMMARY"
 fi
 
+# Optional line-level PR review comments (`2G`) when running on a pull request.
+if [ "${INPUT_REVIEW_COMMENTS:-false}" = true ] && [ -n "${GITHUB_EVENT_PATH:-}" ] && [ -f "${GITHUB_EVENT_PATH:-}" ] && command -v gh >/dev/null; then
+  pr_number="$(jq -r '.pull_request.number // .number // empty' "$GITHUB_EVENT_PATH" 2>/dev/null || true)"
+  if [ -n "$pr_number" ] && [ -n "${GITHUB_REPOSITORY:-}" ]; then
+    payload="$(jq -nc --rawfile raw "$answer_file" '
+      ($raw | try fromjson catch null) as $parsed
+      | if ($parsed | type) == "object" and ($parsed.comments | type) == "array" then
+          {
+            event: "COMMENT",
+            body: ($parsed.summary // "Kestrel code review"),
+            comments: ($parsed.comments | map(select(.path and .line and .body) | {path, line: (.line | tonumber), body}))
+          }
+        elif ($parsed | type) == "array" then
+          {
+            event: "COMMENT",
+            body: "Kestrel code review",
+            comments: ($parsed | map(select(.path and .line and .body) | {path, line: (.line | tonumber), body}))
+          }
+        else empty end
+    ' 2>/dev/null || true)"
+    if [ -n "$payload" ] && [ "$(printf '%s' "$payload" | jq '.comments | length')" -gt 0 ]; then
+      printf '%s' "$payload" | gh api "repos/${GITHUB_REPOSITORY}/pulls/${pr_number}/reviews" --method POST --input - || \
+        echo "::warning title=Kestrel::Could not post inline PR review comments; see workflow summary."
+    fi
+  fi
+fi
+
 case "$outcome" in
   finished) echo "Kestrel is done. Estimated cost: \$${cost:-unknown}" ;;
   checks_failed) echo "::warning title=Kestrel::The edited code does not pass its checks." ;;

@@ -127,6 +127,15 @@ pub struct HarnessConfig {
     /// What one session may cost, in US dollars. A turn stops when that is reached.
     #[serde(default)]
     pub max_cost_usd: Option<f64>,
+    /// Daily spending cap across sessions on this computer, in US dollars (`2I`).
+    #[serde(default)]
+    pub max_cost_usd_per_day: Option<f64>,
+    /// 30-day rolling monthly spending cap across sessions on this computer, in US dollars (`2I`).
+    #[serde(default)]
+    pub max_cost_usd_per_month: Option<f64>,
+    /// Proactively compact between turns when context exceeds 85% of the compaction threshold (`3h`).
+    #[serde(default)]
+    pub pre_compact: bool,
     /// Context size at which to compact the conversation. Defaults to 200,000 tokens, or four
     /// fifths of the model's window if that is less.
     #[serde(default)]
@@ -271,6 +280,9 @@ impl Default for HarnessConfig {
             sandbox_localhost: false,
             max_steps: default_max_steps(),
             max_cost_usd: None,
+            max_cost_usd_per_day: None,
+            max_cost_usd_per_month: None,
+            pre_compact: false,
             verify: true,
             verify_command: None,
             builtin_skills: true,
@@ -329,6 +341,9 @@ struct PartialHarnessConfig {
     sandbox_localhost: Option<bool>,
     max_steps: Option<usize>,
     max_cost_usd: Option<f64>,
+    max_cost_usd_per_day: Option<f64>,
+    max_cost_usd_per_month: Option<f64>,
+    pre_compact: Option<bool>,
     compact_at_tokens: Option<usize>,
     verify: Option<bool>,
     verify_command: Option<String>,
@@ -491,6 +506,9 @@ impl PartialHarnessConfig {
             plugin_catalogs: _,
             profiles: _,
             max_cost_usd: _,
+            max_cost_usd_per_day: _,
+            max_cost_usd_per_month: _,
+            pre_compact: _,
             usage_log: _,
             reports: _,
             suggestion_model: _,
@@ -555,6 +573,20 @@ impl PartialHarnessConfig {
             .take_if(|limit| limit.is_nan() || *limit > own_limit)
         {
             ignored.push(format!("max_cost_usd = {limit}"));
+        }
+        let own_day = current.max_cost_usd_per_day.unwrap_or(f64::INFINITY);
+        if let Some(limit) = self
+            .max_cost_usd_per_day
+            .take_if(|limit| limit.is_nan() || *limit > own_day)
+        {
+            ignored.push(format!("max_cost_usd_per_day = {limit}"));
+        }
+        let own_month = current.max_cost_usd_per_month.unwrap_or(f64::INFINITY);
+        if let Some(limit) = self
+            .max_cost_usd_per_month
+            .take_if(|limit| limit.is_nan() || *limit > own_month)
+        {
+            ignored.push(format!("max_cost_usd_per_month = {limit}"));
         }
         // It sends code, and costs money, while the user only types.
         if let Some(model) = self.suggestion_model.take() {
@@ -848,6 +880,8 @@ impl HarnessConfig {
         self.default_mode = rules.mode(self.default_mode);
         self.sandbox_mode = rules.sandbox(self.sandbox_mode);
         self.max_cost_usd = rules.cost(self.max_cost_usd);
+        self.max_cost_usd_per_day = rules.cost_per_day(self.max_cost_usd_per_day);
+        self.max_cost_usd_per_month = rules.cost_per_month(self.max_cost_usd_per_month);
         self.web &= rules.allows_web();
         self.browser &= rules.allows_browser();
         Ok(())
@@ -896,6 +930,15 @@ impl HarnessConfig {
         }
         if parsed.max_cost_usd.is_some() {
             self.max_cost_usd = parsed.max_cost_usd;
+        }
+        if parsed.max_cost_usd_per_day.is_some() {
+            self.max_cost_usd_per_day = parsed.max_cost_usd_per_day;
+        }
+        if parsed.max_cost_usd_per_month.is_some() {
+            self.max_cost_usd_per_month = parsed.max_cost_usd_per_month;
+        }
+        if let Some(pc) = parsed.pre_compact {
+            self.pre_compact = pc;
         }
         if parsed.compact_at_tokens.is_some() {
             self.compact_at_tokens = parsed.compact_at_tokens;
