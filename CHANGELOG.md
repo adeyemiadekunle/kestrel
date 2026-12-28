@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.12.1] - 2026-12-28
+
+### Added
+- **Sky & Kestrel Visual System for VS Code Chat (`editors/vscode`)**: upgraded the VS Code chat webview with Kestrel's rufous accent, slate tinting, and restrained yellow waiting signal adapted natively to VS Code Light, Dark, and High Contrast themes, with a framed empty-session welcome canvas, structured idea cards, flight-rail tool/thought guides, hover-revealed reply copy buttons, auto-resetting code-copy buttons, elevated composer with warm focus halo, framed queued-message cards, and floating popovers.
+- **Daylight-First Open-Source Website Revamp**: redesigned the Kestrel website (`kunemi-group.github.io/kestrel`) with the Sky & Kestrel visual system, floating frosted navigation with Light/Dark theme toggle across all pages, interactive macOS-framed Studio Showcase, and 6-surface interactive quickstart switcher.
+- **Zero-Tracking Public Adoption Stats & Refreshed MIT README**: added build-time aggregation of public package and release downloads across GitHub Releases, crates.io, npm, and PyPI with daily automated refresh and zero cookies or browser tracking.
+
 ## [0.12.0] - 2026-12-28
 
 ### Security
