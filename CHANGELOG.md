@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+- **Hardened OS sandboxing and credential isolation**: Linux `bwrap` mounts now mask sensitive credential paths (`~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.config/gcloud`, `.env*`, etc.) and isolate IPC/network namespaces when network is off; child commands and untrusted MCP subprocesses scrub ambient API keys and auth tokens; `kestrel doctor` probes Linux `bwrap`/seccomp availability; and child process resource limits (`RLIMIT_NPROC`/`RLIMIT_NOFILE` on Unix, Job Objects on Windows) bound runaway processes.
+- **Authenticated loopback suggestions and `keep_out_of_files` parity**: `kestrel serve --http` requires a session bearer token for `/v1/suggest` and `/v1/completions` (wired into VS Code), and inline suggestions honor `keep_out_of_files` / `[[file_rules]]` across target and neighbor buffers.
+- **MCP `readOnlyHint` enforcement and command-family permission scopes**: under `workspace-write` policy, MCP tools without `readOnlyHint = true` require explicit user approval, and "always allow" bash rules scope to the specific command family (e.g. `npm test`, `cargo check`) rather than granting blanket `bash:*`.
+
+### Added
+- **OpenAI / ChatGPT OAuth 2.1 sign-in**: `kestrel login openai --oauth` (browser PKCE S256) and `kestrel login openai --device-code` (RFC 8628 headless flow) with OS keychain token storage and automatic silent refresh, while keeping Anthropic and Google strictly API-key based.
+- **Deny-with-note approvals and Enter-confirmed TUI prompts**: every surface (TUI, ACP, VS Code, HTTP server, and Rust/Node/Python SDKs) supports `DenyWithNote` so users can decline an action and steer the agent in one step, paired with per-command risk badges and a two-step Enter-confirmed TUI approval widget that prevents stray-keystroke permanent grants.
+- **Isolated worktree sessions and whole-session diffs**: `kestrel --worktree [NAME]` creates an isolated `.kestrel/worktrees/<name>` session while keeping session history and project trust anchored in the main repository; file tracking is isolated per `session_id`; `/diff all` and `session.diff` (`scope = "session"`) inspect cumulative session changes; and resuming a session summarizes external Git/file edits (`<repo_changed>`).
+- **Unified slash commands, mid-turn ACP steering, and live HTTP SSE**: a single `BUILTIN_COMMANDS` registry powers TUI, `kestrel run`, ACP (`kestrel acp`), and SDKs; `_kestrel/steer` delivers mid-turn steering from VS Code; `kestrel serve --http` streams live SSE token/tool events concurrently and exposes `POST /v1/stop`; and `AgentHarness::apply_settings` updates live sessions in place.
+- **Subagent `/review`, `/ci`, `/btw`, and GitHub Action inline PR comments**: `/review` runs a read-only code-review subagent, `/ci` inspects GitHub Actions checks, `/btw <question>` answers ephemeral side-questions against the cached prompt prefix without mutating history, and the GitHub Action supports `review-comments: true` for inline PR annotations.
+- **Daily/monthly spend caps, local project overrides, and stress benchmarks**: `max_cost_usd_per_day` and `max_cost_usd_per_month` in `kestrel.toml` and `ManagedRules`, gitignored `.kestrel/local.toml` project overrides, `.env`-safe ambient `workspace_digest`, `task_send_input` with automatic background promotion for stalled interactive commands, `--rollback-on-error`, keyboard-navigable `/model`/`/resume`/`/rewind` TUI pickers, inline `+N -M` file edit lines, and `--suite stress` evals with a `< 4,500`-token first-request CI budget guard.
+
+### Changed
+- **Tuned turn limits, inline bash output cap, and model pricing**: default `max_steps` increased from `50` to `80`; inline `bash` output capped at `10 KB` / `200 lines` (spilling full logs to disk); adaptive output reserve scales up to `32k` on `>= 200k`-context models; DeepSeek `estimate_cost_usd_at_utc` applies the 50% off-peak UTC discount (`16:30–00:30 UTC`); and `gemini-3.1-pro-preview` pricing reflects `$2/$12` (`$4/$18` above `200k`).
+- **Streamlined CLI `--help` and first-run onboarding**: top-level `kestrel --help` highlights everyday workflows with `kestrel login` / `kestrel logout` aliases, interactive `kestrel run` prints a stdin hint after 500ms, missing API keys show an interactive setup guide before network calls, and the website offers first-class Windows downloads and PowerShell install instructions.
+
+### Fixed
+- **Compaction, `apply_patch` anchoring, and turn resilience**: post-compaction turns re-inject active files, rules, and plan summary within budget; proactive mid-turn compaction prevents context overflow on large tool outputs; Anthropic prompt-cache prefixes survive micro-compaction; `apply_patch` enforces `@@` hunk headers and rejects ambiguous duplicate context; default worktree merges use `--no-commit` while keeping `.kestrel` skills visible; sandboxed auto-verify runs without raw Python approval prompts; TUI scroll position stays top-anchored during streaming; and poisoned session mutexes recover without crashing.
+
+### Removed
+- **Retired legacy configuration bloat**: removed `plan_before_execute` / `planner_model`, dead `.codex` / `.claude` legacy config readers (retaining `~/.agents/skills`), untrusted root `hooks.json` / `tools.json` auto-loading, and undocumented `KESTREL_MAX_STEPS` / `KESTREL_SANDBOX_MODE` environment overrides.
+
 ## [0.11.0] - 2026-12-27
 
 ### Added
