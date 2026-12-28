@@ -1,6 +1,15 @@
 import init, { WasmHarness } from "@kestrel-code/wasm";
 import wasmUrl from "@kestrel-code/wasm/kestrel_wasm_bg.wasm?url";
 import { Agent, type Listener } from "./agent.ts";
+import {
+  hasConnectedApi,
+  pickDefaultModel,
+  starterSuggestions,
+  terminalBarState,
+  visibleModelSpecs,
+  type CatalogModel,
+  type ConnectionState,
+} from "./connection-ui.ts";
 import { demoModel } from "./demo-model.ts";
 import { adaptHeroForPlatform, showDownload } from "./download.ts";
 import { providerModel, readyProviders, THINKING_LEVELS, type Model } from "./models.ts";
@@ -34,8 +43,14 @@ const screen = $("screen");
 const input = $<HTMLTextAreaElement>("input");
 const keyDialog = $<HTMLDialogElement>("key-dialog");
 const keyInput = $<HTMLInputElement>("key-input");
+const barTitle = $("bar-title");
+const modelSelect = $<HTMLSelectElement>("model-select");
+const openKeyButton = $<HTMLButtonElement>("open-key");
+const forgetButton = $<HTMLButtonElement>("forget");
 
 let kestrel: WasmHarness;
+let catalog: CatalogModel[] = [];
+let openRouterModelsCache: string[] = [];
 let ready: string[] = [];
 let workspace: Workspace;
 let agent: Agent;
@@ -53,17 +68,71 @@ const history: string[] = [];
 let recalled = 0;
 let following = true;
 
+function connectionState(): ConnectionState {
+  return { openRouterKey: Boolean(openRouter.savedKey()), proxyProviders: ready };
+}
+
+function syncConnectionUi() {
+  const state = connectionState();
+  const bar = terminalBarState(state);
+  barTitle.textContent = bar.title;
+  openKeyButton.textContent = bar.keyButtonLabel;
+  openKeyButton.classList.toggle("connected", bar.connected);
+  forgetButton.hidden = !state.openRouterKey;
+  modelSelect.hidden = !bar.showModelPicker;
+  if (bar.showModelPicker) {
+    const specs = visibleModelSpecs(state, catalog, {
+      openRouterModels: openRouterModelsCache,
+      openRouterDefault: openRouter.FREE_MODEL,
+    });
+    if (spec !== "demo" && !specs.includes(spec)) specs.unshift(spec);
+    modelSelect.replaceChildren(
+      ...specs.map((name) => {
+        const option = document.createElement("option");
+        option.value = name;
+        option.textContent = name;
+        option.selected = name === spec;
+        return option;
+      }),
+    );
+    modelSelect.value = spec;
+  }
+}
+
+async function refreshOpenRouterModels() {
+  if (!openRouter.savedKey()) {
+    openRouterModelsCache = [];
+    syncConnectionUi();
+    return;
+  }
+  try {
+    openRouterModelsCache = await openRouter.freeModels();
+  } catch {
+    openRouterModelsCache = [];
+  }
+  syncConnectionUi();
+}
+
 // ---- Commands ----
 
 function help() {
-  const rows = Object.values(COMMANDS).map(([usage, text]) => `${usage.padEnd(18)}${text}`);
+  const connected = hasConnectedApi(connectionState());
+  const rows = Object.entries(COMMANDS).map(([cmd, [usage, text]]) => {
+    const description = cmd === "/model" && connected ? "choose a connected model" : text;
+    return `${usage.padEnd(18)}${description}`;
+  });
   note([...rows, `${"!<command>".padEnd(18)}run a shell command yourself, such as !./test.sh`, `${"Esc".padEnd(18)}stop`].join("\n"));
 }
 
 function chooseModel(name: string) {
   if (!name) return note(`Using ${spec}. /models lists the others.`);
+  if (name === "demo" && hasConnectedApi(connectionState())) {
+    return problem("An API key is connected, so demo mode is hidden. Pick a live model with /models.");
+  }
   if (!useModel(name)) return problem("There is no key for that model. /key lets you use your own.");
   agent.clear();
+  syncConnectionUi();
+  showStatus();
   note(`Using ${spec}, in a new conversation.`);
 }
 
@@ -86,11 +155,20 @@ function useModel(name: string): boolean {
 }
 
 async function listModels() {
-  const all = JSON.parse(kestrel.list_models()) as { spec: string; provider: string }[];
-  const usable = all.filter((m) => ready.includes(m.provider)).map((m) => m.spec);
-  if (openRouter.savedKey()) usable.push(...(await openRouter.freeModels()));
-  note(["demo   (replies written in advance)", ...usable].join("\n"));
-  if (!openRouter.savedKey()) note("With an OpenRouter key there are more, some of them free: /key");
+  const state = connectionState();
+  if (state.openRouterKey) {
+    openRouterModelsCache = await openRouter.freeModels();
+    syncConnectionUi();
+  }
+  const specs = visibleModelSpecs(state, catalog, {
+    openRouterModels: openRouterModelsCache,
+    openRouterDefault: openRouter.FREE_MODEL,
+  });
+  const lines = specs.map((name) => (name === "demo" ? "demo   (replies written in advance)" : name));
+  note(lines.join("\n"));
+  if (!state.openRouterKey && !hasConnectedApi(state)) {
+    note("With an OpenRouter key there are more, some of them free: /key");
+  }
 }
 
 function setLimit(amount: string) {
@@ -162,11 +240,14 @@ function reset() {
   agent = new Agent(kestrel, workspace);
   Object.assign(agent, { cost: cost ?? 0, maxCost, thinking });
   log.replaceChildren();
+  const state = connectionState();
+  const bar = terminalBarState(state);
   note("A small project with a failing test is ready. Type /help for commands.");
-  if (spec === "demo") {
+  if (bar.showDemoBanner) {
     note("Replies are written in advance until you choose a real model. Some are free: /key");
   }
-  suggest("Fix the failing test", "Find every TODO", spec === "demo" ? "/key" : "/models");
+  suggest(...starterSuggestions(state));
+  syncConnectionUi();
 }
 
 // ---- Turns ----
@@ -458,7 +539,20 @@ for (const button of document.querySelectorAll<HTMLElement>(".copy")) {
 
 // ---- The visitor's own key ----
 
-$("open-key").addEventListener("click", () => keyDialog.showModal());
+openKeyButton.addEventListener("click", () => {
+  syncConnectionUi();
+  keyDialog.showModal();
+});
+modelSelect.addEventListener("change", () => {
+  const next = modelSelect.value;
+  if (!next || next === spec) return;
+  if (running) {
+    modelSelect.value = spec;
+    return note("Wait for this turn to finish (or press Esc) before switching models.");
+  }
+  chooseModel(next);
+  input.focus({ preventScroll: true });
+});
 $("sign-in").addEventListener("click", () => void openRouter.signIn());
 $("key-close").addEventListener("click", () => keyDialog.close());
 keyDialog.addEventListener("close", () => {
@@ -467,14 +561,21 @@ keyDialog.addEventListener("close", () => {
   $("key-error").textContent = "";
   input.focus({ preventScroll: true });
 });
-$("forget").addEventListener("click", () => {
+forgetButton.addEventListener("click", () => {
   openRouter.forgetKey();
+  openRouterModelsCache = [];
   if (spec.startsWith("openrouter/")) {
     running?.abort();
-    if (!useModel(FIRST_CHOICE)) useModel("demo");
+    const fallback = pickDefaultModel(connectionState(), catalog, {
+      firstProxyChoice: FIRST_CHOICE,
+      openRouterDefault: openRouter.FREE_MODEL,
+    });
+    if (!useModel(fallback)) useModel("demo");
     agent.clear();
   }
   keyDialog.close();
+  syncConnectionUi();
+  suggest(...starterSuggestions(connectionState()));
   note(`This page has no OpenRouter key now. Using ${spec}.`);
   showStatus();
 });
@@ -490,9 +591,13 @@ $("key-form").addEventListener("submit", async (event) => {
     return;
   }
   keyDialog.close();
-  if (running) return note("The key is saved. Choose a model with /models when this turn is done.");
+  void refreshOpenRouterModels();
+  if (running) {
+    syncConnectionUi();
+    return note("The key is saved. Choose a model from the switcher or /models when this turn is done.");
+  }
   chooseModel(openRouter.FREE_MODEL);
-  suggest("Fix the failing test", "Find every TODO", "/models");
+  suggest(...starterSuggestions(connectionState()));
   showStatus();
 });
 
@@ -503,6 +608,7 @@ try {
   const wasm = await (await fetch(wasmUrl)).arrayBuffer();
   await init({ module_or_path: wasm });
   kestrel = new WasmHarness();
+  catalog = JSON.parse(kestrel.list_models()) as CatalogModel[];
   const [size, time] = [wasm.byteLength / 1024 ** 2, Math.ceil(performance.now() - start)];
   $("loaded").textContent = `It is ${size.toFixed(1)} MiB, and was ready in ${time} ms.`;
   ready = await readyProviders();
@@ -511,9 +617,14 @@ try {
     signInError = String(error.message);
     return false;
   });
-  // A key that the visitor just gave comes first, and so does the one from before in this tab.
-  if (!useModel(openRouter.FREE_MODEL)) useModel(FIRST_CHOICE);
+  // Prefer a connected key/provider over the scripted demo model.
+  const initial = pickDefaultModel(connectionState(), catalog, {
+    firstProxyChoice: FIRST_CHOICE,
+    openRouterDefault: openRouter.FREE_MODEL,
+  });
+  if (!useModel(initial)) useModel("demo");
   reset();
+  if (openRouter.savedKey()) void refreshOpenRouterModels();
   if (signedIn) note(`Signed in with OpenRouter. Using ${spec}.`);
   if (signInError) problem(signInError);
   showStatus();

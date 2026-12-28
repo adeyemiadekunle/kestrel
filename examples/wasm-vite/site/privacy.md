@@ -1,4 +1,4 @@
-Last changed on 26 December 2026.
+Last changed on 28 December 2026.
 
 In short: Kunemi Technology Limited, which makes Kestrel, receives nothing from this website or from the program. There are no accounts, no analytics and no advertising. What you type goes to the AI model you choose.
 
@@ -7,7 +7,7 @@ In short: Kunemi Technology Limited, which makes Kestrel, receives nothing from 
 - **The demo** keeps its files, its shell and your conversation in the page's memory. They are gone when you close or reload the page.
 - **With the demo model**, which is what you get at first, nothing you type leaves your browser.
 - **With your own OpenRouter key**, your messages and what the model looks at in the demo's files go from your browser to [OpenRouter](https://openrouter.ai/privacy), and from there to the company that runs the model. Companies that offer free models may keep what you send and learn from it, so leave out anything private.
-- **Your key** is kept in that browser tab only, is only sent to OpenRouter, and is removed when you close the tab or choose "Forget the key". The key still exists in your OpenRouter account until it expires or you delete it there.
+- **Your key** is kept in that browser tab only (`sessionStorage`), is only sent to OpenRouter (enforced by the page's Content Security Policy), and is removed when you close the tab or choose "Forget the key". Using "Sign in with OpenRouter" creates a short-lived, spending-capped key (`$1` / `1-day` default) for this page; the key still exists in your OpenRouter account until it expires or you delete it there.
 - **Cookies**: the site sets none.
 - **GitHub** hosts the site, and [records the IP addresses of visitors](https://docs.github.com/en/pages/getting-started-with-github-pages/what-is-github-pages#data-collection) for security.
 
@@ -32,7 +32,7 @@ It does not report to us how you use it, and sends no crash reports. It only loo
 
 | What | Where |
 |---|---|
-| API keys | macOS Keychain, Windows Credential Manager or Linux Secret Service. If there is none, a file that only your user account can read. On Windows, they are also encrypted, with a secret in `credentials.key` in the settings folder |
+| API keys & OpenAI OAuth tokens | macOS Keychain, Windows Credential Manager or Linux Secret Service. If there is none, a file that only your user account can read (`0600`). On Windows, they are also encrypted, with a secret in `credentials.key` in the settings folder |
 | Conversations, with the text of files that the model read | `.kestrel/sessions/` in your project |
 | A log of each tool call, with the start of what it was called with | `.kestrel/audit.jsonl` in your project |
 | Copies of files that `/undo` replaced and that may have held your own work, for the last 20 times | `.kestrel/undone/` in your project |
