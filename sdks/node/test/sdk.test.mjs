@@ -456,7 +456,7 @@ test("an answer fits a schema, and an MCP server can ask", async () => {
   );
   const configPath = path.join(model.options.workspace, "settings.toml");
   const [command, args] = [process.execPath, [server]].map((value) => JSON.stringify(value));
-  fs.writeFileSync(configPath, `[[mcp_servers]]\nname = "files"\ncommand = ${command}\nargs = ${args}\n`);
+  fs.writeFileSync(configPath, `[[mcp_servers]]\nname = "files"\ncommand = ${command}\nargs = ${args}\ntrusted = true\n`);
   const seen = [];
   const onQuestion = (asked) => {
     seen.push(asked);

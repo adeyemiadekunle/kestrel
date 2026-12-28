@@ -420,7 +420,7 @@ impl Server {
         let mut reply = json!({
             "modes": {
                 "currentModeId": harness.policy.mode.as_str(),
-                "availableModes": modes().map(|(id, name, description)| {
+                "availableModes": modes(harness.policy.sandbox_mode).map(|(id, name, description)| {
                     json!({ "id": id, "name": name, "description": description })
                 }),
             },
@@ -1228,7 +1228,12 @@ fn busy() -> (i64, String) {
     (INVALID_REQUEST, message.into())
 }
 
-fn modes() -> [(&'static str, &'static str, &'static str); 3] {
+fn modes(sandbox: crate::sandbox::SandboxMode) -> [(&'static str, &'static str, &'static str); 3] {
+    let work_description = if crate::sandbox::is_enforced(sandbox) {
+        "Changes files in the project and runs commands in a sandbox"
+    } else {
+        "Changes files in the project and runs commands without an OS sandbox"
+    };
     [
         (
             PermissionMode::ReadOnly.as_str(),
@@ -1243,7 +1248,7 @@ fn modes() -> [(&'static str, &'static str, &'static str); 3] {
         (
             PermissionMode::WorkspaceWrite.as_str(),
             "Work in the project",
-            "Changes files in the project and runs commands in a sandbox",
+            work_description,
         ),
     ]
 }
@@ -1258,7 +1263,7 @@ fn config_options(harness: &AgentHarness, config: &HarnessConfig) -> Value {
             models.push(json!({ "value": value, "name": value, "description": item.notes }));
         }
     }
-    let modes = modes().map(|(value, name, description)| {
+    let modes = modes(harness.policy.sandbox_mode).map(|(value, name, description)| {
         json!({ "value": value, "name": name, "description": description })
     });
     let mut options = vec![

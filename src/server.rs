@@ -188,12 +188,16 @@ pub fn serve_mcp_stdio(harness: &mut AgentHarness) -> Result<()> {
         }
         let req_id = id.unwrap();
 
-        let described = |d: ToolDefinition| {
-            json!({
+        let described = |d: ToolDefinition, read_only: bool| {
+            let mut item = json!({
                 "name": d.name,
                 "description": d.description,
                 "inputSchema": d.parameters,
-            })
+            });
+            if read_only {
+                item["annotations"] = json!({ "readOnlyHint": true });
+            }
+            item
         };
         let result = match method {
             "initialize" => Ok(json!({
@@ -203,13 +207,23 @@ pub fn serve_mcp_stdio(harness: &mut AgentHarness) -> Result<()> {
             })),
             "ping" => Ok(json!({})),
             "tools/list" => {
-                let mut tools = harness.tools.definitions();
+                let mut defs = harness.tools.definitions();
                 for extra in ["repo_map", "diagnostics"] {
-                    if !tools.iter().any(|tool| tool.name == extra) {
-                        tools.extend(harness.catalog.get(extra).map(|tool| tool.definition()));
+                    if !defs.iter().any(|tool| tool.name == extra) {
+                        defs.extend(harness.catalog.get(extra).map(|tool| tool.definition()));
                     }
                 }
-                let mut tools: Vec<Value> = tools.into_iter().map(described).collect();
+                let mut tools: Vec<Value> = defs
+                    .into_iter()
+                    .map(|d| {
+                        let ro = harness
+                            .tools
+                            .get(&d.name)
+                            .or_else(|| harness.catalog.get(&d.name).cloned())
+                            .is_some_and(|t| t.is_read_only());
+                        described(d, ro)
+                    })
+                    .collect();
                 tools.push(json!({
                     "name": "agent_prompt",
                     "description": "Run a full multi-step coding agent prompt in the workspace.",

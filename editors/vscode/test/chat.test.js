@@ -401,7 +401,9 @@ test("a chat works in the other folders of the window too", async (t) => {
   await again.load(chat.id, chat.title);
   assert.equal(again.items[0].kind, "user");
   assert.equal(placeIn(chat, file).name, path.join(path.basename(other), "a.txt"));
+  assert.equal(placeIn(chat, file).inAddedFolder, true);
   assert.equal(placeIn(chat, "b.txt").name, "b.txt");
+  assert.equal(placeIn(chat, "b.txt").inAddedFolder, undefined);
   assert.equal(placeIn(chat, path.join(other, "..", "x")), undefined);
 });
 

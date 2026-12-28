@@ -3,9 +3,8 @@
 //! programs, which the user's next Git command would start outside of the sandbox.
 
 use crate::paths::PathExt;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
 
 /// What a sandboxed command may and may not do with the repositories of a project.
 #[derive(Debug, Default)]
@@ -104,17 +103,10 @@ fn add_modules(modules: &Path, depth: usize, found: &mut Vec<PathBuf>) {
     }
 }
 
-/// Repositories inside of the project, and the data that `common` holds for others. Looked up once
-/// for each project, before its first command. So all of these are the user's, and what commands
-/// make themselves can be removed again.
-fn others(root: &Path, common: Option<&Path>) -> Arc<GitDirs> {
-    type Known = Mutex<HashMap<(PathBuf, Option<PathBuf>), Arc<GitDirs>>>;
-    static KNOWN: OnceLock<Known> = OnceLock::new();
-    let key = (root.to_path_buf(), common.map(Path::to_path_buf));
-    let mut known = KNOWN.get_or_init(Default::default).lock().unwrap();
-    if let Some(found) = known.get(&key) {
-        return Arc::clone(found);
-    }
+/// Repositories inside of the project, and the data that `common` holds for others. Looked up
+/// before each command so repositories initialized or cloned during a session have their hooks and
+/// settings protected on subsequent commands too.
+fn others(root: &Path, common: Option<&Path>) -> GitDirs {
     let mut found = GitDirs::default();
     if let Some(common) = common {
         add_modules(&common.join("modules"), 0, &mut found.protected);
@@ -123,16 +115,18 @@ fn others(root: &Path, common: Option<&Path>) -> Arc<GitDirs> {
         let worktrees = worktrees.map(|e| e.path()).filter(|path| is_real_dir(path));
         found.protected.extend(worktrees);
     }
-    // Not in what Git ignores, such as downloads that a build may have to replace.
+    // Not in what Git ignores, such as downloads that a build may have to replace. Only directories
+    // are traversed so large repositories do not pay per-file overhead here.
     let walk = ignore::WalkBuilder::new(root)
         .hidden(false)
         .max_depth(Some(6))
-        .filter_entry(|e| e.file_name() != ".git" && e.file_name() != ".kestrel")
+        .filter_entry(|e| {
+            e.file_type().is_some_and(|kind| kind.is_dir())
+                && e.file_name() != ".git"
+                && e.file_name() != ".kestrel"
+        })
         .build();
     for dir in walk.flatten().filter(|e| e.depth() > 0) {
-        if !dir.file_type().is_some_and(|kind| kind.is_dir()) {
-            continue;
-        }
         let git = dir.path().join(".git");
         if is_real_dir(&git) {
             add_modules(&git.join("modules"), 0, &mut found.protected);
@@ -141,8 +135,6 @@ fn others(root: &Path, common: Option<&Path>) -> Arc<GitDirs> {
             found.links.push(git);
         }
     }
-    let found = Arc::new(found);
-    known.insert(key, Arc::clone(&found));
     found
 }
 

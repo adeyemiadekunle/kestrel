@@ -384,6 +384,9 @@ impl ChannelApprovalHandler {
                 .unwrap_or(summary)
                 .to_string();
         }
+        if summary.starts_with("check edited code ") {
+            return "check edited code".to_string();
+        }
         if summary.starts_with(WEBSITE) {
             return summary.lines().next().unwrap_or(summary).to_string();
         }
@@ -405,6 +408,8 @@ impl ChannelApprovalHandler {
             "this website"
         } else if summary.starts_with("use external tool ") {
             "this tool"
+        } else if summary.starts_with("check edited code ") {
+            "automatic code checks"
         } else if summary.starts_with("load skill ") {
             "this skill"
         } else if summary.starts_with("write ") {
@@ -490,6 +495,10 @@ pub struct WorkspacePolicy {
     pub web_hosts: Arc<RwLock<Vec<String>>>,
     /// Held during a question about a website, so that the answer counts for others that wait.
     pub(crate) asking: Arc<Mutex<()>>,
+    /// Workspace trust policy used to gate automatic built-in compile checks in `interactive` mode.
+    pub(crate) trust: crate::trust::WorkspaceTrust,
+    /// Session-scoped decision for built-in post-edit compile checks in untrusted `interactive` sessions.
+    pub(crate) builtin_check_decision: Arc<Mutex<Option<bool>>>,
     /// What the user should know about the settings, and was not told yet.
     pub(crate) notes: Vec<String>,
 }
@@ -516,8 +525,19 @@ impl WorkspacePolicy {
             file_rules: FileRules::managed(),
             web_hosts: Default::default(),
             asking: Default::default(),
+            trust: crate::trust::WorkspaceTrust::default(),
+            builtin_check_decision: Default::default(),
             notes: Vec::new(),
         })
+    }
+
+    pub fn with_trust(mut self, trust: crate::trust::WorkspaceTrust) -> Self {
+        self.trust = trust;
+        self
+    }
+
+    pub fn is_workspace_trusted(&self) -> bool {
+        self.trust.is_trusted(&self.canonical_root)
     }
 
     /// The project, and the other folders that are worked in.
@@ -964,11 +984,77 @@ impl WorkspacePolicy {
                     if self.approval.confirm(&format!("use external tool {name}")) {
                         Ok(())
                     } else {
-                        bail!("user denied external tool '{name}'")
+                        let short = name.split(TOOL_ARGUMENTS).next().unwrap_or(name);
+                        bail!("user denied external tool '{short}'")
                     }
                 }
             },
             ActionKind::ShellCommand(cmd) => self.check_command(cmd, false),
+        }
+    }
+
+    /// Enforces policy for external MCP tools (`5d`).
+    ///
+    /// - `read-only` mode: always blocked (even with `readOnlyHint: true`).
+    /// - `interactive` mode: always prompts.
+    /// - `workspace-write` mode: auto-allows when `needs_prompt == false` (`readOnlyHint: true` or
+    ///   `trusted = true` server without `destructiveHint: true`); otherwise prompts.
+    pub fn check_mcp_tool(&self, action_label: &str, needs_prompt: bool) -> Result<()> {
+        let short = action_label
+            .split(TOOL_ARGUMENTS)
+            .next()
+            .unwrap_or(action_label);
+        match self.mode {
+            PermissionMode::ReadOnly => {
+                bail!("external tool '{short}' blocked in read-only mode")
+            }
+            PermissionMode::WorkspaceWrite if !needs_prompt => Ok(()),
+            PermissionMode::WorkspaceWrite | PermissionMode::Interactive => {
+                if self
+                    .approval
+                    .confirm(&format!("use external tool {action_label}"))
+                {
+                    Ok(())
+                } else {
+                    bail!("user denied external tool '{short}'")
+                }
+            }
+        }
+    }
+
+    /// Enforces policy for Kestrel's built-in post-edit syntax & compile checks (`6c`).
+    ///
+    /// - `read-only` mode: blocked.
+    /// - `workspace-write` mode: allowed (runs inside OS sandbox).
+    /// - `interactive` mode:
+    ///   - Isolated read-only Python `compile()` check runs silently without prompting.
+    ///   - Project compiler checks (`cargo check`, `tsc`, `go vet`) run automatically in trusted
+    ///     workspaces, and ask at most once per session in plain English when untrusted.
+    pub(crate) fn check_builtin_verify(&self, cmd: &str) -> Result<()> {
+        match self.mode {
+            PermissionMode::ReadOnly => bail!("compile check blocked in read-only mode"),
+            PermissionMode::WorkspaceWrite => Ok(()),
+            PermissionMode::Interactive => {
+                if crate::verify::is_python_syntax_check(cmd) || self.is_workspace_trusted() {
+                    return Ok(());
+                }
+                let mut decision = self.builtin_check_decision.lock().unwrap();
+                if let Some(allowed) = *decision {
+                    return if allowed {
+                        Ok(())
+                    } else {
+                        bail!("user declined automatic compile checks for this session")
+                    };
+                }
+                let label = crate::verify::plain_check_label(cmd);
+                let allowed = self.approval.confirm(&label);
+                *decision = Some(allowed);
+                if allowed {
+                    Ok(())
+                } else {
+                    bail!("user denied {label}")
+                }
+            }
         }
     }
 }
@@ -1007,7 +1093,7 @@ pub(crate) fn visible(text: &str) -> String {
     out
 }
 
-fn lexical_normalize(path: &Path) -> PathBuf {
+pub(crate) fn lexical_normalize(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for comp in path.components() {
         match comp {
