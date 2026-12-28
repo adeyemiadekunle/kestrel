@@ -258,6 +258,10 @@ pub enum Commands {
         #[arg(long, value_name = "FILE OR JSON")]
         schema: Option<String>,
 
+        /// Leave any background tasks started during this run alive after `kestrel run` exits
+        #[arg(long)]
+        keep_tasks: bool,
+
         #[command(flatten)]
         opts: AgentArgs,
     },

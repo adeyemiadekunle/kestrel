@@ -409,6 +409,17 @@ const NO_RETRIES: &[(&str, &str)] = &[
     ("BUNDLE_RETRY", "0"),
 ];
 
+/// Non-interactive defaults so commands like `git commit` or `git rebase` never hang in `vi`
+/// or a pager waiting for a human (`1d`).
+const NON_INTERACTIVE_ENV: &[(&str, &str)] = &[
+    ("GIT_EDITOR", "true"),
+    ("EDITOR", "true"),
+    ("VISUAL", "true"),
+    ("GIT_TERMINAL_PROMPT", "0"),
+    ("PAGER", "cat"),
+    ("GIT_PAGER", "cat"),
+];
+
 /// The places in the home folder where keys are kept that commands have no reason to read, and what
 /// may be read there nevertheless. A command that the user let use the network can read those of the
 /// programs it names, such as Git, which needs `~/.ssh` to push.
@@ -1294,6 +1305,11 @@ pub(crate) fn build_command(
         }
         if enforced && !network {
             cmd.envs(NO_RETRIES.iter().copied());
+        }
+    }
+    for (k, v) in NON_INTERACTIVE_ENV {
+        if !passthrough_env.iter().any(|p| p == k) {
+            cmd.env(k, v);
         }
     }
 

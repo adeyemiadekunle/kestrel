@@ -243,6 +243,9 @@ pub struct BackgroundTaskManager {
     workspace_root: PathBuf,
     tasks: Mutex<BTreeMap<String, Arc<ManagedTask>>>,
     on_end: Arc<Mutex<Vec<OnEnd>>>,
+    /// When true (interactive sessions), timed-out foreground `bash` commands are promoted into
+    /// tracked background tasks instead of being killed (`3c`).
+    promote_timed_out_bash: std::sync::atomic::AtomicBool,
 }
 
 impl BackgroundTaskManager {
@@ -251,7 +254,17 @@ impl BackgroundTaskManager {
             workspace_root,
             tasks: Mutex::new(BTreeMap::new()),
             on_end: Arc::default(),
+            promote_timed_out_bash: std::sync::atomic::AtomicBool::new(false),
         }
+    }
+
+    pub fn set_promote_timed_out_bash(&self, enabled: bool) {
+        self.promote_timed_out_bash
+            .store(enabled, Ordering::Relaxed);
+    }
+
+    pub fn promotes_timed_out_bash(&self) -> bool {
+        self.promote_timed_out_bash.load(Ordering::Relaxed)
     }
 
     /// Calls `tell` when a command has ended by itself, at any time and in a thread of its own. Not
@@ -361,6 +374,102 @@ impl BackgroundTaskManager {
         watch(&managed, hook, self.on_end.clone());
         self.tasks.lock().unwrap().insert(id, managed);
         Ok(summary)
+    }
+
+    /// Adopts a foreground `bash` command that outlived its timeout into a tracked background task
+    /// without killing it (`3c`).
+    pub(crate) fn adopt_running(
+        &self,
+        policy: &WorkspacePolicy,
+        command: &str,
+        mut running: crate::process::RunningProcess,
+        hook: Option<OnEnd>,
+    ) -> Result<TaskSummary> {
+        let now = epoch_secs();
+        let seq = TASK_SEQ.fetch_add(1, Ordering::Relaxed);
+        let id = format!("task-{now}-{seq}");
+        let setup = (|| -> Result<(PathBuf, std::fs::File)> {
+            let dir = crate::own_files::dir(&self.workspace_root, "tasks")
+                .context("failed creating the folder for task logs")?;
+            let log_path = dir.join(format!("{id}.log"));
+            let log_file = crate::own_files::new_file(&log_path)
+                .with_context(|| format!("failed opening task log {}", log_path.display()))?;
+            Ok((log_path, log_file))
+        })();
+        let (log_path, mut log_file) = match setup {
+            Ok(pair) => pair,
+            Err(e) => {
+                crate::process::kill_tree(&mut running.child);
+                let _ = running.child.wait();
+                return Err(e);
+            }
+        };
+
+        let mut ring_init = VecDeque::with_capacity(RING_CAP);
+        for line in running.stdout_so_far.lines() {
+            if ring_init.len() >= RING_CAP {
+                ring_init.pop_front();
+            }
+            ring_init.push_back(line.to_string());
+            let _ = writeln!(log_file, "{line}");
+        }
+        for line in running.stderr_so_far.lines() {
+            let formatted = format!("[stderr] {line}");
+            if ring_init.len() >= RING_CAP {
+                ring_init.pop_front();
+            }
+            ring_init.push_back(formatted.clone());
+            let _ = writeln!(log_file, "{formatted}");
+        }
+        let ring = Arc::new(Mutex::new(ring_init));
+        let log_sink = Arc::new(Mutex::new(log_file));
+        (running.attach_sink)(ring.clone(), log_sink);
+
+        let pid = running.child.id();
+        let managed = Arc::new(ManagedTask {
+            id: id.clone(),
+            label: Some("promoted from bash timeout".into()),
+            command: command.trim().to_string(),
+            roots: policy.roots().map(Path::to_path_buf).collect(),
+            pid,
+            log_path,
+            started_at: now,
+            child: Mutex::new(running.child),
+            group: Mutex::new(Some(running.registration)),
+            state: Mutex::new((BackgroundTaskState::Running, None, None)),
+            ring,
+            is_end_known: Default::default(),
+            is_stopping: Default::default(),
+            #[cfg(unix)]
+            left_running: Default::default(),
+        });
+        let summary = managed.summary();
+        watch(&managed, hook, self.on_end.clone());
+        self.tasks.lock().unwrap().insert(id, managed);
+        Ok(summary)
+    }
+
+    /// Returns currently running tasks (for `kestrel run` exit reporting, `3i`).
+    pub fn running_tasks(&self) -> Vec<TaskSummary> {
+        self.list()
+            .into_iter()
+            .filter(|t| t.state == BackgroundTaskState::Running)
+            .collect()
+    }
+
+    /// Detaches all running tasks so `Drop` leaves them alive (used by `kestrel run --keep-tasks`, `3i`).
+    pub fn detach_all(&self) -> Vec<TaskSummary> {
+        let mut guard = self.tasks.lock().unwrap();
+        let mut kept = Vec::new();
+        for (_, task) in std::mem::take(&mut *guard) {
+            let summary = task.summary();
+            if summary.state == BackgroundTaskState::Running {
+                // Release group registration without terminating so process survives exit.
+                task.group.lock().unwrap().take();
+                kept.push(summary);
+            }
+        }
+        kept
     }
 
     pub fn list(&self) -> Vec<TaskSummary> {

@@ -518,6 +518,7 @@ fn main() -> Result<()> {
         cli.command,
         None | Some(Commands::Tui { .. } | Commands::Repl { .. })
     ) {
+        harness.tasks.set_promote_timed_out_bash(true);
         tell_about_updates(&mut harness, &config);
     }
     for note in &harness.notes {
@@ -531,6 +532,7 @@ fn main() -> Result<()> {
             images,
             json_events,
             schema: _,
+            keep_tasks,
             opts: _,
         }) => {
             let img_parts = load_image_parts(&images)?;
@@ -553,6 +555,41 @@ fn main() -> Result<()> {
             let saved = harness.session.save();
             if let Err(e) = &saved {
                 eprintln!("warning: this session could not be saved: {e:#}");
+            }
+            // Report or detach any background tasks still running when `kestrel run` finishes (`3i`).
+            let active_tasks = harness.tasks.running_tasks();
+            if !active_tasks.is_empty() {
+                if keep_tasks {
+                    let kept = harness.tasks.detach_all();
+                    if !json_events {
+                        let summary: Vec<String> = kept
+                            .iter()
+                            .map(|t| {
+                                format!("{} (pid {}, log {})", t.id, t.pid, t.log_path.display())
+                            })
+                            .collect();
+                        eprintln!(
+                            "note: keeping {} background task(s) running: {}",
+                            kept.len(),
+                            summary.join(", ")
+                        );
+                    }
+                } else {
+                    harness.tasks.stop_all();
+                    if !json_events {
+                        let summary: Vec<String> = active_tasks
+                            .iter()
+                            .map(|t| {
+                                format!("{} (`{}`)", t.id, sanitize_terminal_inline(&t.command))
+                            })
+                            .collect();
+                        eprintln!(
+                            "note: stopped {} background task(s) on exit: {} (pass --keep-tasks to leave them running)",
+                            active_tasks.len(),
+                            summary.join(", ")
+                        );
+                    }
+                }
             }
             if let Err(e) = result {
                 eprintln!("Error: {}", sanitize_terminal_multiline(&format!("{e:#}")));

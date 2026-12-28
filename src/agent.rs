@@ -730,7 +730,7 @@ impl Default for AgentConfig {
         Self {
             max_steps: 50,
             max_cost_usd: None,
-            max_retries: 3,
+            max_retries: 6,
             stream: true,
             thinking_level: None,
             thinking_budget_tokens: None,
@@ -3055,7 +3055,9 @@ impl AgentHarness {
             let mut used = TokenUsage::default();
             let compacted = compact_with(&full, 6, budget, |old| match how {
                 Summary::Inside => self.summarize_inside(&full, focus, &mut used),
-                Summary::By(model) => summarize_with_llm(model, old, focus, &mut used),
+                Summary::By(model) => {
+                    summarize_with_llm(model, old, focus, self.config.stream, &mut used)
+                }
                 Summary::Crude => Ok(deterministic_summary(old)),
             });
             // It costs the same if it is of no use.
@@ -3746,7 +3748,15 @@ fn retry_wait(err: &LlmError, attempt: usize, is_command: bool) -> Option<u64> {
     const LONGEST: u64 = 5 * 60 * 1000;
     // Limits often count what was used in the last minute, so three tries reach past that.
     let patient = || (2_000 * 5u64.pow(attempt.min(3) as u32)).min(60_000);
-    let quick = || 400 * (1u64 << attempt.min(6));
+    // Transient network / 5xx backoff reaches ~60s across 6 attempts (`1c`).
+    let network_backoff = || match attempt {
+        0 => 1_000,
+        1 => 2_000,
+        2 => 4_000,
+        3 => 8_000,
+        4 => 15_000,
+        _ => 30_000,
+    };
     match err {
         LlmError::RateLimited {
             message,
@@ -3766,11 +3776,20 @@ fn retry_wait(err: &LlmError, attempt: usize, is_command: bool) -> Option<u64> {
         }
         LlmError::HttpStatus { status, .. } if matches!(*status, 503 | 529) => Some(patient()),
         LlmError::HttpStatus { status, .. } if matches!(*status, 408 | 500 | 502 | 504) => {
-            Some(quick())
+            Some(network_backoff())
         }
         LlmError::Transport(_) if err.is_untrusted_certificate() => None,
+        // A local loopback server refusing connections (e.g. Ollama not started) shouldn't stall
+        // for 60s; give up after one brief retry.
+        LlmError::Transport(msg)
+            if !is_command
+                && (msg.contains("127.0.0.1") || msg.contains("localhost"))
+                && msg.to_ascii_lowercase().contains("refused") =>
+        {
+            (attempt < 1).then_some(300)
+        }
         // A local command is not retried: it may have done part of its work.
-        LlmError::Transport(_) if !is_command => Some(quick()),
+        LlmError::Transport(_) if !is_command => Some(network_backoff()),
         _ => None,
     }
 }
@@ -3950,7 +3969,8 @@ impl HarnessSubagentSpawner {
             child_policy.mode = PermissionMode::ReadOnly;
         }
         let mut child_cfg = self.config.clone();
-        child_cfg.stream = false;
+        // Keep streaming enabled for subagents so the idle-chunk timeout measures silence rather
+        // than total response duration (`1f`).
         let own_limit = self.config.max_steps;
         child_cfg.max_steps = match (spec.max_steps, raw_spec.max_steps) {
             // The user has set it, in a preset.
@@ -4049,10 +4069,24 @@ impl HarnessSubagentSpawner {
         };
         let mut report = match (result, &created_worktree) {
             (Ok(report), _) => report,
-            (Err(e), None) => return Err(explain(e)),
+            (Err(e), None) => {
+                let partial = subagent_partial_report(&child);
+                let e = explain(e);
+                return Err(if partial.is_empty() {
+                    e
+                } else {
+                    e.context(partial)
+                });
+            }
             (Err(e), Some(wt)) => {
                 use crate::worktree::WorktreeManager;
+                let partial = subagent_partial_report(&child);
                 let e = explain(e);
+                let e = if partial.is_empty() {
+                    e
+                } else {
+                    e.context(partial)
+                };
                 if WorktreeManager::remove_if_unchanged(&self.policy.canonical_root, &wt.id)
                     .unwrap_or(false)
                 {
@@ -4141,6 +4175,69 @@ impl HarnessSubagentSpawner {
         }
 
         Ok(report)
+    }
+}
+
+/// Summarizes partial progress and modified files left behind by a failed subagent so the parent
+/// agent does not redo completed work or hit unexpected dirty files (`1e`).
+fn subagent_partial_report(child: &AgentHarness) -> String {
+    let mut parts = Vec::new();
+    let edited = child.checkpoints.current_turn_edited_files();
+    if !edited.is_empty() {
+        let rels: Vec<String> = edited
+            .iter()
+            .take(20)
+            .map(|p| {
+                p.strip_prefix(&child.policy.canonical_root)
+                    .unwrap_or(p)
+                    .display()
+                    .to_string()
+            })
+            .collect();
+        let more = if edited.len() > 20 {
+            format!(" (+{} more)", edited.len() - 20)
+        } else {
+            String::new()
+        };
+        parts.push(format!("Modified files on disk: {}{more}", rels.join(", ")));
+    }
+    let tools: Vec<String> = child
+        .session
+        .messages
+        .iter()
+        .flat_map(|m| m.tool_calls())
+        .map(|tc| tc.name.clone())
+        .collect();
+    if !tools.is_empty() {
+        let tail: Vec<&str> = tools
+            .iter()
+            .rev()
+            .take(5)
+            .rev()
+            .map(String::as_str)
+            .collect();
+        parts.push(format!(
+            "Completed {} tool step(s) (latest: {})",
+            tools.len(),
+            tail.join(", ")
+        ));
+    }
+    if let Some(last_note) = child
+        .session
+        .messages
+        .iter()
+        .rev()
+        .filter(|m| m.role == crate::llm::types::Role::Assistant)
+        .map(|m| m.text_content())
+        .find(|t| !t.trim().is_empty())
+    {
+        let snip: String = last_note.trim().chars().take(300).collect();
+        parts.push(format!("Last subagent note: {snip}"));
+    }
+    if parts.is_empty() {
+        String::new()
+    } else {
+        format!("Subagent partial progress — {}", parts.join("; "))
     }
 }
 
@@ -4241,10 +4338,14 @@ mod tests {
             let waits = (0..3).map(|i| retry_wait(&err, i, false).unwrap());
             assert!(waits.sum::<u64>() > 60_000);
         }
-        assert_eq!(retry_wait(&status(500), 0, false), Some(400));
+        assert_eq!(retry_wait(&status(500), 0, false), Some(1_000));
+        let net_total: u64 = (0..6)
+            .map(|i| retry_wait(&status(502), i, false).unwrap())
+            .sum();
+        assert_eq!(net_total, 60_000);
         assert_eq!(retry_wait(&status(401), 0, false), None);
         let gone = LlmError::Transport("refused".into());
-        assert_eq!(retry_wait(&gone, 0, false), Some(400));
+        assert_eq!(retry_wait(&gone, 0, false), Some(1_000));
         assert_eq!(retry_wait(&gone, 0, true), None);
     }
 }

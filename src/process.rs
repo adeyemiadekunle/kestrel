@@ -292,6 +292,170 @@ pub fn shell() -> io::Result<Command> {
     }
 }
 
+type AdoptedLogSink = (Arc<Mutex<VecDeque<String>>>, Arc<Mutex<std::fs::File>>);
+pub(crate) type AttachLogSink =
+    Box<dyn FnOnce(Arc<Mutex<VecDeque<String>>>, Arc<Mutex<std::fs::File>>) + Send>;
+
+/// A child process that outlived `run_captured_or_keep`'s foreground timeout and is handed off
+/// alive to `BackgroundTaskManager` (`3c`).
+pub struct RunningProcess {
+    pub child: Child,
+    pub registration: GroupRegistration,
+    pub stdout_so_far: String,
+    pub stderr_so_far: String,
+    /// Connects the still-live stdout/stderr reader threads to the adopted task's ring buffer and
+    /// log file so subsequent output continues streaming into the background task.
+    pub(crate) attach_sink: AttachLogSink,
+}
+
+pub enum CapturedOrRunning {
+    Finished(ProcessOutcome),
+    Running(RunningProcess),
+}
+
+fn spawn_handoff_reader<R: Read + Send + 'static>(
+    pipe: Option<R>,
+    done: mpsc::Sender<()>,
+    sink: Arc<Mutex<Option<AdoptedLogSink>>>,
+    prefix: Option<&'static str>,
+) -> Arc<Mutex<CappedBuffer>> {
+    let buf = Arc::new(Mutex::new(CappedBuffer::default()));
+    let buf_clone = buf.clone();
+    std::thread::spawn(move || {
+        if let Some(mut pipe) = pipe {
+            let mut chunk = [0u8; 16 * 1024];
+            let mut pending = String::new();
+            let flush_line = |line: String, adopted: &AdoptedLogSink| {
+                let formatted = match prefix {
+                    Some(p) => format!("{p}{line}"),
+                    None => line,
+                };
+                let (ring, log) = adopted;
+                {
+                    let mut r = ring.lock().unwrap();
+                    if r.len() >= 500 {
+                        r.pop_front();
+                    }
+                    r.push_back(formatted.clone());
+                }
+                if let Ok(mut f) = log.lock() {
+                    let _ = writeln!(f, "{formatted}");
+                }
+            };
+            loop {
+                match pipe.read(&mut chunk) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        let adopted = sink.lock().unwrap().clone();
+                        if let Some(adopted) = adopted {
+                            pending.push_str(&String::from_utf8_lossy(&chunk[..n]));
+                            while let Some(pos) = pending.find('\n') {
+                                let line = pending[..pos].trim_end_matches('\r').to_string();
+                                pending.drain(..=pos);
+                                flush_line(line, &adopted);
+                            }
+                        } else {
+                            buf_clone.lock().unwrap().push(&chunk[..n]);
+                        }
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                    Err(_) => break,
+                }
+            }
+            if !pending.is_empty() {
+                if let Some(adopted) = sink.lock().unwrap().clone() {
+                    flush_line(pending, &adopted);
+                }
+            }
+        }
+        let _ = done.send(());
+    });
+    buf
+}
+
+/// Like [`run_captured`], but when `timeout` elapses without the user stopping the turn, leaves
+/// the child running and returns [`CapturedOrRunning::Running`] so the caller can promote it to a
+/// tracked background task instead of killing it (`3c`).
+pub fn run_captured_or_keep(mut cmd: Command, timeout: Duration) -> io::Result<CapturedOrRunning> {
+    isolate_process_group(&mut cmd);
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    let deadline = Instant::now() + timeout;
+    let mut child = spawn_lasting(cmd)?;
+    let registration = register_group(child.id());
+
+    let (done_tx, done_rx) = mpsc::channel();
+    let shared_sink: Arc<Mutex<Option<AdoptedLogSink>>> = Arc::new(Mutex::new(None));
+    let out_buf = spawn_handoff_reader(
+        child.stdout.take(),
+        done_tx.clone(),
+        shared_sink.clone(),
+        None,
+    );
+    let err_buf = spawn_handoff_reader(
+        child.stderr.take(),
+        done_tx,
+        shared_sink.clone(),
+        Some("[stderr] "),
+    );
+
+    let mut stopped = false;
+    let mut poll = Duration::from_millis(1);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break Some(st),
+            Ok(None) if crate::turn::stopped() => {
+                stopped = true;
+                kill_tree(&mut child);
+                break child.wait().ok();
+            }
+            Ok(None) if Instant::now() >= deadline => {
+                let stdout_so_far = out_buf.lock().unwrap().render();
+                let stderr_so_far = err_buf.lock().unwrap().render();
+                let attach_sink = Box::new(
+                    move |ring: Arc<Mutex<VecDeque<String>>>, log: Arc<Mutex<std::fs::File>>| {
+                        *shared_sink.lock().unwrap() = Some((ring, log));
+                    },
+                );
+                return Ok(CapturedOrRunning::Running(RunningProcess {
+                    child,
+                    registration,
+                    stdout_so_far,
+                    stderr_so_far,
+                    attach_sink,
+                }));
+            }
+            Ok(None) => {
+                std::thread::sleep(poll);
+                poll = (poll * 2).min(Duration::from_millis(25));
+            }
+            Err(_) => {
+                kill_tree(&mut child);
+                break child.wait().ok();
+            }
+        }
+    };
+
+    let mut killed_leftovers = false;
+    if !wait_for_readers(&done_rx, 2, PIPE_GRACE) {
+        killed_leftovers = !stopped;
+        kill_tree(&mut child);
+        wait_for_readers(&done_rx, 1, PIPE_GRACE);
+    }
+    let stdout = out_buf.lock().unwrap().render();
+    let stderr = err_buf.lock().unwrap().render();
+    Ok(CapturedOrRunning::Finished(ProcessOutcome {
+        status,
+        stdout,
+        stderr,
+        timed_out: false,
+        stopped,
+        killed_leftovers,
+    }))
+}
+
 /// Runs `cmd` to completion or until `timeout`, capturing bounded stdout/stderr.
 pub fn run_captured(
     mut cmd: Command,
