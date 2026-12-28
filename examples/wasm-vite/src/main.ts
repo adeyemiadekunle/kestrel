@@ -15,6 +15,7 @@ import { adaptHeroForPlatform, showDownload } from "./download.ts";
 import { providerModel, readyProviders, THINKING_LEVELS, type Model } from "./models.ts";
 import * as openRouter from "./openrouter.ts";
 import { PROJECT } from "./project.ts";
+import { initThemeToggle } from "./theme.ts";
 import { compare, Workspace, type Change, type ToolResult } from "./workspace.ts";
 
 /** Free with an NVIDIA key, so the page starts with it when there is one. */
@@ -521,6 +522,59 @@ $("terminal").addEventListener("click", (event) => {
   const selecting = getSelection()?.toString();
   if (!selecting && !(event.target as Element).closest("a, button, summary")) input.focus();
 });
+initThemeToggle(document.getElementById("theme-toggle") as HTMLButtonElement | null);
+
+function wireTabList(selector: string) {
+  const tabs = [...document.querySelectorAll<HTMLButtonElement>(`${selector} [role="tab"]`)];
+  const select = (target: HTMLButtonElement) => {
+    for (const tab of tabs) {
+      const active = tab === target;
+      tab.setAttribute("aria-selected", String(active));
+      const panelId = tab.getAttribute("aria-controls");
+      const panel = panelId ? document.getElementById(panelId) : null;
+      if (panel) panel.hidden = !active;
+    }
+  };
+  for (const tab of tabs) {
+    tab.addEventListener("click", () => select(tab));
+    tab.addEventListener("keydown", (event) => {
+      if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+      event.preventDefault();
+      const idx = tabs.indexOf(tab);
+      const next = tabs[(idx + (event.key === "ArrowRight" ? 1 : tabs.length - 1)) % tabs.length];
+      select(next);
+      next.focus();
+    });
+  }
+  return { select };
+}
+
+const studioTabs = wireTabList(".studio-tabs");
+wireTabList(".surface-tabs");
+
+const desktopTab = document.getElementById("tab-desktop") as HTMLButtonElement | null;
+if (desktopTab) {
+  const openDesktopTab = () => studioTabs.select(desktopTab);
+  document.getElementById("hero-desktop-jump")?.addEventListener("click", openDesktopTab);
+  if (location.hash === "#desktop") openDesktopTab();
+  addEventListener("hashchange", () => {
+    if (location.hash === "#desktop") openDesktopTab();
+  });
+}
+
+const surfaceCopy = document.getElementById("surface-copy");
+surfaceCopy?.addEventListener("click", async () => {
+  const activeCode = document.querySelector<HTMLElement>(".surface-panel:not([hidden]) pre code");
+  if (!activeCode) return;
+  try {
+    await navigator.clipboard.writeText(activeCode.innerText.trim());
+    surfaceCopy.textContent = "Copied";
+  } catch {
+    getSelection()?.selectAllChildren(activeCode);
+  }
+  setTimeout(() => (surfaceCopy.textContent = "Copy"), 1500);
+});
+
 void showDownload($("download"), $("other-files"));
 adaptHeroForPlatform(document.querySelector(".opening .command"), document.querySelector(".opening .aside"));
 for (const button of document.querySelectorAll<HTMLElement>(".copy")) {
