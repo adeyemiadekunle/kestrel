@@ -153,20 +153,25 @@ test("a question waits for the answer of the user", async (t) => {
   const command = call("bash", { command: "echo hello-there" });
   const { chat, asked } = await chatWith(t, (_, n) => (n % 2 ? { content: "Fine." } : command), ["--mode", "interactive"]);
   await chat.start();
-  for (const [choice, status, output] of [["no", "failed", /denied/], ["once", "completed", /hello-there/]]) {
+  for (const [choice, words, status, output] of [
+    ["no", undefined, "failed", /denied/],
+    [undefined, "Use printf instead", "failed", /The user said: Use printf instead/],
+    ["once", undefined, "completed", /hello-there/],
+  ]) {
     const turn = chat.send("Say hello");
     await until(chat, "ask");
     const number = chat.items.findLastIndex(({ kind }) => kind === "tool");
     const { question } = chat.items[number];
     assert.equal(question.heading, "Run this command?");
     assert.equal(question.code, "echo hello-there");
-    assert.equal(question.takesOwnWords, false);
-    assert.ok(question.choices.some(({ id }) => id === choice));
+    assert.equal(question.takesOwnWords, true);
+    if (choice) assert.ok(question.choices.some(({ id }) => id === choice));
     assert.ok(chat.isAsking);
-    chat.answer(number, choice);
+    chat.answer(number, choice, words);
     await turn;
     assert.equal(chat.items[number].status, status);
     assert.equal(chat.items[number].question, undefined);
+    if (words) assert.equal(chat.items[number].answered, words);
     assert.match(JSON.stringify(asked.at(-1).messages.at(-1)), output);
   }
 });
@@ -211,7 +216,7 @@ test("a question for permission keeps all that Kestrel says", () => {
   assert.equal(heading, "run command `ls`");
 });
 
-test("a turn can be stopped, and messages wait for its end", async (t) => {
+test("a turn can be stopped, steered mid-turn, and messages can wait for its end", async (t) => {
   let release;
   const held = new Promise((resolve) => (release = resolve));
   const { chat, asked } = await chatWith(t, async (_, n) => {
@@ -220,16 +225,38 @@ test("a turn can be stopped, and messages wait for its end", async (t) => {
   });
   await chat.start();
   const first = chat.send("first");
-  await chat.send("second");
-  await chat.send("third");
+  await chat.send("second", [], { queue: true });
+  await chat.send("third", [], { queue: true });
   chat.dropQueued(1);
   assert.deepEqual(chat.queue.map(({ text }) => text), ["second"]);
   release();
   await first;
   assert.deepEqual(chat.items.map(({ text }) => text), ["first", "Answer 0", "second", "Answer 1"]);
 
+  // Mid-turn send steers the running turn instead of waiting until it finishes.
+  let releaseTool;
+  const heldTool = new Promise((resolve) => (releaseTool = resolve));
+  const { chat: steerChat, asked: steerAsked } = await chatWith(t, async (_, n) => {
+    if (n === 0) {
+      await heldTool;
+      return call("read_file", { path: "missing.txt" });
+    }
+    return { content: "Steered done" };
+  });
+  await steerChat.start();
+  const steeringTurn = steerChat.send("start work");
+  while (steerAsked.length === 0) await new Promise((r) => setTimeout(r, 10));
+  await steerChat.send("switch focus now");
+  assert.deepEqual(steerChat.queue, []);
+  releaseTool();
+  await steeringTurn;
+  assert.ok(
+    JSON.stringify(steerAsked.at(-1).messages).includes("switch focus now"),
+    JSON.stringify(steerAsked.at(-1).messages),
+  );
+
   const turn = chat.send("fourth");
-  await chat.send("fifth");
+  await chat.send("fifth", [], { queue: true });
   assert.deepEqual(chat.stop().map(({ text }) => text), ["fifth"]);
   await turn;
   assert.equal(chat.isBusy, false);
@@ -401,7 +428,9 @@ test("a chat works in the other folders of the window too", async (t) => {
   await again.load(chat.id, chat.title);
   assert.equal(again.items[0].kind, "user");
   assert.equal(placeIn(chat, file).name, path.join(path.basename(other), "a.txt"));
+  assert.equal(placeIn(chat, file).inAddedFolder, true);
   assert.equal(placeIn(chat, "b.txt").name, "b.txt");
+  assert.equal(placeIn(chat, "b.txt").inAddedFolder, undefined);
   assert.equal(placeIn(chat, path.join(other, "..", "x")), undefined);
 });
 

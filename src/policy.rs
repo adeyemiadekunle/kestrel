@@ -33,6 +33,15 @@ impl PermissionMode {
         }
     }
 
+    /// Plain-language mode name shared across CLI/TUI, ACP editors, and Desktop (`6h`).
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::ReadOnly => "Read only",
+            Self::Interactive => "Ask first",
+            Self::WorkspaceWrite => "Work in project",
+        }
+    }
+
     /// Whether this one lets the agent do less without asking.
     pub fn is_stricter_than(&self, other: Self) -> bool {
         let freedom = |mode| match mode {
@@ -213,11 +222,34 @@ pub struct StdinApprovalHandler {
 
 impl StdinApprovalHandler {
     fn meaning(answer: &str, can_save: bool) -> ApprovalDecision {
-        match answer.trim().to_ascii_lowercase().as_str() {
+        let trimmed = answer.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        match lower.as_str() {
             "y" | "yes" => ApprovalDecision::AllowOnce,
             "a" | "allow" | "always" => ApprovalDecision::AlwaysAllowCategory,
             "s" | "save" if can_save => ApprovalDecision::AlwaysSave,
-            _ => ApprovalDecision::Deny,
+            "" | "n" | "no" | "s" | "save" => ApprovalDecision::Deny,
+            _ => {
+                // Allow denying with an explanation (`6b`), e.g. "no, use pnpm" or "use pnpm instead".
+                let note = trimmed
+                    .strip_prefix("no,")
+                    .or_else(|| trimmed.strip_prefix("No,"))
+                    .or_else(|| trimmed.strip_prefix("NO,"))
+                    .or_else(|| trimmed.strip_prefix("no:"))
+                    .or_else(|| trimmed.strip_prefix("No:"))
+                    .or_else(|| trimmed.strip_prefix("no "))
+                    .or_else(|| trimmed.strip_prefix("No "))
+                    .or_else(|| trimmed.strip_prefix("n,"))
+                    .or_else(|| trimmed.strip_prefix("n:"))
+                    .or_else(|| trimmed.strip_prefix("n "))
+                    .unwrap_or(trimmed)
+                    .trim();
+                if note.len() <= 1 {
+                    ApprovalDecision::Deny
+                } else {
+                    ApprovalDecision::DenyWithNote(note.to_string())
+                }
+            }
         }
     }
 
@@ -268,7 +300,7 @@ impl ApprovalHandler for StdinApprovalHandler {
     }
 
     fn confirm(&self, action_summary: &str) -> bool {
-        self.decide(action_summary) != ApprovalDecision::Deny
+        self.decide(action_summary).is_allowed()
     }
 
     fn decide(&self, action_summary: &str) -> ApprovalDecision {
@@ -287,7 +319,9 @@ impl ApprovalHandler for StdinApprovalHandler {
             true => ", [s]ave for this project",
             false => "",
         };
-        eprint!("[approval] Allow {shown}? ([y]es, [a]llow {what} for this session{save}, [N]o): ");
+        eprint!(
+            "[approval] Allow {shown}? ([y]es, [a]llow {what} in this session{save}, [N]o or type what to do instead): "
+        );
         crate::notify::tell("Kestrel needs your approval");
         if let Some(line) = Self::read_line() {
             let decision = Self::meaning(&line, can_save);
@@ -301,7 +335,7 @@ impl ApprovalHandler for StdinApprovalHandler {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ApprovalDecision {
     AllowOnce,
@@ -309,6 +343,34 @@ pub enum ApprovalDecision {
     /// Allow it from now on, also in later sessions: a command in this project, or a website.
     AlwaysSave,
     Deny,
+    /// Deny the requested action and tell the model what to do instead (`6b`).
+    DenyWithNote(String),
+}
+
+impl ApprovalDecision {
+    pub fn is_allowed(&self) -> bool {
+        matches!(
+            self,
+            Self::AllowOnce | Self::AlwaysAllowCategory | Self::AlwaysSave
+        )
+    }
+
+    pub fn denial_note(&self) -> Option<&str> {
+        match self {
+            Self::DenyWithNote(note) => {
+                let trimmed = note.trim();
+                (!trimmed.is_empty()).then_some(trimmed)
+            }
+            _ => None,
+        }
+    }
+}
+
+fn denial_error(prefix: impl std::fmt::Display, decision: &ApprovalDecision) -> anyhow::Error {
+    match decision.denial_note() {
+        Some(note) => anyhow::anyhow!("{prefix}. The user said: {note}"),
+        None => anyhow::anyhow!("{prefix}"),
+    }
 }
 
 /// A question to the user, which waits for an answer in `reply_tx`.
@@ -384,6 +446,9 @@ impl ChannelApprovalHandler {
                 .unwrap_or(summary)
                 .to_string();
         }
+        if summary.starts_with("check edited code ") {
+            return "check edited code".to_string();
+        }
         if summary.starts_with(WEBSITE) {
             return summary.lines().next().unwrap_or(summary).to_string();
         }
@@ -405,6 +470,8 @@ impl ChannelApprovalHandler {
             "this website"
         } else if summary.starts_with("use external tool ") {
             "this tool"
+        } else if summary.starts_with("check edited code ") {
+            "automatic code checks"
         } else if summary.starts_with("load skill ") {
             "this skill"
         } else if summary.starts_with("write ") {
@@ -441,7 +508,7 @@ impl ApprovalHandler for ChannelApprovalHandler {
     }
 
     fn confirm(&self, action_summary: &str) -> bool {
-        self.decide(action_summary) != ApprovalDecision::Deny
+        self.decide(action_summary).is_allowed()
     }
 
     fn decide(&self, action_summary: &str) -> ApprovalDecision {
@@ -490,6 +557,10 @@ pub struct WorkspacePolicy {
     pub web_hosts: Arc<RwLock<Vec<String>>>,
     /// Held during a question about a website, so that the answer counts for others that wait.
     pub(crate) asking: Arc<Mutex<()>>,
+    /// Workspace trust policy used to gate automatic built-in compile checks in `interactive` mode.
+    pub(crate) trust: crate::trust::WorkspaceTrust,
+    /// Session-scoped decision for built-in post-edit compile checks in untrusted `interactive` sessions.
+    pub(crate) builtin_check_decision: Arc<Mutex<Option<bool>>>,
     /// What the user should know about the settings, and was not told yet.
     pub(crate) notes: Vec<String>,
 }
@@ -516,8 +587,19 @@ impl WorkspacePolicy {
             file_rules: FileRules::managed(),
             web_hosts: Default::default(),
             asking: Default::default(),
+            trust: crate::trust::WorkspaceTrust::default(),
+            builtin_check_decision: Default::default(),
             notes: Vec::new(),
         })
+    }
+
+    pub fn with_trust(mut self, trust: crate::trust::WorkspaceTrust) -> Self {
+        self.trust = trust;
+        self
+    }
+
+    pub fn is_workspace_trusted(&self) -> bool {
+        self.trust.is_trusted(&self.canonical_root)
     }
 
     /// The project, and the other folders that are worked in.
@@ -639,11 +721,14 @@ impl WorkspacePolicy {
             None => format!("(deletes the file, {} lines)", old.lines().count()),
         };
         let place = path.strip_prefix(&self.canonical_root).unwrap_or(path);
-        if !self
+        let decision = self
             .approval
-            .confirm(&format!("write to {}\n{change}", place.display()))
-        {
-            bail!("user denied write to {}", path.display());
+            .decide(&format!("write to {}\n{change}", place.display()));
+        if !decision.is_allowed() {
+            return Err(denial_error(
+                format!("user denied write to {}", path.display()),
+                &decision,
+            ));
         }
         Ok(())
     }
@@ -770,7 +855,10 @@ impl WorkspacePolicy {
             ApprovalDecision::AllowOnce | ApprovalDecision::AlwaysAllowCategory => Ok(()),
             ApprovalDecision::AlwaysSave if managed.is_some() => Ok(()),
             ApprovalDecision::AlwaysSave => self.save_rule(command, network),
-            ApprovalDecision::Deny => bail!("user denied shell command: {command}"),
+            other => Err(denial_error(
+                format!("user denied shell command: {command}"),
+                &other,
+            )),
         }
     }
 
@@ -815,7 +903,12 @@ impl WorkspacePolicy {
                 }
                 self.web_hosts.write().unwrap().push(host.into());
             }
-            ApprovalDecision::Deny => bail!("the user does not want {host} to be opened"),
+            other => {
+                return Err(denial_error(
+                    format!("the user does not want {host} to be opened"),
+                    &other,
+                ))
+            }
         }
         Ok(())
     }
@@ -945,13 +1038,16 @@ impl WorkspacePolicy {
                 }
                 PermissionMode::WorkspaceWrite => Ok(()),
                 PermissionMode::Interactive => {
-                    if self
+                    let decision = self
                         .approval
-                        .confirm(&format!("write to {}", path.display()))
-                    {
+                        .decide(&format!("write to {}", path.display()));
+                    if decision.is_allowed() {
                         Ok(())
                     } else {
-                        bail!("user denied write to {}", path.display())
+                        Err(denial_error(
+                            format!("user denied write to {}", path.display()),
+                            &decision,
+                        ))
                     }
                 }
             },
@@ -961,14 +1057,87 @@ impl WorkspacePolicy {
                 }
                 PermissionMode::WorkspaceWrite => Ok(()),
                 PermissionMode::Interactive => {
-                    if self.approval.confirm(&format!("use external tool {name}")) {
+                    let decision = self.approval.decide(&format!("use external tool {name}"));
+                    if decision.is_allowed() {
                         Ok(())
                     } else {
-                        bail!("user denied external tool '{name}'")
+                        let short = name.split(TOOL_ARGUMENTS).next().unwrap_or(name);
+                        Err(denial_error(
+                            format!("user denied external tool '{short}'"),
+                            &decision,
+                        ))
                     }
                 }
             },
             ActionKind::ShellCommand(cmd) => self.check_command(cmd, false),
+        }
+    }
+
+    /// Enforces policy for external MCP tools (`5d`).
+    ///
+    /// - `read-only` mode: always blocked (even with `readOnlyHint: true`).
+    /// - `interactive` mode: always prompts.
+    /// - `workspace-write` mode: auto-allows when `needs_prompt == false` (`readOnlyHint: true` or
+    ///   `trusted = true` server without `destructiveHint: true`); otherwise prompts.
+    pub fn check_mcp_tool(&self, action_label: &str, needs_prompt: bool) -> Result<()> {
+        let short = action_label
+            .split(TOOL_ARGUMENTS)
+            .next()
+            .unwrap_or(action_label);
+        match self.mode {
+            PermissionMode::ReadOnly => {
+                bail!("external tool '{short}' blocked in read-only mode")
+            }
+            PermissionMode::WorkspaceWrite if !needs_prompt => Ok(()),
+            PermissionMode::WorkspaceWrite | PermissionMode::Interactive => {
+                let decision = self
+                    .approval
+                    .decide(&format!("use external tool {action_label}"));
+                if decision.is_allowed() {
+                    Ok(())
+                } else {
+                    Err(denial_error(
+                        format!("user denied external tool '{short}'"),
+                        &decision,
+                    ))
+                }
+            }
+        }
+    }
+
+    /// Enforces policy for Kestrel's built-in post-edit syntax & compile checks (`6c`).
+    ///
+    /// - `read-only` mode: blocked.
+    /// - `workspace-write` mode: allowed (runs inside OS sandbox).
+    /// - `interactive` mode:
+    ///   - Isolated read-only Python `compile()` check runs silently without prompting.
+    ///   - Project compiler checks (`cargo check`, `tsc`, `go vet`) run automatically in trusted
+    ///     workspaces, and ask at most once per session in plain English when untrusted.
+    pub(crate) fn check_builtin_verify(&self, cmd: &str) -> Result<()> {
+        match self.mode {
+            PermissionMode::ReadOnly => bail!("compile check blocked in read-only mode"),
+            PermissionMode::WorkspaceWrite => Ok(()),
+            PermissionMode::Interactive => {
+                if crate::verify::is_python_syntax_check(cmd) || self.is_workspace_trusted() {
+                    return Ok(());
+                }
+                let mut decision = self.builtin_check_decision.lock().unwrap();
+                if let Some(allowed) = *decision {
+                    return if allowed {
+                        Ok(())
+                    } else {
+                        bail!("user declined automatic compile checks for this session")
+                    };
+                }
+                let label = crate::verify::plain_check_label(cmd);
+                let allowed = self.approval.confirm(&label);
+                *decision = Some(allowed);
+                if allowed {
+                    Ok(())
+                } else {
+                    bail!("user denied {label}")
+                }
+            }
         }
     }
 }
@@ -1007,7 +1176,7 @@ pub(crate) fn visible(text: &str) -> String {
     out
 }
 
-fn lexical_normalize(path: &Path) -> PathBuf {
+pub(crate) fn lexical_normalize(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for comp in path.components() {
         match comp {
@@ -1076,5 +1245,13 @@ mod tests {
             assert_eq!(meaning(answer, true), ApprovalDecision::Deny);
         }
         assert_eq!(meaning("s", false), ApprovalDecision::Deny);
+        assert_eq!(
+            meaning("no, use pnpm instead", true),
+            ApprovalDecision::DenyWithNote("use pnpm instead".into())
+        );
+        assert_eq!(
+            meaning("stop", true),
+            ApprovalDecision::DenyWithNote("stop".into())
+        );
     }
 }

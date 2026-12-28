@@ -283,6 +283,65 @@ fn the_configured_check_is_used_and_can_be_turned_off() {
 }
 
 #[test]
+fn interactive_mode_runs_python_syntax_check_without_prompting() {
+    if !python_available() {
+        return;
+    }
+    struct RecordingApproval(Mutex<Vec<String>>);
+    impl kestrel::policy::ApprovalHandler for RecordingApproval {
+        fn confirm(&self, action_summary: &str) -> bool {
+            self.0.lock().unwrap().push(action_summary.to_string());
+            true
+        }
+    }
+    let dir = TempDir::new().unwrap();
+    let approvals = Arc::new(RecordingApproval(Mutex::default()));
+    let provider = Arc::new(Scripted {
+        replies: Mutex::new(
+            vec![
+                write("a.py", "def f(:\n    pass\n"),
+                Say("All done"),
+                write("a.py", "def f():\n    pass\n"),
+                Say("Fixed"),
+            ]
+            .into(),
+        ),
+        requests: Mutex::default(),
+    });
+    let spec = ModelSpec::parse("anthropic/claude-opus-5-6");
+    let caps = ModelCapabilities::infer(&spec);
+    let client = Arc::new(LlmClient::with_custom_provider(
+        spec,
+        caps,
+        provider.clone(),
+    ));
+    let mut policy = WorkspacePolicy::new(dir.path().to_path_buf(), PermissionMode::Interactive)
+        .unwrap()
+        .with_trust(kestrel::trust::WorkspaceTrust::Store(
+            kestrel::plugins::TrustedPluginsStore::new(dir.path().join("trust.json")),
+        ));
+    policy.approval = approvals.clone();
+    let mut h = AgentHarness::new(
+        client,
+        policy,
+        AgentConfig {
+            stream: false,
+            ..Default::default()
+        },
+    );
+    let sink = CollectingEventSink::default();
+    assert_eq!(h.run_prompt("go", Vec::new(), &sink).unwrap(), "Fixed");
+    let asked = approvals.0.lock().unwrap().clone();
+    // Only the file writes themselves should prompt; never raw `python3 -c` syntax checks (`6c`).
+    assert!(
+        !asked
+            .iter()
+            .any(|a| a.contains("python") || a.contains("compile(")),
+        "interactive mode must not ask user to approve internal Python syntax check: {asked:?}"
+    );
+}
+
+#[test]
 fn the_model_is_warned_before_the_step_limit_and_reports_at_it() {
     let dir = TempDir::new().unwrap();
     let mut script: Vec<Reply> = (0..10).map(|i| write(&format!("{i}.txt"), "x")).collect();
@@ -1025,6 +1084,252 @@ fn old_settings_for_the_execution_mode_still_load() {
         assert_eq!(config.max_steps, 7);
     }
     use clap::Parser;
-    kestrel::cli::Cli::try_parse_from(["kestrel", "--execution-mode", "classic", "run", "hi"])
+    // `--execution-mode` was removed (`2N`); agent flags work both before and after `run` (`6l`).
+    assert!(kestrel::cli::Cli::try_parse_from([
+        "kestrel",
+        "--execution-mode",
+        "classic",
+        "run",
+        "hi"
+    ])
+    .is_err());
+    let mut before =
+        kestrel::cli::Cli::try_parse_from(["kestrel", "-m", "mock/echo", "run", "hi"]).unwrap();
+    before.merge_subcommand_args();
+    assert_eq!(before.model.as_deref(), Some("mock/echo"));
+
+    let mut after =
+        kestrel::cli::Cli::try_parse_from(["kestrel", "run", "-m", "mock/echo", "hi"]).unwrap();
+    after.merge_subcommand_args();
+    assert_eq!(after.model.as_deref(), Some("mock/echo"));
+
+    // `kestrel login` top-level alias parses cleanly (`6l`).
+    let login = kestrel::cli::Cli::try_parse_from(["kestrel", "login", "openai"]).unwrap();
+    assert!(matches!(
+        login.command,
+        Some(kestrel::cli::Commands::Login { .. })
+    ));
+}
+
+#[test]
+fn mid_turn_compaction_preserves_active_skills_and_user_preferences() {
+    let dir = TempDir::new().unwrap();
+    let skill_dir = dir.path().join(".kestrel/skills/strict-style");
+    std::fs::create_dir_all(&skill_dir).unwrap();
+    std::fs::write(
+        skill_dir.join("SKILL.md"),
+        "---\nname: strict-style\ndescription: enforce strict style\ntriggers:\n  - \"strict-style-token\"\n---\nUNIQUE_SKILL_RULE_9911\n",
+    )
+    .unwrap();
+    // Large distinct files so mid-turn compaction cannot avoid full LLM summarization.
+    for i in 0..5 {
+        std::fs::write(
+            dir.path().join(format!("big{i}.txt")),
+            format!("file-{i}-content-").repeat(1_400),
+        )
         .unwrap();
+    }
+
+    let (provider, mut h) = harness(
+        dir.path(),
+        vec![
+            Call("read_file", json!({ "path": "big0.txt" })),
+            Call("read_file", json!({ "path": "big1.txt" })),
+            Call("read_file", json!({ "path": "big2.txt" })),
+            Call("read_file", json!({ "path": "big3.txt" })),
+            Say("Summary of earlier work."),
+            Say("All done."),
+        ],
+        AgentConfig {
+            compact_at_tokens: Some(12_000),
+            ..Default::default()
+        },
+    );
+    h.memory
+        .save(
+            "UNIQUE_PREF_4488",
+            Some("user_preference".into()),
+            vec!["preference".into()],
+            kestrel::memory::MemoryScope::Workspace,
+            5,
+        )
+        .unwrap();
+    h.skills = Arc::new(kestrel::skills::SkillManager::discover(dir.path(), &[]));
+
+    let sink = CollectingEventSink::default();
+    let reply = h
+        .run_prompt("apply strict-style-token please", Vec::new(), &sink)
+        .unwrap();
+    assert_eq!(reply, "All done.");
+
+    let compacted = sink
+        .events
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|e| matches!(e, HarnessEvent::ContextCompacted { .. }));
+    assert!(compacted, "expected mid-turn compaction to trigger");
+
+    // The final request after mid-turn compaction must still carry both the skill and preferences (`1a`).
+    let last_req = provider.requests.lock().unwrap().last().unwrap().0.clone();
+    let combined: String = last_req.iter().map(all_text).collect::<Vec<_>>().join("\n");
+    assert!(
+        combined.contains("UNIQUE_SKILL_RULE_9911"),
+        "active skill lost after mid-turn compaction"
+    );
+    assert!(
+        combined.contains("UNIQUE_PREF_4488"),
+        "user preference lost after mid-turn compaction"
+    );
+}
+
+#[test]
+fn undo_notice_survives_session_save_and_resume() {
+    let dir = TempDir::new().unwrap();
+    std::fs::write(dir.path().join("note.txt"), "before\n").unwrap();
+
+    let (_p1, mut h1) = harness(
+        dir.path(),
+        vec![write("note.txt", "after\n"), Say("Updated.")],
+        AgentConfig::default(),
+    );
+    h1.save_each_step = true;
+    h1.run_prompt("edit note.txt", Vec::new(), &CollectingEventSink::default())
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("note.txt")).unwrap(),
+        "after\n"
+    );
+
+    h1.undo().unwrap();
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("note.txt")).unwrap(),
+        "before\n"
+    );
+    let session_id = h1.session.id.clone();
+
+    // Simulate restarting Kestrel and resuming the saved session (`4c`).
+    let loaded = kestrel::session::Session::load(dir.path(), &session_id).unwrap();
+    let (p2, mut h2) = harness(dir.path(), vec![Say("Got it.")], AgentConfig::default());
+    h2.resume(loaded);
+    h2.run_prompt(
+        "what is in note.txt now?",
+        Vec::new(),
+        &CollectingEventSink::default(),
+    )
+    .unwrap();
+
+    let sent = p2.last_message(0);
+    assert!(
+        sent.contains("undid your changes to") && sent.contains("note.txt"),
+        "model was not told about persisted undo after resume: {sent}"
+    );
+}
+
+#[test]
+fn turn_resilience_tool_validation_clipping_and_bash_promotion() {
+    use kestrel::context::{compact_conversation, has_question};
+    use kestrel::llm::types::{ContentPart, Message, Role};
+
+    // 1j: `?` inside fenced code blocks or inline code does not look like a user question.
+    assert!(!has_question(
+        "Fix this code:\n```rust\nlet x = File::open(p)?;\n```\nThanks."
+    ));
+    assert!(!has_question("Change `foo?: string` to required."));
+    assert!(has_question("Why does `File::open(p)?` fail here?"));
+
+    // 1g: Compaction leaves an explicit placeholder for attached images.
+    let mut img_msg = Message::user("Look at this screenshot");
+    img_msg.parts.push(ContentPart::Image {
+        media_type: "image/png".into(),
+        data_base64: "AAAA".into(),
+    });
+    let history = vec![
+        Message::system("sys"),
+        img_msg,
+        Message::assistant_text("I see it."),
+        Message::user("Now fix it"),
+        Message::assistant_text("Done."),
+    ];
+    let compacted = compact_conversation(None, &history, 2, 10_000).unwrap();
+    let compacted_text: String = compacted
+        .iter()
+        .map(all_text)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        compacted_text.contains("[User attached 1 image here; omitted after context compaction]"),
+        "{compacted_text}"
+    );
+
+    let dir = TempDir::new().unwrap();
+    let minified = format!("{}NEEDLE_TOKEN{}", "a".repeat(1200), "b".repeat(1200));
+    std::fs::write(dir.path().join("min.js"), &minified).unwrap();
+    std::fs::write(dir.path().join("lines.txt"), "one\ntwo\nthree\n").unwrap();
+
+    let (_p, h) = harness(dir.path(), vec![], AgentConfig::default());
+
+    // 1i: Unknown tool arguments are rejected with valid parameter list.
+    let bad = h.execute_tool("read_file", json!({ "path": "lines.txt", "offset": 1 }));
+    assert!(bad.is_error, "{}", bad.content);
+    assert!(
+        bad.content.contains("unknown argument(s)") && bad.content.contains("start_line"),
+        "{}",
+        bad.content
+    );
+
+    // 1n: read_file rejects end_line < start_line.
+    let bad_range = h.execute_tool(
+        "read_file",
+        json!({ "path": "lines.txt", "start_line": 3, "end_line": 1 }),
+    );
+    assert!(bad_range.is_error, "{}", bad_range.content);
+
+    // 1k: grep_search clips minified lines around the match.
+    let grep = h.execute_tool("grep_search", json!({ "pattern": "NEEDLE_TOKEN" }));
+    assert!(!grep.is_error, "{}", grep.content);
+    assert!(grep.content.contains("NEEDLE_TOKEN"), "{}", grep.content);
+    assert!(
+        grep.content.contains("chars omitted"),
+        "expected long minified line to be clipped: {}",
+        grep.content
+    );
+    assert!(grep.content.len() < 700, "len={}", grep.content.len());
+
+    // 1d: Non-interactive env vars (`GIT_EDITOR=true`, `PAGER=cat`) are set in bash.
+    let env_out = h.execute_tool(
+        "bash",
+        json!({ "command": "printf '%s|%s|%s' \"$GIT_EDITOR\" \"$PAGER\" \"$GIT_TERMINAL_PROMPT\"" }),
+    );
+    assert!(!env_out.is_error, "{}", env_out.content);
+    assert!(
+        env_out.content.contains("true|cat|0"),
+        "{}",
+        env_out.content
+    );
+
+    // 3c: Interactive bash promotion moves timed-out command to BackgroundTaskManager alive.
+    h.tasks.set_promote_timed_out_bash(true);
+    let promoted = h.execute_tool(
+        "bash",
+        json!({ "command": "echo first_line; sleep 2; echo second_line", "timeout_secs": 1 }),
+    );
+    assert!(!promoted.is_error, "{}", promoted.content);
+    assert!(
+        promoted.content.contains("moved to background task"),
+        "{}",
+        promoted.content
+    );
+    let tasks = h.tasks.list();
+    assert_eq!(tasks.len(), 1);
+    let task_id = tasks[0].id.clone();
+    // Wait for the promoted command to finish and verify continued output was captured.
+    std::thread::sleep(std::time::Duration::from_millis(1600));
+    let (summary, log_tail) = h.tasks.output(&task_id, 50).unwrap();
+    assert!(
+        log_tail.contains("first_line") && log_tail.contains("second_line"),
+        "summary={summary:?}, tail={log_tail}"
+    );
+    h.tasks.stop_all();
+    let _ = Role::User;
 }

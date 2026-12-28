@@ -350,15 +350,18 @@ impl Tool for GrepSearchTool {
                     .slashed();
 
                 for (idx, line) in lines.iter().enumerate() {
-                    if re.is_match(line) {
+                    if let Some(m) = re.find(line) {
                         if context == 0 {
-                            results.push(format!("{rel}:{}: {line}", idx + 1));
+                            let shown = clip_match_line(line, Some((m.start(), m.end())), 400);
+                            results.push(format!("{rel}:{}: {shown}", idx + 1));
                         } else {
                             let lo = idx.saturating_sub(context);
                             let hi = (idx + context + 1).min(lines.len());
                             for (c_idx, c_line) in lines.iter().enumerate().take(hi).skip(lo) {
                                 let marker = if c_idx == idx { ":" } else { "-" };
-                                results.push(format!("{rel}{}{}: {c_line}", marker, c_idx + 1));
+                                let span = (c_idx == idx).then_some((m.start(), m.end()));
+                                let shown = clip_match_line(c_line, span, 400);
+                                results.push(format!("{rel}{}{}: {shown}", marker, c_idx + 1));
                             }
                             results.push("--".into());
                         }
@@ -390,4 +393,45 @@ impl Tool for GrepSearchTool {
             ToolOutput::ok(truncate_output(&results.join("\n"), 24_000, 250))
         }
     }
+}
+
+/// Clips a long matched line (e.g. minified JS/JSON) to `max_chars` centered around the match
+/// span so one giant line cannot exhaust `grep_search`'s 24 KB output cap (`1k`).
+fn clip_match_line(line: &str, match_bytes: Option<(usize, usize)>, max_chars: usize) -> String {
+    let total_chars = line.chars().count();
+    if total_chars <= max_chars {
+        return line.to_string();
+    }
+    let (start_char, end_char) = match match_bytes {
+        Some((b_start, b_end)) => {
+            let m_start = line[..b_start.min(line.len())].chars().count();
+            let m_end = line[..b_end.min(line.len())].chars().count();
+            let m_len = m_end.saturating_sub(m_start);
+            if m_len >= max_chars {
+                (m_start, (m_start + max_chars).min(total_chars))
+            } else {
+                let pad = (max_chars - m_len) / 2;
+                let s = m_start.saturating_sub(pad);
+                let e = (s + max_chars).min(total_chars);
+                let s = e.saturating_sub(max_chars);
+                (s, e)
+            }
+        }
+        None => (0, max_chars.min(total_chars)),
+    };
+    let slice: String = line
+        .chars()
+        .skip(start_char)
+        .take(end_char.saturating_sub(start_char))
+        .collect();
+    let mut out = String::new();
+    if start_char > 0 {
+        out.push_str(&format!("[…{start_char} chars omitted…]"));
+    }
+    out.push_str(&slice);
+    let tail_omitted = total_chars.saturating_sub(end_char);
+    if tail_omitted > 0 {
+        out.push_str(&format!("[…{tail_omitted} chars omitted…]"));
+    }
+    out
 }

@@ -210,9 +210,7 @@ fn values(arg: &Arg, path: &[&str], names: impl Fn(Names) -> Found) -> Found {
         return shown.collect();
     }
     match (path, arg.get_id().as_str()) {
-        (_, "model" | "planner_model" | "fast_model" | "fallback_models" | "models") => {
-            names(Names::Models)
-        }
+        (_, "model" | "fast_model" | "fallback_models" | "models") => names(Names::Models),
         (["models"], "spec") => names(Names::Models),
         (["mcp", "login" | "logout" | "remove"], "name") => names(Names::McpServers),
         _ => Vec::new(),

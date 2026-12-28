@@ -926,7 +926,7 @@ pub fn wait_for_loopback_callback(
 
                 let target = request_line.split_whitespace().nth(1).unwrap_or("");
                 let (path, query) = target.split_once('?').unwrap_or((target, ""));
-                if path != "/callback" {
+                if path != "/callback" && path != "/auth/callback" {
                     write_callback_http_response(
                         &mut stream,
                         "404 Not Found",

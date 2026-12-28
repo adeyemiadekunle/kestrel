@@ -105,7 +105,7 @@ pub fn checks_for(root: &Path, files: &[PathBuf]) -> Vec<Check> {
         checks.push(Check {
             dir: root.to_path_buf(),
             command: format!(
-                "{python} -c {} {}",
+                "{python} -I -c {} {}",
                 shell_single_quote(PYTHON_SYNTAX_CHECK),
                 files.join(" ")
             ),
@@ -219,7 +219,9 @@ pub fn is_check_command(command: &str) -> bool {
 pub fn first_failure(policy: &WorkspacePolicy, checks: &[Check]) -> (usize, Option<String>) {
     let mut ran = 0;
     for check in checks {
-        let Ok(report) = run_check(policy, &check.command, &check.dir) else {
+        let Ok(report) =
+            crate::intel::diagnostics::run_builtin_check(policy, &check.command, &check.dir)
+        else {
             continue;
         };
         if report.clean {
@@ -229,6 +231,25 @@ pub fn first_failure(policy: &WorkspacePolicy, checks: &[Check]) -> (usize, Opti
         }
     }
     (ran, None)
+}
+
+/// Whether `command` is Kestrel's own isolated read-only Python `compile()` syntax check (`6c`).
+pub(crate) fn is_python_syntax_check(command: &str) -> bool {
+    command.contains(PYTHON_SYNTAX_CHECK)
+}
+
+/// Plain-English approval summary for built-in post-edit compile checks in untrusted workspaces.
+pub(crate) fn plain_check_label(command: &str) -> String {
+    let tool = if command.starts_with("cargo check") {
+        "cargo check"
+    } else if command.starts_with(TSC) {
+        "TypeScript (tsc)"
+    } else if command.starts_with("go vet") {
+        "go vet"
+    } else {
+        command
+    };
+    format!("check edited code automatically with {tool}")
 }
 
 /// Runs the command the user configured. Any failure counts.
@@ -306,5 +327,65 @@ mod tests {
         assert_eq!(checks.len(), 2, "{checks:?}");
         assert_eq!(checks[0].dir, root.join("a"));
         assert!(checks[1].command.ends_with(r#"'it'"'"'s.py'"#));
+    }
+
+    #[test]
+    fn builtin_verify_respects_trust_and_prompts_once_in_untrusted_interactive_mode() {
+        use crate::plugins::TrustedPluginsStore;
+        use crate::policy::{ApprovalHandler, PermissionMode};
+        use crate::trust::WorkspaceTrust;
+        use std::sync::{Arc, Mutex};
+
+        struct Recording {
+            allow: bool,
+            asked: Mutex<Vec<String>>,
+        }
+        impl ApprovalHandler for Recording {
+            fn confirm(&self, action_summary: &str) -> bool {
+                self.asked.lock().unwrap().push(action_summary.to_string());
+                self.allow
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = TrustedPluginsStore::new(dir.path().join("trust.json"));
+
+        // Untrusted interactive workspace: Python compile() runs silently; cargo check asks once in plain English.
+        let rec = Arc::new(Recording {
+            allow: true,
+            asked: Mutex::default(),
+        });
+        let mut policy =
+            WorkspacePolicy::new(dir.path().to_path_buf(), PermissionMode::Interactive)
+                .unwrap()
+                .with_trust(WorkspaceTrust::Store(store.clone()));
+        policy.approval = rec.clone();
+        let py_cmd = format!(
+            "python3 -I -c {} 'a.py'",
+            shell_single_quote(PYTHON_SYNTAX_CHECK)
+        );
+        assert!(policy.check_builtin_verify(&py_cmd).is_ok());
+        assert!(rec.asked.lock().unwrap().is_empty());
+
+        assert!(policy.check_builtin_verify(CARGO_CHECK).is_ok());
+        assert!(policy.check_builtin_verify(CARGO_CHECK).is_ok());
+        let asked = rec.asked.lock().unwrap().clone();
+        assert_eq!(
+            asked,
+            vec!["check edited code automatically with cargo check"]
+        );
+
+        // Trusted interactive workspace: cargo check runs without asking.
+        let rec2 = Arc::new(Recording {
+            allow: false,
+            asked: Mutex::default(),
+        });
+        let mut trusted =
+            WorkspacePolicy::new(dir.path().to_path_buf(), PermissionMode::Interactive)
+                .unwrap()
+                .with_trust(WorkspaceTrust::Always);
+        trusted.approval = rec2.clone();
+        assert!(trusted.check_builtin_verify(CARGO_CHECK).is_ok());
+        assert!(rec2.asked.lock().unwrap().is_empty());
     }
 }

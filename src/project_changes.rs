@@ -253,6 +253,24 @@ impl ProjectState {
         }
     }
 
+    /// Whether this snapshot covers the exact same workspace root and added folders.
+    pub fn matches_roots(&self, root: &Path, folders: &[PathBuf]) -> bool {
+        if self.roots.len() != 1 + folders.len() {
+            return false;
+        }
+        if self.roots[0].0 != root {
+            return false;
+        }
+        self.roots[1..]
+            .iter()
+            .zip(folders.iter())
+            .all(|((r, _), f)| r == f)
+    }
+
+    pub fn taken(&self) -> SystemTime {
+        self.taken
+    }
+
     /// The files that Git ignored before and that were changed or deleted since. `None` if that is not
     /// known.
     pub fn ignored_changes_since(&self, before: &Self) -> Option<Vec<PathBuf>> {

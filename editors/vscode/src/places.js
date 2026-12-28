@@ -24,7 +24,13 @@ function placeIn({ cwd, folders = [] }, target, path = nodePath) {
   if (place || !path.isAbsolute(target)) return place;
   for (const folder of folders) {
     const place = placeOf(folder, target, path);
-    if (place) return { file: place.file, name: path.join(path.basename(folder), place.name) };
+    if (place) {
+      return {
+        file: place.file,
+        name: path.join(path.basename(folder), place.name),
+        inAddedFolder: true,
+      };
+    }
   }
   return undefined;
 }

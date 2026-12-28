@@ -127,6 +127,15 @@ pub struct HarnessConfig {
     /// What one session may cost, in US dollars. A turn stops when that is reached.
     #[serde(default)]
     pub max_cost_usd: Option<f64>,
+    /// Daily spending cap across sessions on this computer, in US dollars (`2I`).
+    #[serde(default)]
+    pub max_cost_usd_per_day: Option<f64>,
+    /// 30-day rolling monthly spending cap across sessions on this computer, in US dollars (`2I`).
+    #[serde(default)]
+    pub max_cost_usd_per_month: Option<f64>,
+    /// Proactively compact between turns when context exceeds 85% of the compaction threshold (`3h`).
+    #[serde(default)]
+    pub pre_compact: bool,
     /// Context size at which to compact the conversation. Defaults to 200,000 tokens, or four
     /// fifths of the model's window if that is less.
     #[serde(default)]
@@ -230,7 +239,7 @@ fn default_model_spec() -> String {
 }
 
 fn default_max_steps() -> usize {
-    50
+    80
 }
 
 fn default_cached_summaries() -> bool {
@@ -271,6 +280,9 @@ impl Default for HarnessConfig {
             sandbox_localhost: false,
             max_steps: default_max_steps(),
             max_cost_usd: None,
+            max_cost_usd_per_day: None,
+            max_cost_usd_per_month: None,
+            pre_compact: false,
             verify: true,
             verify_command: None,
             builtin_skills: true,
@@ -329,6 +341,9 @@ struct PartialHarnessConfig {
     sandbox_localhost: Option<bool>,
     max_steps: Option<usize>,
     max_cost_usd: Option<f64>,
+    max_cost_usd_per_day: Option<f64>,
+    max_cost_usd_per_month: Option<f64>,
+    pre_compact: Option<bool>,
     compact_at_tokens: Option<usize>,
     verify: Option<bool>,
     verify_command: Option<String>,
@@ -418,11 +433,17 @@ fn hint_for(key: &str) -> String {
 }
 
 /// Whether a non-credential `.env` key is one Kestrel itself would act on.
-fn is_harness_env_setting(key: &str) -> bool {
-    key == "OLLAMA_HOST"
-        || key.ends_with("_BASE_URL")
-        || key.starts_with("KESTREL_")
-        || key.starts_with("HARNESS_")
+pub(crate) fn is_harness_env_setting(key: &str) -> bool {
+    let upper = key.to_ascii_uppercase();
+    upper == "OLLAMA_HOST"
+        || upper.ends_with("_BASE_URL")
+        || upper.ends_with("_ENDPOINT")
+        || upper.starts_with("KESTREL_")
+        || upper.starts_with("HARNESS_")
+        || matches!(
+            upper.as_str(),
+            "HTTP_PROXY" | "HTTPS_PROXY" | "ALL_PROXY" | "SSL_CERT_FILE" | "NODE_EXTRA_CA_CERTS"
+        )
 }
 
 /// Whether the user has a key of their own for the provider that uses this variable. Does not open
@@ -485,6 +506,9 @@ impl PartialHarnessConfig {
             plugin_catalogs: _,
             profiles: _,
             max_cost_usd: _,
+            max_cost_usd_per_day: _,
+            max_cost_usd_per_month: _,
+            pre_compact: _,
             usage_log: _,
             reports: _,
             suggestion_model: _,
@@ -550,6 +574,20 @@ impl PartialHarnessConfig {
         {
             ignored.push(format!("max_cost_usd = {limit}"));
         }
+        let own_day = current.max_cost_usd_per_day.unwrap_or(f64::INFINITY);
+        if let Some(limit) = self
+            .max_cost_usd_per_day
+            .take_if(|limit| limit.is_nan() || *limit > own_day)
+        {
+            ignored.push(format!("max_cost_usd_per_day = {limit}"));
+        }
+        let own_month = current.max_cost_usd_per_month.unwrap_or(f64::INFINITY);
+        if let Some(limit) = self
+            .max_cost_usd_per_month
+            .take_if(|limit| limit.is_nan() || *limit > own_month)
+        {
+            ignored.push(format!("max_cost_usd_per_month = {limit}"));
+        }
         // It sends code, and costs money, while the user only types.
         if let Some(model) = self.suggestion_model.take() {
             ignored.push(format!("suggestion_model = {model}"));
@@ -584,13 +622,8 @@ impl PartialHarnessConfig {
         {
             ignored.push("sandbox_localhost = true".into());
         }
-        for (label, slot) in [
-            ("router.planner_model", &mut self.router.planner_model),
-            ("router.fast_model", &mut self.router.fast_model),
-        ] {
-            if let Some(m) = slot.take_if(|m| is_refused(m)) {
-                ignored.push(format!("{label} = {m}"));
-            }
+        if let Some(m) = self.router.fast_model.take_if(|m| is_refused(m)) {
+            ignored.push(format!("router.fast_model = {m}"));
         }
         self.router.fallback_models.retain(|m| {
             let keep = !is_refused(m);
@@ -677,19 +710,23 @@ pub(crate) fn local_data_dir() -> Option<PathBuf> {
     found
 }
 
-/// Returns the active Kestrel workspace data directory (`.kestrel`),
-/// automatically falling back to legacy `.harness` if `.kestrel` does not
-/// exist yet and `.harness` is already present.
+/// Returns the active Kestrel workspace data directory (`.kestrel`).
 pub fn workspace_data_dir(workspace_root: &Path) -> PathBuf {
-    let primary = workspace_root.join(".kestrel");
-    if primary.exists() {
-        return primary;
+    workspace_root.join(".kestrel")
+}
+
+/// Returns a one-line migration hint if pre-v0.6.0 `.harness/` or `harness.toml` files exist (`2M`).
+pub fn legacy_harness_notice(workspace_root: &Path) -> Option<String> {
+    let has_dir = workspace_root.join(".harness").exists();
+    let has_file = workspace_root.join("harness.toml").is_file();
+    if has_dir || has_file {
+        Some(
+            "Note: pre-v0.6.0 `.harness/` and `harness.toml` paths are no longer loaded; rename them to `.kestrel/` and `kestrel.toml`."
+                .into(),
+        )
+    } else {
+        None
     }
-    let legacy = workspace_root.join(".harness");
-    if legacy.exists() {
-        return legacy;
-    }
-    primary
 }
 
 impl HarnessConfig {
@@ -707,14 +744,6 @@ impl HarnessConfig {
         let mut cfg = Self::default();
 
         if let Some(conf_dir) = dirs::config_dir() {
-            // Load legacy global config first, then primary Kestrel config so Kestrel overrides legacy.
-            let legacy_global_dir = conf_dir.join("coding-agent-harness");
-            crate::llm::load_dotenv_path(&legacy_global_dir.join(".env"));
-            let legacy_global_path = legacy_global_dir.join("harness.toml");
-            if legacy_global_path.is_file() {
-                cfg.merge_file(&legacy_global_path)?;
-            }
-
             let global_dir = conf_dir.join("kestrel");
             crate::llm::load_dotenv_path(&global_dir.join(".env"));
             let global_path = global_dir.join("kestrel.toml");
@@ -757,26 +786,32 @@ impl HarnessConfig {
             cfg.ignored_workspace_settings.push(format!(".env: {key}"));
         }
 
-        // Load legacy local harness.toml first, then primary kestrel.toml.
-        for name in ["harness.toml", "kestrel.toml"] {
-            let path = workspace_root.join(name);
-            if path.is_file() {
-                let mut parsed = cfg.parse_file(&path)?;
-                if !trusted {
-                    let ignored = parsed.strip_untrusted(&cfg, &borrowed);
-                    cfg.ignored_workspace_settings.extend(ignored);
-                }
-                cfg.merge(parsed);
+        let path = workspace_root.join("kestrel.toml");
+        if path.is_file() {
+            let mut parsed = cfg.parse_file(&path)?;
+            if !trusted {
+                let ignored = parsed.strip_untrusted(&cfg, &borrowed);
+                cfg.ignored_workspace_settings.extend(ignored);
             }
+            cfg.merge(parsed);
+        }
+
+        // Personal gitignored overrides in `.kestrel/local.toml` (`2H`).
+        let local_path = crate::config::workspace_data_dir(workspace_root).join("local.toml");
+        if local_path.is_file() {
+            let mut parsed = cfg.parse_file(&local_path)?;
+            if !trusted {
+                let ignored = parsed.strip_untrusted(&cfg, &borrowed);
+                cfg.ignored_workspace_settings.extend(ignored);
+            }
+            cfg.merge(parsed);
         }
 
         if let Some(p) = explicit_path {
             cfg.merge_file(p)?;
         }
 
-        if let Some(env_model) = crate::llm::get_env_var("KESTREL_MODEL")
-            .or_else(|| crate::llm::get_env_var("HARNESS_MODEL"))
-        {
+        if let Some(env_model) = crate::llm::get_env_var("KESTREL_MODEL") {
             cfg.default_model = env_model;
         }
 
@@ -845,6 +880,8 @@ impl HarnessConfig {
         self.default_mode = rules.mode(self.default_mode);
         self.sandbox_mode = rules.sandbox(self.sandbox_mode);
         self.max_cost_usd = rules.cost(self.max_cost_usd);
+        self.max_cost_usd_per_day = rules.cost_per_day(self.max_cost_usd_per_day);
+        self.max_cost_usd_per_month = rules.cost_per_month(self.max_cost_usd_per_month);
         self.web &= rules.allows_web();
         self.browser &= rules.allows_browser();
         Ok(())
@@ -893,6 +930,15 @@ impl HarnessConfig {
         }
         if parsed.max_cost_usd.is_some() {
             self.max_cost_usd = parsed.max_cost_usd;
+        }
+        if parsed.max_cost_usd_per_day.is_some() {
+            self.max_cost_usd_per_day = parsed.max_cost_usd_per_day;
+        }
+        if parsed.max_cost_usd_per_month.is_some() {
+            self.max_cost_usd_per_month = parsed.max_cost_usd_per_month;
+        }
+        if let Some(pc) = parsed.pre_compact {
+            self.pre_compact = pc;
         }
         if parsed.compact_at_tokens.is_some() {
             self.compact_at_tokens = parsed.compact_at_tokens;
@@ -954,9 +1000,6 @@ impl HarnessConfig {
         self.sandbox_readable.extend(parsed.sandbox_readable);
         if let Some(localhost) = parsed.sandbox_localhost {
             self.sandbox_localhost = localhost;
-        }
-        if parsed.router.planner_model.is_some() {
-            self.router.planner_model = parsed.router.planner_model;
         }
         if parsed.router.fast_model.is_some() {
             self.router.fast_model = parsed.router.fast_model;
@@ -1179,9 +1222,9 @@ impl HarnessConfig {
         })
     }
 
-    /// Resolves the main model, applying `KESTREL_API_KEY` and `KESTREL_BASE_URL` (or their
-    /// `HARNESS_*` names) where no value is given, and remembers both for later calls to
-    /// [`Self::resolve_model_and_options`] that name a model from the same provider.
+    /// Resolves the main model, applying `KESTREL_API_KEY` and `KESTREL_BASE_URL` where no value
+    /// is given, and remembers both for later calls to [`Self::resolve_model_and_options`] that
+    /// name a model from the same provider.
     pub fn resolve_main_model(
         &mut self,
         requested: &str,
@@ -1190,10 +1233,7 @@ impl HarnessConfig {
         tool_mode: Option<ToolCallMode>,
     ) -> (String, ClientOptions) {
         self.main_connection = MainConnection::default();
-        let env = |name: &str| {
-            crate::llm::get_env_var(&format!("KESTREL_{name}"))
-                .or_else(|| crate::llm::get_env_var(&format!("HARNESS_{name}")))
-        };
+        let env = |name: &str| crate::llm::get_env_var(&format!("KESTREL_{name}"));
         let base_given = base_url.is_some();
         let api_key = api_key.or_else(|| env("API_KEY"));
         let (spec, mut opts) =
@@ -1361,16 +1401,8 @@ impl HarnessConfig {
         let mut out = Vec::new();
         if let Some(conf_dir) = dirs::config_dir() {
             out.push(conf_dir.join("kestrel").join("kestrel.toml"));
-            let legacy_global = conf_dir.join("coding-agent-harness").join("harness.toml");
-            if legacy_global.is_file() {
-                out.push(legacy_global);
-            }
         }
         out.push(workspace_root.join("kestrel.toml"));
-        let legacy_local = workspace_root.join("harness.toml");
-        if legacy_local.is_file() {
-            out.push(legacy_local);
-        }
         out.push(workspace_root.join(".env"));
         out
     }
@@ -1387,26 +1419,9 @@ impl HarnessConfig {
         }
     }
 
-    /// Returns both primary (`kestrel.toml`) and legacy (`harness.toml`) config paths for
-    /// removing custom model aliases or tools so entries in loaded legacy files are cleaned up.
+    /// Returns the `kestrel.toml` path(s) used when removing custom model aliases or tools.
     pub fn user_config_removal_paths(workspace_root: &Path, local: bool) -> Vec<PathBuf> {
-        if local {
-            return vec![
-                workspace_root.join("kestrel.toml"),
-                workspace_root.join("harness.toml"),
-            ];
-        }
-        if let Some(conf_dir) = dirs::config_dir() {
-            vec![
-                conf_dir.join("kestrel").join("kestrel.toml"),
-                conf_dir.join("coding-agent-harness").join("harness.toml"),
-            ]
-        } else {
-            vec![
-                workspace_root.join("kestrel.toml"),
-                workspace_root.join("harness.toml"),
-            ]
-        }
+        vec![Self::default_user_config_path(workspace_root, local)]
     }
 
     /// Returns all curated built-in models merged with user-added `[profiles.*]` models.

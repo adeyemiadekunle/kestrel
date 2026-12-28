@@ -30,6 +30,12 @@ pub struct ManagedRules {
     /// The most that one session may cost, in US dollars.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_cost_usd: Option<f64>,
+    /// The most that sessions on this computer may cost per day, in US dollars (`2I`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_cost_usd_per_day: Option<f64>,
+    /// The most that sessions on this computer may cost per 30 days, in US dollars (`2I`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_cost_usd_per_month: Option<f64>,
     /// The only models that can be used, such as `anthropic/*`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub models: Option<Vec<String>>,
@@ -123,6 +129,14 @@ fn system_dir() -> PathBuf {
     }
 }
 
+fn stricter_limit(chosen: Option<f64>, most: Option<f64>) -> Option<f64> {
+    match (chosen, most) {
+        // One that is not a number allows nothing already.
+        (Some(own), Some(limit)) if own.is_nan() || own <= limit => Some(own),
+        (own, limit) => limit.or(own),
+    }
+}
+
 /// The rules of this computer. They are read once, so a change counts from the next start on.
 pub fn rules() -> &'static ManagedRules {
     static RULES: OnceLock<ManagedRules> = OnceLock::new();
@@ -196,11 +210,17 @@ impl ManagedRules {
     fn parse(text: &str) -> Result<Self> {
         let rules: Self = toml::from_str(text)
             .context("maybe this Kestrel is too old for them, or there is a typing mistake")?;
-        if let Some(limit) = rules.max_cost_usd {
-            ensure!(
-                limit.is_finite() && limit > 0.0,
-                "max_cost_usd has to be more than 0"
-            );
+        for (name, limit) in [
+            ("max_cost_usd", rules.max_cost_usd),
+            ("max_cost_usd_per_day", rules.max_cost_usd_per_day),
+            ("max_cost_usd_per_month", rules.max_cost_usd_per_month),
+        ] {
+            if let Some(limit) = limit {
+                ensure!(
+                    limit.is_finite() && limit > 0.0,
+                    "{name} has to be more than 0"
+                );
+            }
         }
         for rule in &rules.command_rules {
             ensure!(
@@ -248,6 +268,14 @@ impl ManagedRules {
         if let Some(limit) = self.max_cost_usd {
             let limit = crate::config::usd(limit);
             lines.push(format!("cost of a session: at most {limit}"));
+        }
+        if let Some(limit) = self.max_cost_usd_per_day {
+            let limit = crate::config::usd(limit);
+            lines.push(format!("cost per day: at most {limit}"));
+        }
+        if let Some(limit) = self.max_cost_usd_per_month {
+            let limit = crate::config::usd(limit);
+            lines.push(format!("cost per month: at most {limit}"));
         }
         if let Some(models) = &self.models {
             lines.push(format!("models: only {}", list(models)));
@@ -311,11 +339,15 @@ impl ManagedRules {
     }
 
     pub fn cost(&self, chosen: Option<f64>) -> Option<f64> {
-        match (chosen, self.max_cost_usd) {
-            // One that is not a number allows nothing already.
-            (Some(own), Some(most)) if own.is_nan() || own <= most => Some(own),
-            (own, most) => most.or(own),
-        }
+        stricter_limit(chosen, self.max_cost_usd)
+    }
+
+    pub fn cost_per_day(&self, chosen: Option<f64>) -> Option<f64> {
+        stricter_limit(chosen, self.max_cost_usd_per_day)
+    }
+
+    pub fn cost_per_month(&self, chosen: Option<f64>) -> Option<f64> {
+        stricter_limit(chosen, self.max_cost_usd_per_month)
     }
 
     pub fn check_command(&self, command: &str, root: &Path) -> Result<Option<&CommandRule>> {

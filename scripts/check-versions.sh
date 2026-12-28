@@ -12,6 +12,8 @@ jq -r '"\(.name) \(.version)"' sdks/node/package.json crates/kestrel-wasm/packag
 sed -n 's/^version = "\(.*\)"$/pyproject.toml \1/p' sdks/python/pyproject.toml >> "$found"
 sed -n 's/^__version__ = "\(.*\)"$/kestrel_sdk.__version__ \1/p' \
   sdks/python/src/kestrel_sdk/__init__.py >> "$found"
+sed -n 's/.*This page describes version \([0-9][0-9.]*\)\..*/site\/api.md \1/p' \
+  examples/wasm-vite/site/api.md >> "$found"
 cat "$found"
 
 expected=${1:-$(sed -n '1s/.* //p' "$found")}

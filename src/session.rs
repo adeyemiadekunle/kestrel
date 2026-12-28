@@ -200,9 +200,18 @@ pub struct Session {
     /// The project it was in before, until the model has heard of that.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) moved_from: Option<PathBuf>,
+    /// Files the user undid/redid/rewound since the model was last told (`4c`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) undone: Vec<(String, Vec<PathBuf>)>,
     /// The user's messages in order, also those that a summary has replaced.
     #[serde(default)]
     pub(crate) own: Vec<OwnMessage>,
+    /// Git HEAD (`branch@shortsha`) when the session was last saved (`2J`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) saved_git_head: Option<String>,
+    /// Hashes of workspace-relative files the model read or wrote before saving (`2J`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) seen_files: BTreeMap<PathBuf, u64>,
 }
 
 /// The first text of a message that the user wrote, with what a hook added to it. `None` if Kestrel
@@ -517,7 +526,10 @@ impl Session {
             archived: false,
             thinking: None,
             moved_from: None,
+            undone: Vec::new(),
             own: Vec::new(),
+            saved_git_head: None,
+            seen_files: BTreeMap::new(),
         }
     }
 
@@ -662,7 +674,11 @@ impl Session {
                 let wanted = choice.to_lowercase();
                 let is_wanted = |name: &String| name.to_lowercase() == wanted;
                 let named = all.find(|session| session.name.as_ref().is_some_and(is_wanted));
-                named.map_or(by_id, Ok)
+                named.ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "no session matching '{choice}' in this project (run `kestrel sessions` to list saved sessions)"
+                    )
+                })
             }
         }
     }
@@ -700,21 +716,7 @@ impl Session {
 
     pub(crate) fn path_of(workspace_root: &Path, id: &str) -> Result<PathBuf> {
         Self::check_id(id)?;
-        let primary = workspace_root
-            .join(".kestrel")
-            .join("sessions")
-            .join(format!("{id}.json"));
-        let legacy = workspace_root
-            .join(".harness")
-            .join("sessions")
-            .join(format!("{id}.json"));
-        Ok(if primary.is_file() {
-            primary
-        } else if legacy.is_file() {
-            legacy
-        } else {
-            Self::sessions_dir(workspace_root).join(format!("{id}.json"))
-        })
+        Ok(Self::sessions_dir(workspace_root).join(format!("{id}.json")))
     }
 
     pub fn load(workspace_root: &Path, id: &str) -> Result<Self> {
@@ -731,11 +733,8 @@ impl Session {
 
     fn ids(workspace_root: &Path) -> Result<BTreeSet<String>> {
         let mut ids = BTreeSet::new();
-        for dir in [".kestrel", ".harness"] {
-            let dir = workspace_root.join(dir).join("sessions");
-            if !dir.exists() {
-                continue;
-            }
+        let dir = Self::sessions_dir(workspace_root);
+        if dir.exists() {
             for entry in std::fs::read_dir(&dir)? {
                 let path = entry?.path();
                 if path.extension().is_some_and(|e| e == "json") {

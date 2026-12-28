@@ -182,6 +182,35 @@ impl ToolGate {
                     hook_context: Vec::new(),
                 };
             }
+            // Reject unknown argument keys so models don't silently get default behavior (`1i`).
+            if schema.get("additionalProperties") != Some(&Value::Bool(true)) {
+                if let (Some(props), Some(obj)) = (
+                    schema.get("properties").and_then(Value::as_object),
+                    args.as_object(),
+                ) {
+                    if !props.is_empty() {
+                        let unknown: Vec<&str> = obj
+                            .keys()
+                            .filter(|k| !props.contains_key(k.as_str()))
+                            .map(String::as_str)
+                            .collect();
+                        if !unknown.is_empty() {
+                            let mut valid: Vec<&str> = props.keys().map(String::as_str).collect();
+                            valid.sort_unstable();
+                            let msg = format!(
+                                "unknown argument(s) for '{name}': {}. Valid parameters: {}",
+                                unknown.join(", "),
+                                valid.join(", ")
+                            );
+                            self.record("tool_call", name, &args, false, true, start, &msg, root);
+                            return GatedOutput {
+                                output: ToolOutput::err(msg),
+                                hook_context: Vec::new(),
+                            };
+                        }
+                    }
+                }
+            }
         }
         let pre = self.hooks.run_event(
             HookEvent::PreToolUse,

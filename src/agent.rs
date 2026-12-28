@@ -728,9 +728,9 @@ const FAILURE_MEMORY: usize = 12;
 impl Default for AgentConfig {
     fn default() -> Self {
         Self {
-            max_steps: 50,
+            max_steps: 80,
             max_cost_usd: None,
-            max_retries: 3,
+            max_retries: 6,
             stream: true,
             thinking_level: None,
             thinking_budget_tokens: None,
@@ -813,8 +813,6 @@ pub struct AgentHarness {
     answer_tool: Option<Arc<AnswerTool>>,
     /// How the last turn ended.
     pub outcome: TurnOutcome,
-    /// Files that the user has undone or redone since the model last heard of it.
-    undone: Vec<(&'static str, Vec<std::path::PathBuf>)>,
     /// What the user should know about how this agent was set up.
     pub notes: Vec<String>,
     /// Saves the session after each step, so that little is lost if the program is ended during a
@@ -834,6 +832,10 @@ pub struct AgentHarness {
     /// Keeps other Kestrels from saving this session too.
     open_session: Option<Arc<crate::session::OpenSession>>,
     pub(crate) usage_now: Arc<Mutex<crate::session_commands::Usage>>,
+    /// One-shot notice injected into the next turn if the repo changed while the session was closed (`2J`).
+    repo_changed_notice: Option<String>,
+    /// Elapsed milliseconds of the most recent context compaction (`3h`).
+    last_compaction_ms: std::sync::atomic::AtomicU64,
 }
 
 /// How a turn ended.
@@ -920,6 +922,7 @@ impl AgentHarness {
         control.set_project(policy.canonical_root.clone());
         let session = Session::new(client.spec.canonical_id(), policy.workspace_root.clone());
         let checkpoints = Arc::new(CheckpointManager::for_project(&policy.canonical_root));
+        checkpoints.set_session_id(&session.id);
         let plan = Arc::new(Mutex::new(Vec::new()));
         let vm_state = Arc::new(Mutex::new(BTreeMap::new()));
         let memory = Arc::new(MemoryStore::new(&policy.canonical_root));
@@ -1002,7 +1005,6 @@ impl AgentHarness {
             answer: None,
             answer_tool: None,
             outcome: TurnOutcome::default(),
-            undone: Vec::new(),
             notes,
             save_each_step: false,
             undo_dir: None,
@@ -1011,6 +1013,8 @@ impl AgentHarness {
             usual_thinking,
             open_session: None,
             usage_now: Default::default(),
+            repo_changed_notice: None,
+            last_compaction_ms: std::sync::atomic::AtomicU64::new(0),
         }
     }
 
@@ -1094,6 +1098,13 @@ impl AgentHarness {
         self.session.folders = self.policy.folders.clone();
         let changed = self.checkpoints.turns_with_changes();
         self.session.note_changes(&Default::default(), &changed);
+        self.session.saved_git_head = current_git_head(&self.policy.canonical_root);
+        let seen = self
+            .checkpoints
+            .seen_snapshot(&self.policy.canonical_root, 64);
+        if !seen.is_empty() {
+            self.session.seen_files = seen;
+        }
     }
 
     /// Marks the session as open here. Returns whether it is, as another Kestrel may have it open.
@@ -1159,6 +1170,7 @@ impl AgentHarness {
         };
         let suggestions = self.suggestions.get_or_init(make).clone();
         *suggestions.max_cost_usd.lock().unwrap() = self.config.max_cost_usd;
+        suggestions.sync_policy(&self.policy);
         suggestions
     }
 
@@ -1177,6 +1189,24 @@ impl AgentHarness {
         self.harness_config = Some(Arc::new(cfg));
         self.suggestions = Default::default();
         self.reports = Default::default();
+    }
+
+    /// Applies updated configuration settings to a live harness (`4e`) so callers (CLI, SDK,
+    /// Desktop) do not have to mutate internal fields directly.
+    pub fn apply_settings(&mut self, config: &crate::config::HarnessConfig) {
+        let managed = crate::managed::rules();
+        self.config.max_steps = config.max_steps;
+        self.config.max_cost_usd = managed.cost(config.max_cost_usd);
+        self.config.compact_at_tokens = config.compact_at_tokens;
+        self.config.line_numbers = config.line_numbers;
+        self.config.cached_summaries = config.cached_summaries;
+        self.config.verify = config.verify;
+        self.config.verify_command = config.verify_command.clone();
+        self.config.stream = config.stream;
+        self.policy.sandbox_mode = managed.sandbox(config.sandbox_mode);
+        self.policy.file_rules = crate::file_rules::FileRules::managed();
+        self.policy.use_config(config);
+        self.set_harness_config(config.clone());
     }
 
     /// Marks a turn as running. What a subagent does is reported as a part of the call that started
@@ -1208,7 +1238,6 @@ impl AgentHarness {
         self.activated_skills.clear();
         self.skill_index_sent = false;
         self.subagent_index_sent = false;
-        self.undone.clear();
     }
 
     /// Takes back what the last turn did to files. The model hears of it with the next message.
@@ -1219,8 +1248,10 @@ impl AgentHarness {
         self.session.note_changes(&before, &now);
         self.save_undo();
         let undone = undone?;
-        self.undone
-            .push(("undid your changes to", undone.restored.clone()));
+        self.session
+            .undone
+            .push(("undid your changes to".into(), undone.restored.clone()));
+        self.save_step();
         Ok(undone)
     }
 
@@ -1229,8 +1260,10 @@ impl AgentHarness {
         let files = self.checkpoints.redo();
         self.save_undo();
         let files = files?;
-        self.undone
-            .push(("brought back your changes to", files.clone()));
+        self.session
+            .undone
+            .push(("brought back your changes to".into(), files.clone()));
+        self.save_step();
         Ok(files)
     }
 
@@ -1274,20 +1307,33 @@ impl AgentHarness {
             ));
         }
         self.session = earlier;
+        self.checkpoints.set_session_id(&self.session.id);
         if let Some(place) = self.undo_place() {
             if let Err(e) = self.checkpoints.load(&place, &self.policy) {
                 let note = format!("/undo cannot take back earlier changes of this session: {e:#}");
                 self.notes.push(note);
             }
         }
+        self.repo_changed_notice = detect_external_repo_changes(
+            &self.policy.canonical_root,
+            self.session.saved_git_head.as_deref(),
+            &self.session.seen_files,
+            &self.checkpoints,
+        );
         if !self.claim_session() {
             // Whoever saves last would undo what the other one did.
             let root = self.session.workspace_root.clone();
             self.session.id = Session::new("", root).id;
+            self.checkpoints.set_session_id(&self.session.id);
             self.keep_folders(&self.session.id);
             self.claim_session();
             self.notes.push(COPY_NOTE.into());
         }
+    }
+
+    /// Returns any external-repository-change summary detected when this session was resumed (`2J`).
+    pub fn repo_changed_notice(&self) -> Option<&str> {
+        self.repo_changed_notice.as_deref()
     }
 
     /// Saves this session and goes on with another one of the project, by its number or ID.
@@ -1304,7 +1350,10 @@ impl AgentHarness {
         let title = other.title().unwrap_or_default();
         let known = self.notes.len();
         self.resume(other);
-        let notes = self.notes.split_off(known).into_iter();
+        let mut notes = self.notes.split_off(known);
+        if let Some(changed) = &self.repo_changed_notice {
+            notes.push(changed.clone());
+        }
         Ok(std::iter::once(title)
             .chain(notes)
             .collect::<Vec<_>>()
@@ -1391,8 +1440,9 @@ impl AgentHarness {
         self.forget_what_was_sent();
         self.cached = None;
         // The model does not know of these any more.
-        self.undone.push((
-            "went back to this point of the conversation and kept later changes of yours to",
+        self.session.undone.clear();
+        self.session.undone.push((
+            "went back to this point of the conversation and kept later changes of yours to".into(),
             kept.unwrap_or_default(),
         ));
         if let Some(copy) = &mut copy {
@@ -1761,9 +1811,10 @@ impl AgentHarness {
         };
         renew(&mut self.client)?;
         self.router.executor = self.client.clone();
-        let others = self.router.planner.iter_mut();
-        for client in others
-            .chain(self.router.fast.iter_mut())
+        for client in self
+            .router
+            .fast
+            .iter_mut()
             .chain(self.router.fallbacks.iter_mut())
         {
             renew(client)?;
@@ -1819,9 +1870,9 @@ impl AgentHarness {
         self.policy.keep_to_rules();
         self.config.max_cost_usd = crate::managed::rules().cost(self.config.max_cost_usd);
         if self.depth == 0 {
-            let spent = self.session.total_cost_usd;
-            let limit = self.config.max_cost_usd;
-            self.budget = limit.map(|limit| Arc::new(Mutex::new(limit - spent)));
+            self.budget = self
+                .remaining_budget()
+                .map(|left| Arc::new(Mutex::new(left)));
             self.offer_questions();
         }
         let mut progress = Progress::default();
@@ -1850,6 +1901,17 @@ impl AgentHarness {
 
         self.answer = self.given_answer();
         self.session.turns_completed += 1;
+        // Optional proactive pre-compaction between turns (`3h`) when approaching threshold.
+        if self.depth == 0
+            && self.outcome == TurnOutcome::Finished
+            && self
+                .harness_config
+                .as_deref()
+                .is_some_and(|cfg| cfg.pre_compact)
+            && self.context_tokens() >= (self.compact_at() * 85) / 100
+        {
+            let _ = self.compact_about(0, None);
+        }
         self.note_state();
         sink.on_event(&HarnessEvent::TurnFinished {
             steps: progress.steps,
@@ -2113,7 +2175,12 @@ impl AgentHarness {
                 self.policy.canonical_root.display()
             ));
         }
-        for (what, files) in std::mem::take(&mut self.undone) {
+        if let Some(changed) = self.repo_changed_notice.take() {
+            context_blocks.push_str(&format!(
+                "\n<repo_changed>\n{changed}\nRe-read affected files before relying on earlier excerpts.\n</repo_changed>\n"
+            ));
+        }
+        for (what, files) in std::mem::take(&mut self.session.undone) {
             if files.is_empty() {
                 continue;
             }
@@ -2189,56 +2256,9 @@ impl AgentHarness {
         }
 
         // The user's own words stay in a part of their own, which compaction keeps.
-        let plan = {
-            let planner = self.router.planner.clone();
-            if let Some(planner) = planner.filter(|_| !self.is_budget_spent()) {
-                let mut plan_req = CompletionRequest::new(
-                    planner.spec.model.clone(),
-                    vec![
-                        Message::system("You are the Architect/Planner tier. Produce a concise 3-5 step implementation plan for the coding task. Do not output code blocks unless essential."),
-                        Message::user(user_prompt),
-                    ],
-                );
-                plan_req.stream = false;
-                // Leaves room for models that think before they answer.
-                plan_req.max_tokens = Some(4096);
-                set_status(sink, Activity::Planning, short_name(&planner));
-                if let Ok((plan_resp, _)) = planner.complete(&plan_req, None) {
-                    let bill = Bill {
-                        model: planner.spec.canonical_id(),
-                        cost_usd: planner.estimate_cost_usd(&plan_resp.usage),
-                    };
-                    self.charge(&plan_resp.usage, &bill);
-                    let plan_txt = plan_resp.message.text_content();
-                    if !plan_txt.trim().is_empty() {
-                        let preview: String = plan_txt
-                            .lines()
-                            .take(2)
-                            .collect::<Vec<_>>()
-                            .join(" ")
-                            .chars()
-                            .take(120)
-                            .collect();
-                        sink.on_event(&HarnessEvent::ArchitectPlanGenerated {
-                            model: planner.spec.canonical_id(),
-                            plan_preview: preview,
-                        });
-                        format!("\n<architect_plan>\n{plan_txt}\n</architect_plan>\n")
-                    } else {
-                        String::new()
-                    }
-                } else {
-                    String::new()
-                }
-            } else {
-                String::new()
-            }
-        };
-
         let mut user_parts = vec![ContentPart::text(user_prompt)];
-        let added = plan + &context_blocks;
-        if !added.is_empty() {
-            user_parts.push(ContentPart::text(added));
+        if !context_blocks.is_empty() {
+            user_parts.push(ContentPart::text(context_blocks));
         }
         user_parts.extend(images);
         self.session.messages.push(Message {
@@ -2526,6 +2546,9 @@ impl AgentHarness {
                         "skill_load" => {
                             let skills = self.skills.clone();
                             let name = tc.arguments["name"].as_str().unwrap_or_default();
+                            if !name.trim().is_empty() {
+                                self.activated_skills.insert(name.to_ascii_lowercase());
+                            }
                             let tools = skills.get(name).map(|s| s.tools()).unwrap_or_default();
                             if !self.load_tools_if_cheap(tools) {
                                 out.content.push_str(
@@ -2812,6 +2835,81 @@ impl AgentHarness {
         }
     }
 
+    /// Tightest remaining USD budget across session, daily, and 30-day monthly caps (`2I`).
+    fn remaining_budget(&self) -> Option<f64> {
+        let managed = crate::managed::rules();
+        let cfg = self.harness_config.as_deref();
+        let session_limit = managed.cost(self.config.max_cost_usd);
+        let day_limit = managed.cost_per_day(cfg.and_then(|c| c.max_cost_usd_per_day));
+        let month_limit = managed.cost_per_month(cfg.and_then(|c| c.max_cost_usd_per_month));
+
+        let mut left = session_limit.map(|limit| limit - self.session.total_cost_usd);
+        if day_limit.is_some() || month_limit.is_some() {
+            if let Some(dir) = self.usage_dir.clone().or_else(crate::usage::default_dir) {
+                if let Some(limit) = day_limit {
+                    let spent = crate::usage::report(&dir, 1, None)
+                        .map(|r| r.total.cost_usd)
+                        .unwrap_or(0.0);
+                    let rem = limit - spent;
+                    left = Some(left.map_or(rem, |prev| prev.min(rem)));
+                }
+                if let Some(limit) = month_limit {
+                    let spent = crate::usage::report(&dir, 30, None)
+                        .map(|r| r.total.cost_usd)
+                        .unwrap_or(0.0);
+                    let rem = limit - spent;
+                    left = Some(left.map_or(rem, |prev| prev.min(rem)));
+                }
+            }
+        }
+        left
+    }
+
+    /// Asks a quick ephemeral side-question (`/btw`) reusing the current conversation's cached
+    /// prefix with tools disabled, without adding the Q&A to session history (`3g`).
+    pub fn ask_btw(&mut self, question: &str) -> Result<String> {
+        let trimmed = question.trim();
+        if trimmed.is_empty() {
+            anyhow::bail!("Usage: /btw <question>");
+        }
+        let mut messages = Vec::with_capacity(self.session.messages.len() + 2);
+        messages.push(Message::system(self.system_prompt()));
+        messages.extend(self.session.messages.iter().cloned());
+        messages.push(Message::user(format!(
+            "[Side question — answer concisely from the conversation context without calling tools]\n{trimmed}"
+        )));
+        let req = CompletionRequest {
+            model: self.client.spec.model.clone(),
+            messages,
+            tools: Vec::new(),
+            max_tokens: Some(self.client.capabilities.default_max_tokens.min(2048)),
+            temperature: Some(0.2),
+            stream: false,
+            thinking_level: None,
+            thinking_budget_tokens: None,
+            tool_choice: crate::llm::types::ToolChoice::None,
+            stop_sequences: Vec::new(),
+            extra_headers: Default::default(),
+        };
+        let (resp, _) = self
+            .client
+            .complete(&req, None)
+            .map_err(|e| anyhow::anyhow!("side question (/btw) failed: {e}"))?;
+        let bill = Bill {
+            model: self.client.spec.canonical_id(),
+            cost_usd: self.client.estimate_cost_usd(&resp.usage),
+        };
+        self.charge(&resp.usage, &bill);
+        self.note_usage();
+        Ok(resp.message.text_content())
+    }
+
+    /// Elapsed milliseconds of the most recent compaction (`3h`).
+    pub fn last_compaction_ms(&self) -> u64 {
+        self.last_compaction_ms
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     fn is_budget_spent(&self) -> bool {
         let left = self.budget.as_ref().map(|budget| *budget.lock().unwrap());
         // A limit that is not a number allows nothing.
@@ -2821,13 +2919,34 @@ impl AgentHarness {
     /// Ends the turn at the spending limit. The model is not asked for a report, as that costs too.
     fn stop_spending(&mut self, sink: &dyn EventSink) -> String {
         self.outcome = TurnOutcome::SpendingLimit;
-        let limit = usd(self.config.max_cost_usd.unwrap_or_default());
+        let managed = crate::managed::rules();
+        let cfg = self.harness_config.as_deref();
+        let day_limit = managed.cost_per_day(cfg.and_then(|c| c.max_cost_usd_per_day));
+        let month_limit = managed.cost_per_month(cfg.and_then(|c| c.max_cost_usd_per_month));
         let text = if self.depth == 0 {
-            format!(
-                "[Stopped at the spending limit of {limit}: this session has cost {}. The work \
-                 may be half done. To go on, raise the limit with /limit, --max-cost or max_cost_usd.]",
-                usd(self.session.total_cost_usd)
-            )
+            if let Some(limit) = self.config.max_cost_usd {
+                format!(
+                    "[Stopped at the spending limit of {}: this session has cost {}. The work \
+                     may be half done. To go on, raise the limit with /limit, --max-cost or max_cost_usd.]",
+                    usd(limit),
+                    usd(self.session.total_cost_usd)
+                )
+            } else if let Some(limit) = day_limit {
+                format!(
+                    "[Stopped at the daily spending limit of {} (`max_cost_usd_per_day`). Raise it in settings to continue.]",
+                    usd(limit)
+                )
+            } else if let Some(limit) = month_limit {
+                format!(
+                    "[Stopped at the monthly spending limit of {} (`max_cost_usd_per_month`). Raise it in settings to continue.]",
+                    usd(limit)
+                )
+            } else {
+                format!(
+                    "[Stopped at the spending limit: this session has cost {}.]",
+                    usd(self.session.total_cost_usd)
+                )
+            }
         } else {
             "[This subagent stopped at the user's spending limit, so its work is not finished.]"
                 .into()
@@ -2843,7 +2962,7 @@ impl AgentHarness {
         self.outcome = TurnOutcome::StepLimit;
         let limit = self.config.max_steps;
         let notice = if self.depth == 0 {
-            format!("[Stopped at the limit of {limit} steps. Send another message to continue, or raise --max-steps.]")
+            format!("[Stopped at the limit of {limit} steps. Continue with another message (or `kestrel -c run \"continue\"`), or raise --max-steps.]")
         } else {
             format!("[This subagent used all of its {limit} steps, so its work is not finished.]")
         };
@@ -2949,6 +3068,20 @@ impl AgentHarness {
     }
 
     pub(crate) fn compact_about(
+        &mut self,
+        target: usize,
+        focus: Option<&str>,
+    ) -> Result<(usize, usize)> {
+        let started = std::time::Instant::now();
+        let outcome = self.compact_about_inner(target, focus);
+        self.last_compaction_ms.store(
+            started.elapsed().as_millis() as u64,
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        outcome
+    }
+
+    fn compact_about_inner(
         &mut self,
         target: usize,
         focus: Option<&str>,
@@ -3096,7 +3229,9 @@ impl AgentHarness {
             let mut used = TokenUsage::default();
             let compacted = compact_with(&full, 6, budget, |old| match how {
                 Summary::Inside => self.summarize_inside(&full, focus, &mut used),
-                Summary::By(model) => summarize_with_llm(model, old, focus, &mut used),
+                Summary::By(model) => {
+                    summarize_with_llm(model, old, focus, self.config.stream, &mut used)
+                }
                 Summary::Crude => Ok(deterministic_summary(old)),
             });
             // It costs the same if it is of no use.
@@ -3123,14 +3258,23 @@ impl AgentHarness {
                 < estimate_request_tokens(&self.session.messages, &tools);
             // A summary of a few short messages can be longer than they are.
             if compacted.len() < full.len() && shorter {
+                let prev_activated = std::mem::take(&mut self.activated_skills);
+                let had_skill_index = self.skill_index_sent;
+                let had_subagent_index = self.subagent_index_sent;
                 self.session.messages = compacted;
                 self.reload_recent_files(budget, before);
-                // The summary may have replaced skill bodies or the skill index; let them be
-                // attached again.
-                self.activated_skills.clear();
+                // The summary replaced earlier harness context (skills, preferences, workspace
+                // state, indices); restore them right away so mid-turn compaction keeps them (`1a`),
+                // without ever making a short conversation longer than `before`.
                 self.skill_index_sent = false;
                 self.subagent_index_sent = false;
-                self.add_open_work();
+                self.add_open_work(&prev_activated, had_skill_index, had_subagent_index, before);
+                if self.context_tokens() > before {
+                    self.session.messages = full;
+                    self.activated_skills = prev_activated;
+                    self.skill_index_sent = had_skill_index;
+                    self.subagent_index_sent = had_subagent_index;
+                }
             }
         }
         // Nothing of the old conversation is cached any more.
@@ -3147,9 +3291,42 @@ impl AgentHarness {
         Ok((before, self.context_tokens()))
     }
 
-    /// Adds the plan and the running tasks to a new summary, which may not name all of them.
-    fn add_open_work(&mut self) {
+    /// Restores active plan, running tasks, user preferences, workspace state, tool indices, and
+    /// active skills onto a freshly compacted summary so mid-turn compaction never loses them (`1a`).
+    fn add_open_work(
+        &mut self,
+        prev_activated: &std::collections::HashSet<String>,
+        had_skill_index: bool,
+        had_subagent_index: bool,
+        tokens_before: usize,
+    ) {
         let mut notes = Vec::new();
+        let (saved, known) = self.memory.preferences();
+        if let Some(block) = crate::context::user_preferences(saved, &self.session.messages) {
+            notes.push(block);
+        }
+        let skills = self.skills.clone();
+        let mut skill_bytes = 0usize;
+        const MAX_RESTORED_SKILL_BYTES: usize = 24_000;
+        let mut names: Vec<&String> = prev_activated.iter().collect();
+        names.sort();
+        for name in names {
+            if let Some(sk) = skills.get(name) {
+                let block = format!(
+                    "<auto_activated_skill name=\"{}\" source=\"{}\">\n{}{}\n</auto_activated_skill>",
+                    sk.meta.name,
+                    sk.source.label(),
+                    skills.details(sk),
+                    sk.body
+                );
+                if skill_bytes + block.len() <= MAX_RESTORED_SKILL_BYTES {
+                    skill_bytes += block.len();
+                    self.activated_skills
+                        .insert(sk.meta.name.to_ascii_lowercase());
+                    notes.push(block);
+                }
+            }
+        }
         let plan = self.plan.lock().unwrap().clone();
         let is_done = |status: &str| matches!(status, "completed" | "done");
         if plan.iter().any(|step| !is_done(&step.status)) {
@@ -3169,11 +3346,62 @@ impl AgentHarness {
         if !tasks.is_empty() {
             notes.push(format!("Background tasks that are running now:{tasks}"));
         }
-        let messages = &mut self.session.messages;
-        if let Some(summary) = messages.iter_mut().find(|m| m.role == Role::User) {
-            summary
-                .parts
-                .extend(notes.into_iter().map(ContentPart::text));
+        let append = |messages: &mut Vec<Message>, block: String| {
+            if let Some(summary) = messages.iter_mut().find(|m| m.role == Role::User) {
+                summary.parts.push(ContentPart::text(block));
+            }
+        };
+        for note in notes {
+            append(&mut self.session.messages, note);
+        }
+        // Only re-attach optional ambient indices/workspace state if they were already in the
+        // conversation and still leave the compacted context strictly smaller than `tokens_before`.
+        let mut optional: Vec<(String, Option<&str>)> = Vec::new();
+        let latest_prompt = self
+            .session
+            .transcript()
+            .into_iter()
+            .rev()
+            .find_map(|said| match said {
+                crate::session::Said::User(text) => Some(text),
+                _ => None,
+            })
+            .unwrap_or_default();
+        if let Some(state) = workspace_state(
+            &self.policy.workspace_root,
+            &self.policy.folders,
+            self.policy.file_rules.note(),
+            self.memory.recall(&latest_prompt, 6, &known),
+            &self.session.messages,
+        ) {
+            optional.push((state, None));
+        }
+        if had_skill_index && self.catalog.get("skill_load").is_some() {
+            if let Some(skill_index) = self.skills.render_prompt_index() {
+                optional.push((skill_index, Some("skill")));
+            }
+        }
+        if had_subagent_index && self.catalog.get("subagent").is_some() {
+            if let Some(index) = crate::tools::subagent_tool::index(&self.subagent_presets) {
+                optional.push((index, Some("subagent")));
+            }
+        }
+        for (block, flag) in optional {
+            append(&mut self.session.messages, block);
+            if self.context_tokens() < tokens_before {
+                match flag {
+                    Some("skill") => self.skill_index_sent = true,
+                    Some("subagent") => self.subagent_index_sent = true,
+                    _ => {}
+                }
+            } else if let Some(summary) = self
+                .session
+                .messages
+                .iter_mut()
+                .find(|m| m.role == Role::User)
+            {
+                summary.parts.pop();
+            }
         }
     }
 
@@ -3694,7 +3922,15 @@ fn retry_wait(err: &LlmError, attempt: usize, is_command: bool) -> Option<u64> {
     const LONGEST: u64 = 5 * 60 * 1000;
     // Limits often count what was used in the last minute, so three tries reach past that.
     let patient = || (2_000 * 5u64.pow(attempt.min(3) as u32)).min(60_000);
-    let quick = || 400 * (1u64 << attempt.min(6));
+    // Transient network / 5xx backoff reaches ~60s across 6 attempts (`1c`).
+    let network_backoff = || match attempt {
+        0 => 1_000,
+        1 => 2_000,
+        2 => 4_000,
+        3 => 8_000,
+        4 => 15_000,
+        _ => 30_000,
+    };
     match err {
         LlmError::RateLimited {
             message,
@@ -3714,11 +3950,20 @@ fn retry_wait(err: &LlmError, attempt: usize, is_command: bool) -> Option<u64> {
         }
         LlmError::HttpStatus { status, .. } if matches!(*status, 503 | 529) => Some(patient()),
         LlmError::HttpStatus { status, .. } if matches!(*status, 408 | 500 | 502 | 504) => {
-            Some(quick())
+            Some(network_backoff())
         }
         LlmError::Transport(_) if err.is_untrusted_certificate() => None,
+        // A local loopback server refusing connections (e.g. Ollama not started) shouldn't stall
+        // for 60s; give up after one brief retry.
+        LlmError::Transport(msg)
+            if !is_command
+                && (msg.contains("127.0.0.1") || msg.contains("localhost"))
+                && msg.to_ascii_lowercase().contains("refused") =>
+        {
+            (attempt < 1).then_some(300)
+        }
         // A local command is not retried: it may have done part of its work.
-        LlmError::Transport(_) if !is_command => Some(quick()),
+        LlmError::Transport(_) if !is_command => Some(network_backoff()),
         _ => None,
     }
 }
@@ -3898,7 +4143,8 @@ impl HarnessSubagentSpawner {
             child_policy.mode = PermissionMode::ReadOnly;
         }
         let mut child_cfg = self.config.clone();
-        child_cfg.stream = false;
+        // Keep streaming enabled for subagents so the idle-chunk timeout measures silence rather
+        // than total response duration (`1f`).
         let own_limit = self.config.max_steps;
         child_cfg.max_steps = match (spec.max_steps, raw_spec.max_steps) {
             // The user has set it, in a preset.
@@ -3997,10 +4243,24 @@ impl HarnessSubagentSpawner {
         };
         let mut report = match (result, &created_worktree) {
             (Ok(report), _) => report,
-            (Err(e), None) => return Err(explain(e)),
+            (Err(e), None) => {
+                let partial = subagent_partial_report(&child);
+                let e = explain(e);
+                return Err(if partial.is_empty() {
+                    e
+                } else {
+                    e.context(partial)
+                });
+            }
             (Err(e), Some(wt)) => {
                 use crate::worktree::WorktreeManager;
+                let partial = subagent_partial_report(&child);
                 let e = explain(e);
+                let e = if partial.is_empty() {
+                    e
+                } else {
+                    e.context(partial)
+                };
                 if WorktreeManager::remove_if_unchanged(&self.policy.canonical_root, &wt.id)
                     .unwrap_or(false)
                 {
@@ -4092,6 +4352,69 @@ impl HarnessSubagentSpawner {
     }
 }
 
+/// Summarizes partial progress and modified files left behind by a failed subagent so the parent
+/// agent does not redo completed work or hit unexpected dirty files (`1e`).
+fn subagent_partial_report(child: &AgentHarness) -> String {
+    let mut parts = Vec::new();
+    let edited = child.checkpoints.current_turn_edited_files();
+    if !edited.is_empty() {
+        let rels: Vec<String> = edited
+            .iter()
+            .take(20)
+            .map(|p| {
+                p.strip_prefix(&child.policy.canonical_root)
+                    .unwrap_or(p)
+                    .display()
+                    .to_string()
+            })
+            .collect();
+        let more = if edited.len() > 20 {
+            format!(" (+{} more)", edited.len() - 20)
+        } else {
+            String::new()
+        };
+        parts.push(format!("Modified files on disk: {}{more}", rels.join(", ")));
+    }
+    let tools: Vec<String> = child
+        .session
+        .messages
+        .iter()
+        .flat_map(|m| m.tool_calls())
+        .map(|tc| tc.name.clone())
+        .collect();
+    if !tools.is_empty() {
+        let tail: Vec<&str> = tools
+            .iter()
+            .rev()
+            .take(5)
+            .rev()
+            .map(String::as_str)
+            .collect();
+        parts.push(format!(
+            "Completed {} tool step(s) (latest: {})",
+            tools.len(),
+            tail.join(", ")
+        ));
+    }
+    if let Some(last_note) = child
+        .session
+        .messages
+        .iter()
+        .rev()
+        .filter(|m| m.role == crate::llm::types::Role::Assistant)
+        .map(|m| m.text_content())
+        .find(|t| !t.trim().is_empty())
+    {
+        let snip: String = last_note.trim().chars().take(300).collect();
+        parts.push(format!("Last subagent note: {snip}"));
+    }
+    if parts.is_empty() {
+        String::new()
+    } else {
+        format!("Subagent partial progress — {}", parts.join("; "))
+    }
+}
+
 impl SubagentRunner for HarnessSubagentSpawner {
     fn run_subagent(&self, spec: &SubagentSpec, next_depth: usize) -> Result<String> {
         let result = self.run_subagent_alone(spec, next_depth);
@@ -4161,6 +4484,84 @@ impl SubagentRunner for HarnessSubagentSpawner {
     }
 }
 
+/// Current Git branch and short HEAD SHA (`branch@sha`), if `root` is inside a Git repo (`2J`).
+fn current_git_head(root: &std::path::Path) -> Option<String> {
+    let sha = crate::git::look(root, &["rev-parse", "--short", "HEAD"]).ok()?;
+    if !sha.status.success() {
+        return None;
+    }
+    let sha = String::from_utf8_lossy(&sha.stdout).trim().to_string();
+    if sha.is_empty() {
+        return None;
+    }
+    let branch = crate::git::look(root, &["rev-parse", "--abbrev-ref", "HEAD"])
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|b| !b.is_empty() && b != "HEAD");
+    Some(match branch {
+        Some(b) => format!("{b}@{sha}"),
+        None => sha,
+    })
+}
+
+/// Compares a resumed session's recorded Git HEAD and previously read/written files against the
+/// current workspace on disk (`2J`).
+fn detect_external_repo_changes(
+    root: &std::path::Path,
+    saved_head: Option<&str>,
+    seen_files: &BTreeMap<std::path::PathBuf, u64>,
+    checkpoints: &CheckpointManager,
+) -> Option<String> {
+    let mut parts = Vec::new();
+    if let Some(old_head) = saved_head {
+        if let Some(now_head) = current_git_head(root) {
+            if now_head != old_head {
+                parts.push(format!("Git HEAD moved from {old_head} to {now_head}"));
+            }
+        }
+    }
+    let mut changed_files = Vec::new();
+    for (rel, old_hash) in seen_files {
+        let full = root.join(rel);
+        match std::fs::read(&full) {
+            Ok(bytes)
+                if CheckpointManager::hash_bytes(&bytes) != *old_hash
+                    && !checkpoints.is_known_undo_state(&full, &bytes) =>
+            {
+                changed_files.push(rel.display().to_string());
+            }
+            Err(_) => {
+                changed_files.push(format!("{} (removed)", rel.display()));
+            }
+            _ => {}
+        }
+    }
+    if !changed_files.is_empty() {
+        let preview = if changed_files.len() > 6 {
+            format!(
+                "{} and {} more",
+                changed_files[..6].join(", "),
+                changed_files.len() - 6
+            )
+        } else {
+            changed_files.join(", ")
+        };
+        parts.push(format!(
+            "{} previously read file(s) changed on disk: {preview}",
+            changed_files.len()
+        ));
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(format!(
+            "Repository changed since this session was saved: {}.",
+            parts.join("; ")
+        ))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4189,10 +4590,34 @@ mod tests {
             let waits = (0..3).map(|i| retry_wait(&err, i, false).unwrap());
             assert!(waits.sum::<u64>() > 60_000);
         }
-        assert_eq!(retry_wait(&status(500), 0, false), Some(400));
+        assert_eq!(retry_wait(&status(500), 0, false), Some(1_000));
+        let net_total: u64 = (0..6)
+            .map(|i| retry_wait(&status(502), i, false).unwrap())
+            .sum();
+        assert_eq!(net_total, 60_000);
         assert_eq!(retry_wait(&status(401), 0, false), None);
         let gone = LlmError::Transport("refused".into());
-        assert_eq!(retry_wait(&gone, 0, false), Some(400));
+        assert_eq!(retry_wait(&gone, 0, false), Some(1_000));
         assert_eq!(retry_wait(&gone, 0, true), None);
+    }
+
+    #[test]
+    fn btw_answers_ephemerally_without_mutating_session_history() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let client = Arc::new(LlmClient::from_spec(
+            "mock://echo",
+            crate::llm::ClientOptions::default(),
+        ));
+        let policy =
+            WorkspacePolicy::new(tmp.path().to_path_buf(), PermissionMode::ReadOnly).unwrap();
+        let mut harness = AgentHarness::new(client, policy, AgentConfig::default());
+        let before_len = harness.session.messages.len();
+        let reply = harness.ask_btw("What port does this use?").unwrap();
+        assert!(reply.contains("What port does this use?"), "{reply}");
+        assert_eq!(
+            harness.session.messages.len(),
+            before_len,
+            "/btw must not append to session history"
+        );
     }
 }

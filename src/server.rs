@@ -9,8 +9,11 @@ use crate::llm::{list_provider_models, live_providers, ClientOptions};
 use crate::mcp::{read_jsonrpc_message, write_jsonrpc_message, NotJson};
 use crate::memory::{MemoryScope, MemoryStore};
 use crate::plugins::PluginManager;
-use crate::policy::{ActionKind, AnswerHandler, Question, WorkspacePolicy};
+use crate::policy::{
+    ActionKind, ApprovalDecision, ApprovalHandler, PermissionMode, Question, WorkspacePolicy,
+};
 use crate::skills::SkillManager;
+use crate::tasks::BackgroundTaskManager;
 use crate::tools::subagent_tool::SubagentPreset;
 use crate::tools::{Tool, ToolContext, ToolOutput};
 use crate::turn::TurnControl;
@@ -91,6 +94,52 @@ impl RpcCallbackBridge {
         reply["result"]["answer"].as_str().map(ToString::to_string)
     }
 
+    /// Lets the host program approve or deny a side-effecting action (`2C`).
+    fn approve(&self, action_summary: &str) -> ApprovalDecision {
+        let params = json!({
+            "action": action_summary,
+            "can_save": crate::policy::ChannelApprovalHandler::save_label(action_summary).is_some(),
+        });
+        let Some(reply) = self.request("approval.ask", params, None) else {
+            return ApprovalDecision::Deny;
+        };
+        if reply.get("error").is_some() {
+            return ApprovalDecision::Deny;
+        }
+        let result = &reply["result"];
+        let note = result
+            .get("note")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if let Some(decision) = result.get("decision").and_then(Value::as_str) {
+            return match decision.trim().to_ascii_lowercase().as_str() {
+                "allow_once" | "allow" | "once" | "yes" => ApprovalDecision::AllowOnce,
+                "always_session" | "always" | "allow_always" => {
+                    ApprovalDecision::AlwaysAllowCategory
+                }
+                "always_save" | "save" => ApprovalDecision::AlwaysSave,
+                _ => match note {
+                    Some(n) => ApprovalDecision::DenyWithNote(n.to_string()),
+                    None => ApprovalDecision::Deny,
+                },
+            };
+        }
+        if let Some(approved) = result.get("approved").and_then(Value::as_bool) {
+            return if approved {
+                ApprovalDecision::AllowOnce
+            } else if let Some(n) = note {
+                ApprovalDecision::DenyWithNote(n.to_string())
+            } else {
+                ApprovalDecision::Deny
+            };
+        }
+        match note {
+            Some(n) => ApprovalDecision::DenyWithNote(n.to_string()),
+            None => ApprovalDecision::Deny,
+        }
+    }
+
     fn invoke(&self, name: &str, args: Value) -> ToolOutput {
         let params = json!({ "name": name, "arguments": args });
         match self.request("tool.invoke", params, Some(Duration::from_secs(60))) {
@@ -128,6 +177,53 @@ impl RpcCallbackBridge {
                 "host callback for tool '{name}' timed out or disconnected"
             )),
         }
+    }
+}
+
+struct RpcPolicyHandler {
+    inner: Arc<dyn ApprovalHandler>,
+    bridge: Arc<RpcCallbackBridge>,
+    ask_approvals: bool,
+    ask_questions: bool,
+}
+
+impl ApprovalHandler for RpcPolicyHandler {
+    fn confirm(&self, action_summary: &str) -> bool {
+        if self.ask_approvals {
+            self.decide(action_summary).is_allowed()
+        } else {
+            self.inner.confirm(action_summary)
+        }
+    }
+
+    fn decide(&self, action_summary: &str) -> ApprovalDecision {
+        if self.ask_approvals {
+            self.bridge.approve(action_summary)
+        } else {
+            self.inner.decide(action_summary)
+        }
+    }
+
+    fn can_ask(&self) -> bool {
+        self.ask_approvals || self.inner.can_ask()
+    }
+
+    fn can_answer(&self) -> bool {
+        self.ask_questions || self.inner.can_answer()
+    }
+
+    fn ask(&self, question: &Question) -> Option<String> {
+        if self.ask_questions {
+            let answer = self.bridge.ask(question)?;
+            let trimmed = answer.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_string())
+        } else {
+            self.inner.ask(question)
+        }
+    }
+
+    fn opens_pages(&self) -> bool {
+        !self.ask_questions && self.inner.opens_pages()
     }
 }
 
@@ -188,12 +284,16 @@ pub fn serve_mcp_stdio(harness: &mut AgentHarness) -> Result<()> {
         }
         let req_id = id.unwrap();
 
-        let described = |d: ToolDefinition| {
-            json!({
+        let described = |d: ToolDefinition, read_only: bool| {
+            let mut item = json!({
                 "name": d.name,
                 "description": d.description,
                 "inputSchema": d.parameters,
-            })
+            });
+            if read_only {
+                item["annotations"] = json!({ "readOnlyHint": true });
+            }
+            item
         };
         let result = match method {
             "initialize" => Ok(json!({
@@ -203,13 +303,23 @@ pub fn serve_mcp_stdio(harness: &mut AgentHarness) -> Result<()> {
             })),
             "ping" => Ok(json!({})),
             "tools/list" => {
-                let mut tools = harness.tools.definitions();
+                let mut defs = harness.tools.definitions();
                 for extra in ["repo_map", "diagnostics"] {
-                    if !tools.iter().any(|tool| tool.name == extra) {
-                        tools.extend(harness.catalog.get(extra).map(|tool| tool.definition()));
+                    if !defs.iter().any(|tool| tool.name == extra) {
+                        defs.extend(harness.catalog.get(extra).map(|tool| tool.definition()));
                     }
                 }
-                let mut tools: Vec<Value> = tools.into_iter().map(described).collect();
+                let mut tools: Vec<Value> = defs
+                    .into_iter()
+                    .map(|d| {
+                        let ro = harness
+                            .tools
+                            .get(&d.name)
+                            .or_else(|| harness.catalog.get(&d.name).cloned())
+                            .is_some_and(|t| t.is_read_only());
+                        described(d, ro)
+                    })
+                    .collect();
                 tools.push(json!({
                     "name": "agent_prompt",
                     "description": "Run a full multi-step coding agent prompt in the workspace.",
@@ -343,6 +453,7 @@ struct SharedRpcState {
     subagents: Arc<[SubagentPreset]>,
     memory: Arc<MemoryStore>,
     checkpoints: Arc<CheckpointManager>,
+    tasks: Arc<BackgroundTaskManager>,
     suggestions: Arc<crate::suggest::Suggestions>,
 }
 
@@ -361,6 +472,7 @@ impl SharedRpcState {
             subagents: harness.subagent_presets.clone().into(),
             memory: harness.memory.clone(),
             checkpoints: harness.checkpoints.clone(),
+            tasks: harness.tasks.clone(),
             suggestions: harness.suggestions(),
         }
     }
@@ -464,6 +576,8 @@ const SHARED_METHODS: &[&str] = &[
     "models.list",
     "session.diff",
     "session.list",
+    "tasks.list",
+    "tasks.stop",
     "usage.report",
     "intel.repo_map",
     "intel.diagnostics",
@@ -686,7 +800,27 @@ fn answer_shared_rpc(state: &SharedRpcState, method: &str, params: &Value) -> Rp
                 .map_err(|e| RpcError::new(BAD_PARAMS, e.to_string()))?;
             suggest(state, &cursor)?
         }
-        "session.diff" => json!({ "diffs": state.checkpoints.diff_current_vs_last_turn() }),
+        "session.diff" => {
+            let scope = optional_text(params, "scope").unwrap_or("turn");
+            let diffs = if matches!(scope, "session" | "all") {
+                state.checkpoints.diff_session()
+            } else {
+                state.checkpoints.diff_current_vs_last_turn()
+            };
+            json!({ "diffs": diffs, "scope": scope })
+        }
+        "tasks.list" => json!({ "tasks": state.tasks.list() }),
+        "tasks.stop" => {
+            let id = text(params, "id");
+            if id.trim().is_empty() {
+                return Err(RpcError::new(BAD_PARAMS, "missing required param: id"));
+            }
+            let summary = state
+                .tasks
+                .stop(id)
+                .map_err(|e| RpcError::new(NOT_FOUND, format!("{e:#}")))?;
+            json!({ "task": summary })
+        }
         "usage.report" => {
             let days = params.get("days").map_or(Some(30), Value::as_u64);
             let days = days.and_then(|days| u32::try_from(days).ok());
@@ -755,17 +889,45 @@ fn prompt_of(
     params: &Value,
 ) -> std::result::Result<(String, Vec<ContentPart>), RpcError> {
     let raw = text(params, "prompt");
+    let mut extra_images = Vec::new();
+    if let Some(items) = params.get("images").and_then(Value::as_array) {
+        for item in items {
+            let media_type = item
+                .get("media_type")
+                .or_else(|| item.get("mime_type"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    RpcError::new(BAD_PARAMS, "each image needs a non-empty media_type")
+                })?;
+            let data_base64 = item
+                .get("data_base64")
+                .or_else(|| item.get("data"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    RpcError::new(BAD_PARAMS, "each image needs non-empty data_base64")
+                })?;
+            extra_images.push(ContentPart::Image {
+                media_type: media_type.to_string(),
+                data_base64: data_base64.to_string(),
+            });
+        }
+    }
     if flag(params, "expand_commands", true) && raw.trim().starts_with('/') {
         let root = Some(harness.policy.canonical_root.as_path());
         let expanded =
             harness
                 .commands
                 .expand_slash_input_with_parts(raw, &harness.skills, root)?;
-        if let Some((_, prompt, images)) = expanded {
+        if let Some((_, prompt, mut images)) = expanded {
+            images.extend(extra_images);
             return Ok((prompt, images));
         }
     }
-    Ok((raw.to_string(), Vec::new()))
+    Ok((raw.to_string(), extra_images))
 }
 
 /// The schema that the answer has to fit, if there is one.
@@ -893,6 +1055,27 @@ fn answer_session_rpc(
                 "levels": harness.client.thinking_levels(),
             })
         }
+        "session.set_mode" => {
+            let raw = text(&params, "mode").trim();
+            let mode = match raw {
+                "read-only" | "readonly" => PermissionMode::ReadOnly,
+                "workspace-write" | "write" => PermissionMode::WorkspaceWrite,
+                "interactive" | "ask" => PermissionMode::Interactive,
+                other => {
+                    return Err(RpcError::new(
+                        BAD_PARAMS,
+                        format!(
+                            "unknown mode '{other}'; expected read-only, workspace-write, or interactive"
+                        ),
+                    ));
+                }
+            };
+            harness.set_permission_mode(mode);
+            json!({
+                "permission_mode": harness.policy.mode.as_str(),
+                "label": harness.policy.mode.label(),
+            })
+        }
         // There are no execution modes any more. Older clients may still set one.
         "session.set_execution_mode" => json!({}),
         "session.undo" => {
@@ -1013,6 +1196,7 @@ fn refused_now(method: &str) -> RpcError {
         "session.prompt" | "session.switch_model" => " (pass \"queue\": true to run it afterwards)",
         "session.undo"
         | "session.redo"
+        | "session.set_mode"
         | "session.set_max_cost"
         | "session.set_thinking"
         | "session.messages"
@@ -1183,13 +1367,17 @@ pub fn serve_jsonrpc_stdio(harness: &mut AgentHarness) -> Result<()> {
                 out: stdout.clone(),
                 use_content_length: use_cl,
             };
-            harness.policy.approval = match flag(&params, "questions", false) {
-                true => {
-                    let bridge = bridge.clone();
-                    let answer = move |question: &Question| bridge.ask(question);
-                    Arc::new(AnswerHandler::new(approval.clone(), answer))
-                }
-                false => approval.clone(),
+            let ask_questions = flag(&params, "questions", false);
+            let ask_approvals = flag(&params, "approvals", false);
+            harness.policy.approval = if ask_questions || ask_approvals {
+                Arc::new(RpcPolicyHandler {
+                    inner: approval.clone(),
+                    bridge: bridge.clone(),
+                    ask_approvals,
+                    ask_questions,
+                })
+            } else {
+                approval.clone()
             };
             answer_session_rpc(harness, method, params, &sink, &in_flight)
         };
@@ -1284,6 +1472,7 @@ pub fn handle_http_daemon_request(
             let models: Vec<_> = models.collect();
             (200, json!({ "live": true, "models": models }))
         }
+        ("POST", "/v1/stop") => (200, json!({ "stopped": harness.control.stop() })),
         ("POST", "/v1/codemode") => {
             let out = harness.execute_code(args());
             let status = if out.is_error { 400 } else { 200 };
@@ -1445,10 +1634,27 @@ fn read_http_head<R: BufRead>(
     }
 }
 
+struct LiveSseSink {
+    stream: Mutex<std::net::TcpStream>,
+}
+
+impl EventSink for LiveSseSink {
+    fn on_event(&self, event: &HarnessEvent) {
+        if let Ok(line) = serde_json::to_string(event) {
+            if let Ok(mut out) = self.stream.lock() {
+                let _ = write!(*out, "data: {line}\n\n");
+                let _ = out.flush();
+            }
+        }
+    }
+}
+
 /// Runs a local HTTP/1.1 + SSE daemon bound to `addr`.
 ///
 /// Requests need `Authorization: Bearer <token>`, taken from `KESTREL_HTTP_TOKEN` or generated and
-/// printed at startup.
+/// printed at startup. Handles each connection on its own thread so `GET /health`, `POST /v1/stop`,
+/// and read-only routes never block while a prompt runs, and `POST /v1/prompt` with
+/// `Accept: text/event-stream` streams events live (`2K`).
 pub fn serve_http(addr: &str, harness: &mut AgentHarness) -> Result<()> {
     let listener =
         TcpListener::bind(addr).with_context(|| format!("failed binding HTTP daemon on {addr}"))?;
@@ -1474,18 +1680,65 @@ pub fn serve_http(addr: &str, harness: &mut AgentHarness) -> Result<()> {
         eprintln!("warning: listening beyond this machine over unencrypted HTTP; anyone with the token can run commands here");
     }
 
-    for stream in listener.incoming().flatten() {
-        // One misbehaving client must not take the daemon down.
-        if let Err(e) = serve_http_connection(stream, harness, &token, loopback) {
-            eprintln!("kestrel HTTP: {e:#}");
+    let control = harness.control.clone();
+    let shared = RwLock::new(SharedRpcState::from_harness(harness));
+    let harness_lock = Mutex::new(harness);
+
+    std::thread::scope(|scope| {
+        for stream in listener.incoming().flatten() {
+            let token = &token;
+            let control = &control;
+            let shared = &shared;
+            let harness_lock = &harness_lock;
+            scope.spawn(move || {
+                // One misbehaving client must not take the daemon down.
+                if let Err(e) =
+                    serve_http_connection(stream, harness_lock, shared, control, token, loopback)
+                {
+                    eprintln!("kestrel HTTP: {e:#}");
+                }
+            });
         }
-    }
+    });
     Ok(())
+}
+
+fn shared_http_route(
+    method: &str,
+    clean_path: &str,
+    query: &str,
+    body: &[u8],
+) -> Option<(&'static str, Value)> {
+    let args = || serde_json::from_slice(body).unwrap_or_else(|_| json!({}));
+    match (method, clean_path) {
+        ("GET", "/v1/skills") => Some(("skills.list", json!({}))),
+        ("GET", "/v1/plugins") => Some(("plugins.list", json!({}))),
+        ("GET", "/v1/subagents") => Some(("subagents.list", json!({}))),
+        ("GET", "/v1/commands") => Some(("commands.list", json!({}))),
+        ("POST", "/v1/commands/expand") => Some(("commands.expand", args())),
+        ("GET", "/v1/memory") => Some(("memory.list", json!({}))),
+        ("POST", "/v1/memory") => Some(("memory.save", args())),
+        ("GET", "/v1/usage") => {
+            let days = query.split('&').find_map(|kv| kv.strip_prefix("days="));
+            let days = days.map_or(json!(30), |days| json!(days.parse::<u64>().ok()));
+            let here = query.split('&').any(|kv| is_on(kv, "here"));
+            Some(("usage.report", json!({ "days": days, "here": here })))
+        }
+        ("POST", "/v1/suggest") => Some((SUGGEST, args())),
+        ("GET", "/v1/worktrees") => Some(("worktree.list", json!({}))),
+        ("POST", "/v1/repo-map") => Some(("intel.repo_map", args())),
+        ("GET", "/v1/models") if !query.split('&').any(|kv| is_on(kv, "live")) => {
+            Some(("models.list", json!({})))
+        }
+        _ => None,
+    }
 }
 
 fn serve_http_connection(
     mut stream: std::net::TcpStream,
-    harness: &mut AgentHarness,
+    harness_lock: &Mutex<&mut AgentHarness>,
+    shared: &RwLock<SharedRpcState>,
+    control: &TurnControl,
     token: &str,
     loopback: bool,
 ) -> Result<()> {
@@ -1509,8 +1762,88 @@ fn serve_http_connection(
         return write_http_error(&mut stream, 400, "request body shorter than Content-Length");
     }
 
-    let (status, content_type, resp) =
-        handle_http_daemon_request(harness, &head.method, &head.path, head.accept_sse, &body);
+    let (clean_path, query) = head.path.split_once('?').unwrap_or((&head.path, ""));
+
+    // Lock-free routes that must never block while a prompt is in flight (`2K`).
+    if head.method == "GET" && clean_path == "/health" {
+        let snap = shared.read().unwrap().clone();
+        let resp = json!({
+            "status": "ok",
+            "model": snap.model,
+            "session_id": snap.session_id,
+        })
+        .to_string();
+        return write_http_response(&mut stream, 200, "application/json", &resp);
+    }
+    if head.method == "POST" && clean_path == "/v1/stop" {
+        let resp = json!({ "stopped": control.stop() }).to_string();
+        return write_http_response(&mut stream, 200, "application/json", &resp);
+    }
+    if head.method == "POST" && clean_path == "/v1/completions" {
+        let snap = shared.read().unwrap().clone();
+        let params: Value = serde_json::from_slice(&body).unwrap_or_else(|_| json!({}));
+        let (status, ct, resp) = match suggest_as_openai(&snap, &params) {
+            Ok(result) => (200, "application/json", result.to_string()),
+            Err(e) => http_error(400, &e.message),
+        };
+        return write_http_response(&mut stream, status, ct, &resp);
+    }
+    if let Some((rpc_method, params)) = shared_http_route(&head.method, clean_path, query, &body) {
+        let snap = shared.read().unwrap().clone();
+        let (status, ct, resp) = match answer_shared_rpc(&snap, rpc_method, &params) {
+            Ok(result) => (200, "application/json", result.to_string()),
+            Err(e) if e.code == NOT_FOUND => http_error(404, &e.message),
+            Err(e) if rpc_method == "worktree.list" => http_error(500, &e.message),
+            Err(e) => http_error(400, &e.message),
+        };
+        return write_http_response(&mut stream, status, ct, &resp);
+    }
+
+    // Live streaming SSE for POST /v1/prompt (`2K`).
+    if head.method == "POST" && clean_path == "/v1/prompt" && head.accept_sse {
+        let params: Value = serde_json::from_slice(&body).unwrap_or_else(|_| json!({}));
+        let mut harness = harness_lock.lock().unwrap();
+        let (prompt, images) = match prompt_of(&harness, &params) {
+            Ok(prompt) => prompt,
+            Err(e) => return write_http_error(&mut stream, 400, &e.message),
+        };
+        if let Err(e) = check_answer_schema(&params) {
+            return write_http_error(&mut stream, 400, &e.message);
+        }
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n"
+        )?;
+        stream.flush()?;
+        let sink = LiveSseSink {
+            stream: Mutex::new(stream.try_clone()?),
+        };
+        let ran = run(&mut harness, &prompt, images, &params, &sink);
+        *shared.write().unwrap() = SharedRpcState::from_harness(&harness);
+        let mut out = sink.stream.lock().unwrap();
+        match ran {
+            Ok(reply) => {
+                let result = turn_result(&harness, reply);
+                let _ = write!(*out, "event: done\ndata: {result}\n\n");
+            }
+            Err(e) => {
+                let err = json!({ "error": format!("{e:#}") });
+                let _ = write!(*out, "event: error\ndata: {err}\n\n");
+            }
+        }
+        let _ = out.flush();
+        return Ok(());
+    }
+
+    let mut harness = harness_lock.lock().unwrap();
+    let (status, content_type, resp) = handle_http_daemon_request(
+        &mut harness,
+        &head.method,
+        &head.path,
+        head.accept_sse,
+        &body,
+    );
+    *shared.write().unwrap() = SharedRpcState::from_harness(&harness);
     write_http_response(&mut stream, status, content_type, &resp)
 }
 

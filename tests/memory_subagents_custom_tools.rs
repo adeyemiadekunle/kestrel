@@ -442,13 +442,13 @@ return { single, parallel };
 fn declarative_user_custom_tools_shell_http_and_toml_persistence() {
     let tmp = TempDir::new().unwrap();
     std::fs::write(tmp.path().join("README.txt"), "built-in read_file works").unwrap();
-    let toml_path = tmp.path().join("harness.toml");
+    let toml_path = tmp.path().join("kestrel.toml");
 
     // 1. Add a declarative shell tool via HarnessConfig::add_custom_tool and reload via HarnessConfig::load.
     let shell_cfg = CustomToolConfig {
         name: "greet_user".into(),
         description: "Greets a user with template interpolation and env vars".into(),
-        command: Some("printf 'tpl=%s|env=%s' {{who}} \"$HARNESS_ARG_WHO\"".into()),
+        command: Some("printf 'tpl=%s|env=%s' {{who}} \"$KESTREL_ARG_WHO\"".into()),
         http_url: None,
         http_method: None,
         headers: BTreeMap::new(),

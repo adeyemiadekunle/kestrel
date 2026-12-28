@@ -632,10 +632,27 @@ pub fn builtin_starter_commands() -> Vec<SlashCommand> {
         },
         SlashCommand {
             name: "review".into(),
-            description: "Review recent changes or target files for bugs, security risks, and test gaps".into(),
-            template: "Perform a rigorous code review focusing on correctness, edge cases, concurrency, security, and missing tests.\n\
-                       Inspect the relevant files and `git diff` before reporting prioritized findings with exact file paths and line numbers.\n\
-                       Target: $ARGUMENTS".into(),
+            description: "Review recent changes, a branch range, or #PR in a fresh read-only subagent".into(),
+            template: concat!(
+                "Run this code review in a fresh read-only `explore` subagent (`spawn_subagent` with `mode: \"explore\"`) when subagents are available so the review has unbiased context.\n",
+                "If Target starts with `#` or `PR` (e.g. `#42`), inspect it with `gh pr view` and `gh pr diff`.\n",
+                "If Target is a branch or range (e.g. `main..HEAD`), inspect `git diff <target>`.\n",
+                "Otherwise inspect uncommitted changes (`git status` and `git diff HEAD`).\n\n",
+                include_str!("../skills/code-review/SKILL.md"),
+                "\n\nTarget: $ARGUMENTS"
+            )
+            .into(),
+            source: CommandSource::Builtin,
+            path: None,
+            arguments: Vec::new(),
+            mcp_prompt: None,
+        },
+        SlashCommand {
+            name: "ci".into(),
+            description: "Inspect failed GitHub Actions CI runs and diagnose the root cause".into(),
+            template: "Inspect the latest failed GitHub Actions CI run for this branch or target (using `gh run list --status failure --limit 5` and `gh run view <run-id> --log-failed`).\n\
+                       Read the failing files and test cases, identify the exact root cause, and propose a minimal surgical fix.\n\
+                       Target (optional run ID or PR): $ARGUMENTS".into(),
             source: CommandSource::Builtin,
             path: None,
             arguments: Vec::new(),

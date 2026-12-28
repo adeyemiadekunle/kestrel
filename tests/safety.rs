@@ -61,7 +61,14 @@ fn elsewhere() -> TempDir {
     if cfg!(windows) {
         TempDir::new().unwrap()
     } else {
-        TempDir::new_in(env!("CARGO_MANIFEST_DIR")).unwrap()
+        let dir = TempDir::new_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+        let canon = dir.path().canonicalize().unwrap();
+        assert!(
+            !canon.starts_with("/tmp") && !canon.starts_with("/private/tmp"),
+            "sandbox tests must not run inside /tmp or /private/tmp (the sandbox always permits writes there): {}",
+            canon.display()
+        );
+        dir
     }
 }
 
@@ -590,6 +597,51 @@ fn settings_of_submodules_and_nested_repositories_are_protected() {
     let own = "git init -q own && rm -rf own";
     let out = sandboxed_sh(&main, own);
     assert!(out.status.success(), "{}", text(&out));
+
+    // A repository initialized in one command has its hooks and config protected on the next (`5h`).
+    let init_new = sandboxed_sh(&main, "git init -q fresh");
+    assert!(init_new.status.success(), "{}", text(&init_new));
+    for script in [
+        "echo x >> fresh/.git/config",
+        "echo x > fresh/.git/hooks/pre-commit",
+    ] {
+        assert!(!sandboxed_sh(&main, script).status.success(), "{script}");
+    }
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn macos_sandbox_allows_child_signals_and_pty() {
+    if !has_sandbox() {
+        return;
+    }
+    let ws = elsewhere();
+    let kill_child = sandboxed_sh(
+        ws.path(),
+        "sleep 30 & pid=$!; kill -TERM $pid; wait $pid; rc=$?; [ $rc -ne 0 ]",
+    );
+    assert!(
+        kill_child.status.success(),
+        "sandboxed command must be able to signal its own child: {}",
+        text(&kill_child)
+    );
+    let pty = sandboxed_sh(
+        ws.path(),
+        "python3 -c 'import os; m, s = os.openpty(); os.close(m); os.close(s); print(\"pty-ok\")'",
+    );
+    if pty.status.success() {
+        assert!(text(&pty).contains("pty-ok"), "{}", text(&pty));
+    } else {
+        // Only skip PTY assertion if python3 itself is missing.
+        assert!(
+            !std::process::Command::new("python3")
+                .arg("--version")
+                .output()
+                .is_ok_and(|o| o.status.success()),
+            "openpty failed inside macOS sandbox: {}",
+            text(&pty)
+        );
+    }
 }
 
 #[test]

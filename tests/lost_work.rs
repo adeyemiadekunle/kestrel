@@ -547,7 +547,7 @@ fn long_output_stays_within_reach() {
     let out = h.execute_tool("bash", json!({ "command": command }));
     assert!(!out.content.contains("line 1200 of"), "{}", out.content);
     assert!(
-        out.content.contains("truncated 2600 lines"),
+        out.content.contains("truncated 2800 lines"),
         "{}",
         out.content
     );

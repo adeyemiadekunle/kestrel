@@ -29,11 +29,15 @@ pub use kestrel::plugins::{
     TrustedPluginsStore,
 };
 pub use kestrel::policy::{
-    AnswerHandler, ApprovalHandler, PermissionMode, Question, WorkspacePolicy,
+    AnswerHandler, ApprovalDecision, ApprovalHandler, ApprovalRequest, PermissionMode, Question,
+    WorkspacePolicy,
 };
 pub use kestrel::reports::ReportsConfig;
 pub use kestrel::router::ModelRouter;
-pub use kestrel::sandbox::{confine_if_asked, SandboxMode};
+pub use kestrel::sandbox::{
+    confine_if_asked, describe as describe_sandbox, is_enforced as sandbox_is_enforced,
+    missing_note as sandbox_missing_note, os_sandbox_available, SandboxMode,
+};
 use kestrel::server::{handle_http_daemon_request, handle_jsonrpc_line};
 pub use kestrel::session::{EarlierMessage, FoundSession, Session, SessionInfo};
 pub use kestrel::skills::{SkillManager, SkillRecord, SkillSource};
@@ -150,7 +154,6 @@ pub struct HeadlessHarnessBuilder {
     stream: Option<bool>,
     thinking_level: Option<ThinkingLevel>,
     thinking_budget_tokens: Option<u32>,
-    planner_model: Option<String>,
     fast_model: Option<String>,
     fallback_models: Vec<String>,
     custom_tools: Vec<Arc<dyn Tool>>,
@@ -185,7 +188,6 @@ impl HeadlessHarnessBuilder {
             stream: None,
             thinking_level: None,
             thinking_budget_tokens: None,
-            planner_model: None,
             fast_model: None,
             fallback_models: Vec::new(),
             custom_tools: Vec::new(),
@@ -299,11 +301,6 @@ impl HeadlessHarnessBuilder {
     /// The same as a number of tokens. A level counts instead of it.
     pub fn thinking_budget_tokens(mut self, budget: u32) -> Self {
         self.thinking_budget_tokens = Some(budget);
-        self
-    }
-
-    pub fn planner_model(mut self, spec: impl Into<String>) -> Self {
-        self.planner_model = Some(spec.into());
         self
     }
 
@@ -437,14 +434,6 @@ impl HeadlessHarnessBuilder {
         let client = Arc::new(LlmClient::from_spec(&resolved_spec, opts));
         let mut router = ModelRouter::new(client);
 
-        if let Some(pm) = self
-            .planner_model
-            .as_deref()
-            .or(config.router.planner_model.as_deref())
-        {
-            let (p_spec, p_opts) = config.resolve_model_and_options(pm, None, None, None);
-            router = router.with_planner(Some(Arc::new(LlmClient::from_spec(&p_spec, p_opts))));
-        }
         if let Some(fm) = self
             .fast_model
             .as_deref()
@@ -470,7 +459,8 @@ impl HeadlessHarnessBuilder {
         }
 
         let perm_mode = self.permission_mode.unwrap_or(config.default_mode);
-        let mut policy = WorkspacePolicy::new(self.workspace.clone(), perm_mode)?;
+        let mut policy =
+            WorkspacePolicy::new(self.workspace.clone(), perm_mode)?.with_trust(workspace_trust);
         policy.sandbox_mode = self.sandbox_mode.unwrap_or(config.sandbox_mode);
         policy.use_config(&config);
         for folder in &self.folders {
@@ -570,6 +560,12 @@ impl HeadlessHarness {
 
     pub fn config(&self) -> &HarnessConfig {
         &self.config
+    }
+
+    /// Applies updated settings to this live harness without restarting the session (`4e`).
+    pub fn apply_settings(&mut self, config: HarnessConfig) {
+        self.inner.apply_settings(&config);
+        self.config = config;
     }
 
     /// Why MCP servers, or some of their skills, cannot be used. An agent works without them.
@@ -740,6 +736,11 @@ impl HeadlessHarness {
 
     pub fn background_tasks(&self) -> Vec<TaskSummary> {
         self.inner.tasks.list()
+    }
+
+    /// Stops a running background task by its ID (`2C`).
+    pub fn stop_task(&self, id: &str) -> Result<TaskSummary> {
+        self.inner.tasks.stop(id)
     }
 
     /// Runs a single prompt turn and returns the reply, usage, cost, and captured events.
@@ -1175,7 +1176,7 @@ return { mem, custom };
 
         let ws = TempDir::new().unwrap();
         let settings = ws.path().join("settings.toml");
-        let text = format!("[[mcp_servers]]\nname = \"docs\"\nurl = \"{url}\"\n");
+        let text = format!("[[mcp_servers]]\nname = \"docs\"\nurl = \"{url}\"\ntrusted = true\n");
         std::fs::write(&settings, text).unwrap();
         let build = || {
             HeadlessHarness::builder(ws.path())
@@ -1188,6 +1189,7 @@ return { mem, custom };
                 name: "mine".into(),
                 url: Some(url),
                 headers: [("Authorization".to_string(), key.to_string())].into(),
+                trusted: true,
                 ..Default::default()
             })
             .mcp_server(McpServerConfig {

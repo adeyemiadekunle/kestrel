@@ -33,22 +33,12 @@ pub struct WorktreeMergeOutcome {
 }
 
 /// Manages ephemeral isolated Git worktrees under `<workspace>/.kestrel/worktrees/<id>`
-/// (or legacy `.harness/worktrees/<id>`) on branches `kestrel/<id>`, enabling conflict-safe
-/// parallel write subagents.
+/// on branches `kestrel/<id>`, enabling conflict-safe parallel write subagents.
 pub struct WorktreeManager;
 
 impl WorktreeManager {
     pub fn worktrees_dir(workspace_root: &Path) -> PathBuf {
         crate::config::workspace_data_dir(workspace_root).join("worktrees")
-    }
-
-    /// Returns both primary (`.kestrel/worktrees`) and legacy (`.harness/worktrees`) roots so
-    /// active legacy worktrees remain discoverable after a workspace switches to `.kestrel`.
-    pub fn managed_worktrees_dirs(workspace_root: &Path) -> [PathBuf; 2] {
-        [
-            workspace_root.join(".kestrel").join("worktrees"),
-            workspace_root.join(".harness").join("worktrees"),
-        ]
     }
 
     pub fn is_git_repo(workspace_root: &Path) -> bool {
@@ -181,9 +171,10 @@ impl WorktreeManager {
         }
     }
 
-    /// Ensures the workspace's `.kestrel/` (and legacy `.harness/`) directories are listed in the
-    /// repo's local `.git/info/exclude` (anchored relative to the Git toplevel, including nested
-    /// workspaces) so ephemeral worktrees never show up as untracked files in `git status`.
+    /// Ensures the workspace's `.kestrel/worktrees/` directory is listed in the repo's local
+    /// `.git/info/exclude` (anchored relative to the Git toplevel, including nested workspaces)
+    /// so ephemeral worktrees never show up as untracked files in `git status`, while keeping
+    /// shared `.kestrel/skills`, `agents`, and `commands` visible (`2A`).
     fn ensure_local_git_exclude(workspace_root: &Path) {
         if let Ok((true, git_dir_raw, _)) =
             Self::git_run(workspace_root, &["rev-parse", "--git-common-dir"])
@@ -203,34 +194,71 @@ impl WorktreeManager {
                 let _ = std::fs::create_dir_all(parent);
             }
             let rel_opt = Self::repo_relative_subdir(workspace_root);
-            let mut updated = match std::fs::read_to_string(&exclude_path) {
+            let raw = match std::fs::read_to_string(&exclude_path) {
                 Ok(text) => text,
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
                 // Such as one that is not UTF-8. Better not to replace what the user wrote.
                 Err(_) => return,
             };
+            let mut lines: Vec<String> = raw.lines().map(ToString::to_string).collect();
             let mut changed = false;
-            for dir_name in [".kestrel", ".harness"] {
-                let pattern = match &rel_opt {
+            let dir_name = ".kestrel";
+            {
+                let broad = match &rel_opt {
                     Some(rel) => {
                         format!("/{}/{dir_name}/", rel.to_string_lossy().replace('\\', "/"))
                     }
                     None => format!("/{dir_name}/"),
                 };
-                let unanchored = format!("{dir_name}/");
-                let already = updated
-                    .lines()
-                    .any(|l| l.trim() == pattern || (rel_opt.is_none() && l.trim() == unanchored));
-                if !already {
-                    if !updated.is_empty() && !updated.ends_with('\n') {
-                        updated.push('\n');
+                let narrow = match &rel_opt {
+                    Some(rel) => format!(
+                        "/{}/{dir_name}/worktrees/",
+                        rel.to_string_lossy().replace('\\', "/")
+                    ),
+                    None => format!("/{dir_name}/worktrees/"),
+                };
+                let unanchored_narrow = format!("{dir_name}/worktrees/");
+                // Migrate legacy whole-folder exclude lines written by older Kestrel versions (`2A`).
+                for line in &mut lines {
+                    if line.trim() == broad {
+                        *line = narrow.clone();
+                        changed = true;
                     }
-                    updated.push_str(&pattern);
-                    updated.push('\n');
+                }
+                let already = lines.iter().any(|l| {
+                    l.trim() == narrow || (rel_opt.is_none() && l.trim() == unanchored_narrow)
+                });
+                if !already {
+                    lines.push(narrow);
+                    changed = true;
+                }
+                let local_toml = match &rel_opt {
+                    Some(rel) => format!(
+                        "/{}/{dir_name}/local.toml",
+                        rel.to_string_lossy().replace('\\', "/")
+                    ),
+                    None => format!("/{dir_name}/local.toml"),
+                };
+                if !lines.iter().any(|l| {
+                    l.trim() == local_toml
+                        || (rel_opt.is_none() && l.trim() == format!("{dir_name}/local.toml"))
+                }) {
+                    lines.push(local_toml);
                     changed = true;
                 }
             }
             if changed {
+                let mut deduped: Vec<String> = Vec::with_capacity(lines.len());
+                for line in lines {
+                    let is_ours = line.trim().ends_with("/worktrees/");
+                    if !(is_ours && deduped.iter().any(|prev| prev.trim() == line.trim())) {
+                        deduped.push(line);
+                    }
+                }
+                let mut updated = deduped.join("\n");
+                if !updated.is_empty() {
+                    updated.push('\n');
+                }
                 let _ = std::fs::write(&exclude_path, updated);
             }
         }
@@ -326,8 +354,7 @@ impl WorktreeManager {
         })
     }
 
-    /// Lists all managed worktrees under both `<workspace>/.kestrel/worktrees/` and legacy
-    /// `<workspace>/.harness/worktrees/` so in-flight legacy worktrees remain discoverable.
+    /// Lists all managed worktrees under `<workspace>/.kestrel/worktrees/`.
     pub fn list(workspace_root: &Path) -> Result<Vec<WorktreeInfo>> {
         let canon_root = workspace_root
             .canonical()
@@ -335,13 +362,10 @@ impl WorktreeManager {
         if !Self::is_git_repo(&canon_root) {
             return Ok(Vec::new());
         }
-        let [kestrel_dir, legacy_dir] = Self::managed_worktrees_dirs(&canon_root);
+        let kestrel_dir = Self::worktrees_dir(&canon_root);
         let kestrel_dir_canon = kestrel_dir
             .canonical()
             .unwrap_or_else(|_| kestrel_dir.clone());
-        let legacy_dir_canon = legacy_dir
-            .canonical()
-            .unwrap_or_else(|_| legacy_dir.clone());
 
         let (ok, stdout, stderr) =
             Self::git_run(&canon_root, &["worktree", "list", "--porcelain"])?;
@@ -360,20 +384,14 @@ impl WorktreeManager {
                      out: &mut Vec<WorktreeInfo>| {
             if let Some(p) = cur_path.take() {
                 let cp = p.canonical().unwrap_or(p);
-                let in_kestrel = cp.starts_with(&kestrel_dir_canon) || cp.starts_with(&kestrel_dir);
-                let in_legacy = cp.starts_with(&legacy_dir_canon) || cp.starts_with(&legacy_dir);
-                if in_kestrel || in_legacy {
+                if cp.starts_with(&kestrel_dir_canon) || cp.starts_with(&kestrel_dir) {
                     let id = cp
                         .file_name()
                         .and_then(|n| n.to_str())
                         .unwrap_or("unknown")
                         .to_string();
                     let branch = if cur_branch.is_empty() {
-                        if in_legacy {
-                            format!("harness/{id}")
-                        } else {
-                            format!("kestrel/{id}")
-                        }
+                        format!("kestrel/{id}")
                     } else {
                         cur_branch.clone()
                     };
@@ -528,6 +546,28 @@ impl WorktreeManager {
         cleanup_on_success: bool,
         before_write: &dyn Fn(&Path) -> Result<()>,
     ) -> Result<WorktreeMergeOutcome> {
+        Self::merge_with_options(
+            workspace_root,
+            id_or_branch,
+            cleanup_on_success,
+            false,
+            before_write,
+        )
+    }
+
+    /// Merges a worktree back into `workspace_root`.
+    ///
+    /// - When `commit == false` (default, `1h`), applies changes onto the working tree with file
+    ///   checkpoints (`before_write`), so `/undo` can revert them and no unasked commits appear.
+    /// - When `commit == true`, creates a Git merge commit on the user's branch using their
+    ///   configured Git identity.
+    pub fn merge_with_options(
+        workspace_root: &Path,
+        id_or_branch: &str,
+        cleanup_on_success: bool,
+        commit: bool,
+        before_write: &dyn Fn(&Path) -> Result<()>,
+    ) -> Result<WorktreeMergeOutcome> {
         let _guard = GIT_WORKTREE_LOCK.lock().unwrap();
         let canon_root = workspace_root
             .canonical()
@@ -572,9 +612,15 @@ impl WorktreeManager {
         .map(|(_, s, _)| s.trim().to_string())
         .unwrap_or_default();
 
-        if let Some(base) = &uncommitted_base {
-            // Merged inside the worktree first, so a conflict never touches the user's files.
-            let now = Self::snapshot(&canon_root, &["HEAD", base])?;
+        if !commit || uncommitted_base.is_some() {
+            // Merge inside the worktree against the current workspace state first, so a conflict
+            // never touches the user's files and clean merges produce undoable working-tree edits.
+            let is_dirty = !Self::git_ok(&canon_root, &["status", "--porcelain"])?.is_empty();
+            let now = match &uncommitted_base {
+                Some(base) => Self::snapshot(&canon_root, &["HEAD", base])?,
+                None if is_dirty => Self::snapshot(&canon_root, &["HEAD"])?,
+                None => Self::git_ok(&canon_root, &["rev-parse", "--verify", "HEAD"])?,
+            };
             let mut args = Self::OWN_COMMIT.to_vec();
             args.extend(["merge", "--no-ff", "--no-edit", &now]);
             let (ok, stdout, stderr) = Self::git_run(&wt.path, &args)?;
@@ -589,10 +635,19 @@ impl WorktreeManager {
             })?;
             let cleaned_up =
                 cleanup_on_success && Self::remove_unlocked(&canon_root, &wt, true).is_ok();
+            let note = if commit && uncommitted_base.is_some() {
+                " (without committing, because the workspace had uncommitted work)"
+            } else {
+                " (uncommitted in your working tree; use `/undo` or `git checkout` to revert)"
+            };
+            let cleaned_note = if cleaned_up {
+                " Ephemeral worktree cleaned up."
+            } else {
+                ""
+            };
             return Ok(WorktreeMergeOutcome {
                 summary: format!(
-                    "Applied the changes of '{}' to the workspace without committing them, because \
-                     the workspace had uncommitted work.",
+                    "Applied the changes of '{}' to the workspace{note}.{cleaned_note}",
                     wt.branch
                 ),
                 id: wt.id,
@@ -606,19 +661,20 @@ impl WorktreeManager {
             });
         }
 
-        let (merge_ok, merge_stdout, merge_stderr) = Self::git_run(
-            &canon_root,
-            &[
-                "-c",
-                "user.name=kestrel",
-                "-c",
-                "user.email=kestrel@local",
-                "merge",
-                "--no-ff",
-                "--no-edit",
-                &wt.branch,
-            ],
-        )?;
+        // Explicit `--commit`: use the user's own Git identity rather than a synthetic `kestrel@local`.
+        let has_name = Self::git_ok(&canon_root, &["config", "--get", "user.name"])
+            .is_ok_and(|s| !s.trim().is_empty());
+        let has_email = Self::git_ok(&canon_root, &["config", "--get", "user.email"])
+            .is_ok_and(|s| !s.trim().is_empty());
+        if !has_name || !has_email {
+            bail!(
+                "cannot commit merge because Git `user.name` or `user.email` is not configured; \
+                 configure Git identity or merge without `--commit`"
+            );
+        }
+
+        let (merge_ok, merge_stdout, merge_stderr) =
+            Self::git_run(&canon_root, &["merge", "--no-ff", "--no-edit", &wt.branch])?;
 
         if merge_ok {
             let mut cleaned = false;

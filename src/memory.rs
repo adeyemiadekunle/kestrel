@@ -87,26 +87,8 @@ pub struct MemoryStore {
 
 impl MemoryStore {
     pub fn new(workspace_root: &Path) -> Self {
-        let primary_ws = workspace_root.join(".kestrel").join("memory.json");
-        let legacy_ws = workspace_root.join(".harness").join("memory.json");
-        let workspace_path = if primary_ws.is_file() {
-            primary_ws
-        } else if legacy_ws.is_file() {
-            legacy_ws
-        } else {
-            primary_ws
-        };
-        let global_path = dirs::config_dir().map(|d| {
-            let primary = d.join("kestrel").join("memory.json");
-            if primary.is_file() {
-                return primary;
-            }
-            let legacy = d.join("coding-agent-harness").join("memory.json");
-            if legacy.is_file() {
-                return legacy;
-            }
-            primary
-        });
+        let workspace_path = workspace_root.join(".kestrel").join("memory.json");
+        let global_path = dirs::config_dir().map(|d| d.join("kestrel").join("memory.json"));
         Self {
             workspace_path,
             global_path,

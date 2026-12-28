@@ -19,7 +19,14 @@ brew tap kunemi-group/kestrel https://github.com/kunemi-group/kestrel
 brew install kunemi-group/kestrel/kestrel
 ```
 
-**Windows**: download the `.zip` from the [latest release](https://github.com/kunemi-group/kestrel/releases/latest). Commands need the shell of [Git for Windows](https://git-scm.com/download/win), so install that too.
+**Windows (PowerShell)**: install [Kestrel Desktop](https://github.com/kunemi-group/kestrel-desktop/releases/latest) (`.exe`), or download the CLI `.zip` from the [latest release](https://github.com/kunemi-group/kestrel/releases/latest) (commands need [Git for Windows](https://git-scm.com/download/win)):
+
+```powershell
+$url = (irm https://api.github.com/repos/kunemi-group/kestrel/releases/latest).assets |
+  Where-Object name -like '*windows-x86_64.zip' | Select-Object -ExpandProperty browser_download_url
+Invoke-WebRequest $url -OutFile kestrel.zip
+Expand-Archive kestrel.zip "$HOME\.kestrel\bin" -Force
+```
 
 **With Rust, on any system**
 
@@ -28,6 +35,17 @@ cargo install kestrel-code --locked
 ```
 
 Kestrel uses `curl` to reach the models. macOS and Windows have it, and so do most Linux systems.
+
+### Prompt Overhead & Benchmarks
+
+Kestrel keeps its first-request system prompt and tool schema footprint **under 4,500 tokens** (~3,300 tokens typical — enforced by CI in `tests/eval_tasks.rs`), deferring optional, MCP, and custom tools behind `tool_search` and capping inline `bash` output at 10 KB (with full output spilled to disk for targeted `read_file`/`grep_search`).
+
+Reproduce local coding evaluations across models with:
+
+```bash
+kestrel eval --suite default --models gemini/gemini-3.5-flash,nvidia/nemotron-3.5-super-vl-120b-a12b
+kestrel eval --suite stress --models anthropic/claude-sonnet-5-6
+```
 
 ### Desktop app
 

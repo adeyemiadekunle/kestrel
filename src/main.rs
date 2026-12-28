@@ -35,6 +35,7 @@ fn main() -> Result<()> {
         return Ok(());
     }
     let mut cli = Cli::parse();
+    cli.merge_subcommand_args();
     kestrel::process::install_signal_forwarding();
 
     let workspace = match &cli.workspace {
@@ -67,7 +68,7 @@ fn main() -> Result<()> {
         }
         _ => {}
     }
-    if matches!(cli.command, Some(Commands::Acp)) {
+    if matches!(cli.command, Some(Commands::Acp { .. })) {
         let input = std::io::stdin().lock();
         return kestrel::acp::serve(
             input,
@@ -117,6 +118,25 @@ fn main() -> Result<()> {
             }
             return Ok(());
         }
+        Some(Commands::Login {
+            provider,
+            no_verify,
+            oauth,
+            device_code,
+            no_browser,
+        }) => {
+            if cli.api_key.is_some() {
+                anyhow::bail!("don't pass the key as an argument, where other programs can see it; type it at the prompt or pipe it in");
+            }
+            return kestrel::auth::login_with_options(
+                provider,
+                cli.base_url.as_deref(),
+                *no_verify,
+                *oauth,
+                *device_code,
+                *no_browser,
+            );
+        }
         Some(Commands::Auth { action }) => {
             if cli.api_key.is_some() {
                 anyhow::bail!("don't pass the key as an argument, where other programs can see it; type it at the prompt or pipe it in");
@@ -126,7 +146,17 @@ fn main() -> Result<()> {
                 AuthAction::Login {
                     provider,
                     no_verify,
-                } => kestrel::auth::login(provider, base_url, *no_verify),
+                    oauth,
+                    device_code,
+                    no_browser,
+                } => kestrel::auth::login_with_options(
+                    provider,
+                    base_url,
+                    *no_verify,
+                    *oauth,
+                    *device_code,
+                    *no_browser,
+                ),
                 AuthAction::List => {
                     kestrel::auth::print_sources();
                     Ok(())
@@ -297,7 +327,6 @@ fn main() -> Result<()> {
             models,
             suite,
             attempts,
-            modes: _,
             repeat,
             only,
             jobs,
@@ -419,8 +448,10 @@ fn main() -> Result<()> {
         .clone()
         .or(of_session)
         .unwrap_or_else(|| config.default_model.clone());
-    let can_ask = matches!(cli.command, None | Some(Commands::Tui | Commands::Repl))
-        && std::io::stdin().is_terminal()
+    let can_ask = matches!(
+        cli.command,
+        None | Some(Commands::Tui { .. } | Commands::Repl { .. })
+    ) && std::io::stdin().is_terminal()
         && std::io::stdout().is_terminal();
     // Before anything starts that a mistake in it would waste.
     let schema = match &cli.command {
@@ -439,7 +470,9 @@ fn main() -> Result<()> {
             config.default_model = model.clone();
             requested_model = model;
         } else {
-            requested_model = "mock://demo".into();
+            // Run the self-contained offline demo in an isolated temp folder instead of the
+            // user's real repository (`6f`).
+            return cmd_demo();
         }
     }
     if cli.base_url.is_none() {
@@ -464,7 +497,9 @@ fn main() -> Result<()> {
         format!("Using {mode} mode, as before in this session. Choose another one with --mode.")
     });
     let mode = cli.mode.unwrap_or(config.default_mode);
-    let watched = std::io::stderr().is_terminal() && mode == PermissionMode::WorkspaceWrite;
+    let is_run = matches!(cli.command, Some(Commands::Run { .. }));
+    let watched =
+        (std::io::stderr().is_terminal() || is_run) && mode == PermissionMode::WorkspaceWrite;
     let sandbox = cli.sandbox.unwrap_or(config.sandbox_mode);
     if let Some(note) = kestrel::sandbox::missing_note(sandbox).filter(|_| watched) {
         eprintln!("note: {note}");
@@ -480,10 +515,50 @@ fn main() -> Result<()> {
         }
     }
     let client = LlmClient::from_spec(&resolved_spec, client_opts);
-    let mut harness = build_harness(&cli, &config, client, &workspace, approval)?;
-    harness
-        .notes
-        .splice(0..0, reused.into_iter().chain(mode_note));
+    let mut active_worktree: Option<kestrel::worktree::WorktreeInfo> = None;
+    let effective_workspace = if let Some(raw_wt) = cli.worktree.as_deref() {
+        if !kestrel::worktree::WorktreeManager::is_git_repo(&workspace) {
+            anyhow::bail!("--worktree requires a Git repository");
+        }
+        let label = (!raw_wt.trim().is_empty()).then_some(raw_wt.trim());
+        let existing = label.and_then(|name| {
+            kestrel::worktree::WorktreeManager::list(&workspace)
+                .ok()?
+                .into_iter()
+                .find(|wt| {
+                    wt.id == name || wt.branch == name || wt.branch.ends_with(&format!("/{name}"))
+                })
+        });
+        let info = match existing {
+            Some(wt) => wt,
+            None => {
+                kestrel::worktree::WorktreeManager::create_with_current_work(&workspace, label)?.0
+            }
+        };
+        let path = info.path.clone();
+        active_worktree = Some(info);
+        path
+    } else {
+        workspace.clone()
+    };
+    let mut harness = build_harness(&cli, &config, client, &effective_workspace, approval)?;
+    if let Some(wt) = &active_worktree {
+        // Store session history in the main project root so it survives worktree cleanup (`2B`).
+        harness.session.workspace_root = workspace.clone();
+        harness.notes.push(format!(
+            "Working in isolated Git worktree `{}` ({}). Session history stays in the main project; merge with `kestrel worktree merge {}`.",
+            wt.branch,
+            wt.path.display(),
+            wt.id
+        ));
+    }
+    harness.notes.splice(
+        0..0,
+        reused
+            .into_iter()
+            .chain(mode_note)
+            .chain(kestrel::config::legacy_harness_notice(&workspace)),
+    );
     // A server leaves its sessions to the program that uses it.
     harness.save_each_step = !matches!(cli.command, Some(Commands::Serve { .. }));
     if harness.save_each_step {
@@ -492,28 +567,51 @@ fn main() -> Result<()> {
     }
     if let Some(loaded) = earlier {
         harness.resume(loaded);
+        if let Some(notice) = harness.repo_changed_notice() {
+            harness.notes.push(notice.to_string());
+        }
         // What is typed now counts more than what was chosen in the session.
         if cli.thinking.is_some() {
             harness.set_thinking_level(cli.thinking);
         }
     }
-    if matches!(cli.command, None | Some(Commands::Tui | Commands::Repl)) {
+    if matches!(
+        cli.command,
+        None | Some(Commands::Tui { .. } | Commands::Repl { .. })
+    ) {
+        harness.tasks.set_promote_timed_out_bash(true);
         tell_about_updates(&mut harness, &config);
     }
     for note in &harness.notes {
         eprintln!("note: {note}");
     }
 
+    let show_thinking = cli.show_thinking;
     match cli.command {
         Some(Commands::Run {
             prompt,
             images,
             json_events,
             schema: _,
+            keep_tasks,
+            opts: _,
         }) => {
-            let img_parts = load_image_parts(&images)?;
-            let prompt = with_piped_text(prompt)?;
-            let terminal = TerminalEventSink::new(cli.show_thinking);
+            let mut img_parts = load_image_parts(&images)?;
+            let mut prompt = with_piped_text(prompt)?;
+            // Expand `/command` and `/skill` prompts in `kestrel run` instead of sending raw slash
+            // text to the model (`2D`).
+            if prompt.trim().starts_with('/') {
+                let root = Some(harness.policy.canonical_root.as_path());
+                if let Some((_, expanded, extra_imgs)) = harness
+                    .commands
+                    .expand_slash_input_with_parts(&prompt, &harness.skills, root)?
+                {
+                    harness.session.remember_command(&prompt, &expanded);
+                    prompt = expanded;
+                    img_parts.extend(extra_imgs);
+                }
+            }
+            let terminal = TerminalEventSink::new(show_thinking);
             let result = match (&schema, json_events) {
                 (None, false) => harness.run_prompt(&prompt, img_parts, &terminal),
                 (None, true) => harness.run_prompt(&prompt, img_parts, &JsonlEventSink),
@@ -527,14 +625,54 @@ fn main() -> Result<()> {
             if !json_events {
                 kestrel::notify::run_ended();
             }
-            // Also after a failure, so that a long task can go on from where it was.
-            let saved = harness.session.save();
-            if let Err(e) = &saved {
-                eprintln!("warning: this session could not be saved: {e:#}");
+            // Only persist sessions that actually received at least one message (`6i`).
+            let saved = if harness.session.has_messages() {
+                let s = harness.session.save();
+                if let Err(e) = &s {
+                    eprintln!("warning: this session could not be saved: {e:#}");
+                }
+                s.is_ok()
+            } else {
+                false
+            };
+            // Report or detach any background tasks still running when `kestrel run` finishes (`3i`).
+            let active_tasks = harness.tasks.running_tasks();
+            if !active_tasks.is_empty() {
+                if keep_tasks {
+                    let kept = harness.tasks.detach_all();
+                    if !json_events {
+                        let summary: Vec<String> = kept
+                            .iter()
+                            .map(|t| {
+                                format!("{} (pid {}, log {})", t.id, t.pid, t.log_path.display())
+                            })
+                            .collect();
+                        eprintln!(
+                            "note: keeping {} background task(s) running: {}",
+                            kept.len(),
+                            summary.join(", ")
+                        );
+                    }
+                } else {
+                    harness.tasks.stop_all();
+                    if !json_events {
+                        let summary: Vec<String> = active_tasks
+                            .iter()
+                            .map(|t| {
+                                format!("{} (`{}`)", t.id, sanitize_terminal_inline(&t.command))
+                            })
+                            .collect();
+                        eprintln!(
+                            "note: stopped {} background task(s) on exit: {} (pass --keep-tasks to leave them running)",
+                            active_tasks.len(),
+                            summary.join(", ")
+                        );
+                    }
+                }
             }
             if let Err(e) = result {
                 eprintln!("Error: {}", sanitize_terminal_multiline(&format!("{e:#}")));
-                if saved.is_ok() && harness.session.has_messages() {
+                if saved && harness.session.has_messages() {
                     eprintln!(
                         "\nThe conversation so far is saved. To go on: kestrel --resume {} run \"continue\"",
                         harness.session.id
@@ -558,6 +696,12 @@ fn main() -> Result<()> {
                 harness.outcome,
                 TurnOutcome::StepLimit | TurnOutcome::SpendingLimit
             ) {
+                if !json_events && saved {
+                    eprintln!(
+                        "\nContinue with: kestrel --resume {} run \"continue\"",
+                        harness.session.id
+                    );
+                }
                 // So that a script can tell this from work that is done.
                 drop(harness);
                 std::process::exit(3);
@@ -572,6 +716,7 @@ fn main() -> Result<()> {
             stdio: _,
             mcp,
             http,
+            opts: _,
         }) => {
             if let Some(addr) = http {
                 kestrel::server::serve_http(&addr, &mut harness)?;
@@ -581,17 +726,17 @@ fn main() -> Result<()> {
                 kestrel::server::serve_jsonrpc_stdio(&mut harness)?;
             }
         }
-        Some(Commands::Tui) => {
-            run_tui(harness, &mut config, cli.show_thinking)?;
+        Some(Commands::Tui { .. }) => {
+            run_tui(harness, &mut config, show_thinking)?;
         }
-        Some(Commands::Repl) => {
-            run_repl(&mut harness, &mut config, cli.show_thinking)?;
+        Some(Commands::Repl { .. }) => {
+            run_repl(&mut harness, &mut config, show_thinking)?;
         }
         None => {
             if std::io::stdout().is_terminal() && std::io::stdin().is_terminal() {
-                run_tui(harness, &mut config, cli.show_thinking)?;
+                run_tui(harness, &mut config, show_thinking)?;
             } else {
-                run_repl(&mut harness, &mut config, cli.show_thinking)?;
+                run_repl(&mut harness, &mut config, show_thinking)?;
             }
         }
         _ => {}
@@ -751,8 +896,20 @@ fn with_piped_text(prompt: String) -> Result<String> {
         let _ = done.send(result.map(|_| text));
     });
     let patience = std::time::Duration::from_secs(if all { 600 } else { 3 });
-    if started.recv_timeout(patience) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
-        return Ok(prompt);
+    if all {
+        if started.recv_timeout(patience) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+            return Ok(prompt);
+        }
+    } else {
+        let hint_after = std::time::Duration::from_millis(500);
+        if started.recv_timeout(hint_after) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+            eprintln!("note: waiting for piped stdin (pass </dev/null if none)...");
+            if started.recv_timeout(patience.saturating_sub(hint_after))
+                == Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+            {
+                return Ok(prompt);
+            }
+        }
     }
     let text = match read.recv()? {
         Ok(text) => text,
@@ -1419,8 +1576,9 @@ fn cmd_worktree(action: Option<&WorktreeAction>, workspace: &Path) -> Result<()>
             let diff = WorktreeManager::diff(workspace, id)?;
             println!("{diff}");
         }
-        Some(WorktreeAction::Merge { id, keep }) => {
-            let outcome = WorktreeManager::merge_into_workspace(workspace, id, !*keep)?;
+        Some(WorktreeAction::Merge { id, keep, commit }) => {
+            let outcome =
+                WorktreeManager::merge_with_options(workspace, id, !*keep, *commit, &|_| Ok(()))?;
             println!("{}", outcome.summary);
             if !outcome.diff.is_empty() {
                 println!("\n{}", outcome.diff);
@@ -1681,7 +1839,7 @@ fn cmd_plugin(
             sources.extend(catalogs.iter().cloned());
             if sources.is_empty() {
                 println!(
-                    "No plugin catalogs configured. Pass `--catalog <path-or-url>` or add `plugin_catalogs = [...]` in kestrel.toml."
+                    "No plugin catalogs are configured. Install directly with `kestrel plugin install <path|git-url>` (or pass `--catalog <path-or-url>`)."
                 );
                 return Ok(());
             }
@@ -1915,14 +2073,6 @@ fn build_harness(
     approval: Option<Arc<dyn ApprovalHandler>>,
 ) -> Result<AgentHarness> {
     let mut router = kestrel::router::ModelRouter::new(Arc::new(client));
-    if let Some(pm) = cli
-        .planner_model
-        .as_deref()
-        .or(config.router.planner_model.as_deref())
-    {
-        let (p_spec, p_opts) = config.resolve_model_and_options(pm, None, None, None);
-        router = router.with_planner(Some(Arc::new(LlmClient::from_spec(&p_spec, p_opts))));
-    }
     if let Some(fm) = cli
         .fast_model
         .as_deref()

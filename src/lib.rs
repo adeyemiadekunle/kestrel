@@ -80,6 +80,7 @@ pub mod memory;
 mod notebooks;
 #[doc(hidden)]
 pub mod notify;
+pub mod openai_oauth;
 mod own_files;
 #[doc(hidden)]
 pub mod paths;

@@ -161,8 +161,50 @@ fn is_offered(provider: ProviderKind) -> bool {
         && check_address(provider, &effective_base_url(provider, None)).is_ok()
 }
 
-/// `kestrel auth login`.
+/// `kestrel auth login` (API key flow).
 pub fn login(name: &str, base_url: Option<&str>, no_verify: bool) -> Result<()> {
+    login_with_options(name, base_url, no_verify, false, false, false)
+}
+
+/// `kestrel auth login` / `kestrel login` with optional OpenAI/ChatGPT OAuth (`3a`).
+pub fn login_with_options(
+    name: &str,
+    base_url: Option<&str>,
+    no_verify: bool,
+    oauth: bool,
+    device_code: bool,
+    no_browser: bool,
+) -> Result<()> {
+    let wants_chatgpt = name.eq_ignore_ascii_case("chatgpt") || oauth || device_code;
+    if wants_chatgpt {
+        let is_openai = name.eq_ignore_ascii_case("chatgpt")
+            || matches!(
+                ProviderKind::from_prefix(name),
+                Some(ProviderKind::OpenAi | ProviderKind::OpenAiResponses)
+            );
+        if !is_openai {
+            bail!(
+                "OAuth sign-in is only supported for OpenAI / ChatGPT (`kestrel login openai --oauth`). \
+                 For {name}, sign in with an API key using `kestrel login {name}`."
+            );
+        }
+        let base_url = effective_base_url(ProviderKind::OpenAi, base_url);
+        let cfg = crate::openai_oauth::OpenAiOAuthConfig {
+            no_browser,
+            ..Default::default()
+        };
+        let saved = if device_code {
+            crate::openai_oauth::login_device_code(&base_url, &cfg)?
+        } else {
+            crate::openai_oauth::login_pkce(&base_url, &cfg)?
+        };
+        println!("Signed in with ChatGPT (saved in {}).", saved.location);
+        if let Some(var) = overriding_variable(ProviderKind::OpenAi) {
+            println!("Note: {var} is also set in your environment and takes precedence.");
+        }
+        return Ok(());
+    }
+
     let provider = parse_provider(name)?;
     if provider == ProviderKind::OpenAiCompatible && base_url.is_none() {
         bail!("say which server the key is for with --base-url");
@@ -187,14 +229,24 @@ pub fn login(name: &str, base_url: Option<&str>, no_verify: bool) -> Result<()> 
 
 /// `kestrel auth logout`.
 pub fn logout(name: &str, base_url: Option<&str>) -> Result<()> {
-    let provider = parse_provider(name)?;
-    let removed = credentials::remove(provider, base_url)?;
+    let provider = if name.eq_ignore_ascii_case("chatgpt") {
+        ProviderKind::OpenAi
+    } else {
+        parse_provider(name)?
+    };
+    let mut removed = credentials::remove(provider, base_url)?;
+    if matches!(
+        provider,
+        ProviderKind::OpenAi | ProviderKind::OpenAiResponses
+    ) {
+        removed.extend(crate::openai_oauth::logout(base_url)?);
+    }
     if removed.is_empty() {
-        println!("No saved key for {provider}.");
+        println!("No saved key or OAuth session for {provider}.");
     }
     for k in removed {
         println!(
-            "Removed the {} key for {} from {}.",
+            "Removed the {} credential for {} from {}.",
             k.provider, k.base_url, k.location
         );
     }
@@ -234,10 +286,11 @@ pub fn print_sources() {
         }
         Err(e) => println!("  [error] {e:#}"),
     }
-    for var in ["KESTREL_API_KEY", "HARNESS_API_KEY"] {
-        if get_env_var(var).is_some() {
-            println!("  {:<12} {var} (used before the above)", "main model");
-        }
+    if get_env_var("KESTREL_API_KEY").is_some() {
+        println!(
+            "  {:<12} KESTREL_API_KEY (used before the above)",
+            "main model"
+        );
     }
 }
 
@@ -284,21 +337,46 @@ pub fn no_model_message() -> String {
     }
 }
 
+/// Friendly display name and API key creation URL shown in first-run onboarding (`6f`).
+fn provider_onboarding_info(provider: ProviderKind) -> (&'static str, &'static str) {
+    match provider.as_str() {
+        "anthropic" => (
+            "Anthropic (Claude)",
+            "https://console.anthropic.com/settings/keys",
+        ),
+        "openai" => ("OpenAI (GPT)", "https://platform.openai.com/api-keys"),
+        "gemini" => ("Google Gemini", "https://aistudio.google.com/apikey"),
+        "deepseek" => ("DeepSeek", "https://platform.deepseek.com/api_keys"),
+        "openrouter" => ("OpenRouter", "https://openrouter.ai/keys"),
+        "grok" | "xai" => ("xAI (Grok)", "https://console.x.ai"),
+        "nvidia" => ("NVIDIA NIM", "https://build.nvidia.com"),
+        "meta" => ("Meta Llama", "https://llama.developer.meta.com"),
+        other => (other, ""),
+    }
+}
+
 /// First run: lets the user pick a provider, takes its key and makes one of its models the
-/// default. Returns that model, or `None` to go on with the offline demo.
+/// default. Returns that model, or `None` to run the isolated offline demo.
 pub fn first_run_setup(config_path: &std::path::Path) -> Result<Option<String>> {
     println!("Welcome to Kestrel. No model is set up yet. Which provider do you want to use?\n");
     let providers: Vec<ProviderKind> = keyed_providers().filter(|p| is_offered(*p)).collect();
     for (i, p) in providers.iter().enumerate() {
+        let (label, url) = provider_onboarding_info(*p);
         let found = key_source(*p, &effective_base_url(*p, None))
-            .map(|s| format!("  (key found: {s})"))
-            .unwrap_or_default();
-        println!("  {}. {p}{found}", i + 1);
+            .map(|s| format!("  [key ready: {s}]"))
+            .unwrap_or_else(|| {
+                if url.is_empty() {
+                    String::new()
+                } else {
+                    format!("  — get a key at {url}")
+                }
+            });
+        println!("  {}. {:<20}{found}", i + 1, label);
     }
     let local = providers.len() + 1;
-    println!("  {local}. ollama  (models on this computer, without a key)");
+    println!("  {local}. Ollama (local)       — run models on this computer, no API key needed");
     let provider = loop {
-        let answer = ask("\nNumber, or Enter for the offline demo: ")?;
+        let answer = ask("\nChoose 1–9 (or press Enter to run the isolated offline demo): ")?;
         if answer.is_empty() {
             return Ok(None);
         }
@@ -315,13 +393,17 @@ pub fn first_run_setup(config_path: &std::path::Path) -> Result<Option<String>> 
         }
         match by_number.or_else(|| parse_provider(&answer).ok()) {
             Some(p) if providers.contains(&p) => break p,
-            _ => println!("Please type a number from 1 to {local}."),
+            _ => println!("Please type a number from 1 to {local}, or press Enter for the demo."),
         }
     };
     let base_url = effective_base_url(provider, None);
     let live = if key_source(provider, &base_url).is_some() {
         Vec::new()
     } else {
+        let (label, url) = provider_onboarding_info(provider);
+        if !url.is_empty() {
+            println!("Get an API key for {label} at: {url}");
+        }
         match prompt_until_saved(provider, &base_url)? {
             Some(models) => models,
             None => return Ok(None),

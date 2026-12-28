@@ -205,6 +205,11 @@ fn read_lines(
             "start_line {start} exceeds total lines ({total}) in {raw_path}"
         ));
     }
+    if end < start {
+        return ToolOutput::err(format!(
+            "end_line ({end}) must be greater than or equal to start_line ({start}) in {raw_path}"
+        ));
+    }
 
     if exact {
         let wanted = end.saturating_sub(start - 1);

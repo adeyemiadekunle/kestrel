@@ -127,6 +127,7 @@ impl McpServerConfig {
     /// The same, where the server is told whether it may ask the user something.
     pub fn connect_for(&self, passthrough_env: &[String], may_ask: bool) -> Result<Arc<McpClient>> {
         let client = self.connect_unlimited(passthrough_env, Inbox::new(&self.name, may_ask))?;
+        client.set_trusted(self.trusted);
         if let Some(secs) = self.timeout_secs {
             client.limit_calls(std::time::Duration::from_secs(secs.max(1)));
         }

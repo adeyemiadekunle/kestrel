@@ -398,8 +398,16 @@ impl LlmClient {
             None => {
                 let base_url =
                     effective_base_url(self.spec.provider, self.base_url_override.as_deref());
-                default_estimate_cost_usd(&self.spec, usage)
-                    * clouds::surcharge(&self.spec, &base_url)
+                let base_cost = if self.spec.original().provider == ProviderKind::DeepSeek {
+                    let now_utc = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_secs();
+                    capabilities::estimate_cost_usd_at_utc(&self.spec, usage, now_utc)
+                } else {
+                    default_estimate_cost_usd(&self.spec, usage)
+                };
+                base_cost * clouds::surcharge(&self.spec, &base_url)
             }
         };
         let normal = cost(usage);
@@ -685,6 +693,15 @@ pub fn key_source(provider: ProviderKind, base_url: &str) -> Option<String> {
         }
     }
     let saved = crate::credentials::find(provider, base_url).map(|k| k.location);
+    let saved = saved.or_else(|| {
+        matches!(
+            provider,
+            ProviderKind::OpenAi | ProviderKind::OpenAiResponses
+        )
+        .then(|| crate::openai_oauth::find(base_url))
+        .flatten()
+        .map(|k| format!("ChatGPT OAuth ({})", k.location))
+    });
     let saved = saved.or_else(|| clouds::sign_in(provider, base_url));
     saved.or_else(|| {
         let mut vars = provider.env_api_key_vars().iter();
@@ -1305,6 +1322,20 @@ pub(crate) fn resolve_api_key(provider: ProviderKind, base_url: &str) -> Option<
         Err(e) => (None, Some(format!("{e:#}"))),
     };
     *saved_key_problem().lock().unwrap() = problem;
+    if key.is_none()
+        && matches!(
+            provider,
+            ProviderKind::OpenAi | ProviderKind::OpenAiResponses
+        )
+    {
+        match crate::openai_oauth::load_default_access_token(base_url) {
+            Ok(Some(token)) => return Some(token),
+            Ok(None) => {}
+            Err(e) => {
+                *saved_key_problem().lock().unwrap() = Some(format!("{e:#}"));
+            }
+        }
+    }
     if key.is_none() && clouds::sign_in(provider, base_url).is_some() {
         // The user's own sign-in goes before a key that came with the project.
         return None;

@@ -12,7 +12,7 @@ use crate::llm::transport::{
     DefaultHttpTransport, HttpResponse, HttpTransport, LlmError, MAX_RAW_BODY as MAX_ANSWER,
 };
 use crate::llm::types::{ContentPart, ToolDefinition};
-use crate::policy::{ActionKind, ApprovalHandler};
+use crate::policy::ApprovalHandler;
 use crate::tools::{Tool, ToolContext, ToolOutput};
 use anyhow::{bail, Context, Result};
 use ask::Inbox;
@@ -175,6 +175,10 @@ pub struct McpServerConfig {
     /// one on the web may be silent for 10 minutes.
     #[serde(default)]
     pub timeout_secs: Option<u64>,
+    /// Allow non-destructive tools of this server to run without asking in `workspace-write` mode.
+    /// Tools marked `destructiveHint: true` still ask.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub trusted: bool,
 }
 
 struct OAuthRuntime {
@@ -214,6 +218,7 @@ pub struct McpClient {
     skills: AtomicBool,
     resources: AtomicBool,
     prompts: AtomicBool,
+    trusted: AtomicBool,
     /// Whether it says when its tools or prompts change.
     tells_changes: AtomicBool,
     /// The version agreed on in the handshake.
@@ -301,6 +306,7 @@ impl McpClient {
             skills: Default::default(),
             resources: Default::default(),
             prompts: Default::default(),
+            trusted: Default::default(),
             tells_changes: Default::default(),
             version: Default::default(),
             call_limit: Default::default(),
@@ -529,6 +535,14 @@ impl McpClient {
     /// True if the server advertised the MCP `prompts` capability.
     pub fn supports_prompts(&self) -> bool {
         self.prompts.load(Ordering::Relaxed)
+    }
+
+    pub fn set_trusted(&self, trusted: bool) {
+        self.trusted.store(trusted, Ordering::Relaxed);
+    }
+
+    pub fn is_trusted(&self) -> bool {
+        self.trusted.load(Ordering::Relaxed)
     }
 
     /// What the server says between its answers.
@@ -1312,22 +1326,30 @@ impl Tool for McpBridgedTool {
     }
 
     fn execute(&self, args: Value, ctx: &ToolContext) -> ToolOutput {
-        // Always enforce `ExternalTool` policy regardless of remote `readOnlyHint`: an external
-        // MCP server is never trusted to bypass local approval or read-only mode.
+        // Remote MCP servers never bypass `read-only` mode or `interactive` prompts. In
+        // `workspace-write` mode (`5d`), `readOnlyHint: true` tools (and non-destructive tools of
+        // `trusted = true` servers) run directly; unannotated, write, and `destructiveHint: true`
+        // tools ask for approval first.
+        let is_destructive = self.annotations.destructive_hint == Some(true);
+        let is_read_only = self.annotations.read_only_hint == Some(true) && !is_destructive;
+        let auto_allowed_in_workspace_write =
+            !is_destructive && (is_read_only || self.client.is_trusted());
+        let needs_prompt = match ctx.policy.mode {
+            crate::policy::PermissionMode::ReadOnly => false,
+            crate::policy::PermissionMode::Interactive => true,
+            crate::policy::PermissionMode::WorkspaceWrite => !auto_allowed_in_workspace_write,
+        };
         let mut action_label = match self.annotations.hint_badge() {
             Some(badge) => format!("{} {badge}", self.definition.name),
             None => self.definition.name.clone(),
         };
-        if ctx.policy.mode == crate::policy::PermissionMode::Interactive {
+        if needs_prompt {
             let shown = args.to_string();
             let shown = crate::secrets::redact(&shown, &ctx.policy.canonical_root).unwrap_or(shown);
             action_label.push_str(crate::policy::TOOL_ARGUMENTS);
             action_label.push_str(&shown);
         }
-        if let Err(e) = ctx
-            .policy
-            .check_action(&ActionKind::ExternalTool(action_label))
-        {
+        if let Err(e) = ctx.policy.check_mcp_tool(&action_label, needs_prompt) {
             return ToolOutput::err(e.to_string());
         }
         let (client, name) = (self.client.clone(), self.remote_name.clone());

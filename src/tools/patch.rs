@@ -42,6 +42,8 @@ impl Tool for ApplyPatchTool {
 struct Hunk {
     /// 0-indexed line the hunk header points at, when the format provides one.
     hint: Option<usize>,
+    /// Optional symbol/context anchor from `@@ <anchor>` or `@@ -1,2 +1,2 @@ <anchor>` (`1b`).
+    anchor: Option<String>,
     old: Vec<String>,
     new: Vec<String>,
 }
@@ -84,6 +86,7 @@ fn parse_hunks(
         if line.starts_with("@@") {
             hunks.push(Hunk {
                 hint: parse_hunk_hint(line),
+                anchor: parse_hunk_anchor(line),
                 ..Default::default()
             });
         } else if line.is_empty() {
@@ -121,6 +124,19 @@ fn parse_hunk_hint(header: &str) -> Option<usize> {
     } else {
         start.saturating_sub(1)
     })
+}
+
+/// Reads the optional context header after `@@ -12,3 +12,4 @@ <context>` or `@@ <context>`.
+fn parse_hunk_anchor(header: &str) -> Option<String> {
+    let rest = header.strip_prefix("@@")?;
+    let anchor = if rest.starts_with(" -") {
+        // Unified diff header: take context after the closing `@@`.
+        rest.split_once("@@")?.1.trim()
+    } else {
+        // Structured `apply_patch` context header (`@@ def b():` or `@@ class Foo @@`).
+        rest.trim().trim_end_matches("@@").trim()
+    };
+    (!anchor.is_empty()).then(|| anchor.to_string())
 }
 
 fn parse_structured(patch: &str) -> Result<Vec<FileOp>> {
@@ -236,21 +252,74 @@ fn apply_hunks(original: &str, hunks: &[Hunk]) -> Result<String> {
         let hint = hunk
             .hint
             .map(|h| (h as isize + shift).clamp(0, lines.len() as isize) as usize);
-        let at = if hunk.old.is_empty() {
-            hint.unwrap_or(lines.len())
+        let anchor_line = if let Some(anchor) = &hunk.anchor {
+            let exact: Vec<usize> = lines
+                .iter()
+                .enumerate()
+                .filter(|(_, (text, _))| text.trim() == anchor)
+                .map(|(idx, _)| idx)
+                .collect();
+            let candidates = if !exact.is_empty() {
+                exact
+            } else {
+                lines
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, (text, _))| text.contains(anchor.as_str()))
+                    .map(|(idx, _)| idx)
+                    .collect()
+            };
+            if candidates.is_empty() {
+                bail!("patch hunk anchor '@@ {anchor}' not found");
+            }
+            let after_cursor: Vec<usize> = candidates
+                .iter()
+                .copied()
+                .filter(|&idx| idx >= cursor)
+                .collect();
+            let pool = if !after_cursor.is_empty() {
+                after_cursor
+            } else {
+                candidates
+            };
+            let picked = match hint {
+                Some(h) => *pool.iter().min_by_key(|idx| idx.abs_diff(h)).unwrap(),
+                None if pool.len() == 1 => pool[0],
+                None => bail!(
+                    "patch hunk anchor '@@ {anchor}' matched {} locations; provide more specific context",
+                    pool.len()
+                ),
+            };
+            Some(picked)
         } else {
-            let matches: Vec<usize> = lines
+            None
+        };
+        let at = if hunk.old.is_empty() {
+            hint.or_else(|| anchor_line.map(|a| a + 1))
+                .unwrap_or(lines.len())
+        } else {
+            let mut matches: Vec<usize> = lines
                 .windows(hunk.old.len())
                 .enumerate()
                 .filter(|(_, w)| w.iter().map(|(text, _)| text).eq(&hunk.old))
                 .map(|(idx, _)| idx)
                 .collect();
-            match hint {
-                Some(h) => matches.iter().min_by_key(|m| m.abs_diff(h)),
-                None => matches.iter().find(|m| **m >= cursor).or(matches.first()),
+            if let Some(a) = anchor_line {
+                matches.retain(|&idx| idx >= a);
             }
-            .copied()
-            .ok_or_else(|| anyhow!("patch hunk did not match:\n{}", hunk.old.join("\n")))?
+            if matches.is_empty() {
+                bail!("patch hunk did not match:\n{}", hunk.old.join("\n"));
+            }
+            match (hint, anchor_line) {
+                (Some(h), _) => *matches.iter().min_by_key(|m| m.abs_diff(h)).unwrap(),
+                (None, Some(_)) => matches[0],
+                (None, None) if matches.len() == 1 => matches[0],
+                (None, None) => bail!(
+                    "patch hunk is ambiguous (matched {} locations); include more context or an `@@ <symbol>` header:\n{}",
+                    matches.len(),
+                    hunk.old.join("\n")
+                ),
+            }
         };
         // A line that stays keeps its ending, and a new one gets that of the line before it.
         let mut old = lines[at..at + hunk.old.len()].iter();
@@ -452,5 +521,35 @@ mod tests {
             matches!(&ops[0], FileOp::Add { path, content } if path == "n" && content == "hi\n")
         );
         assert!(matches!(&ops[1], FileOp::Delete { path } if path == "o"));
+    }
+
+    #[test]
+    fn structured_patch_respects_context_anchor_and_rejects_ambiguity() {
+        let source = "def a():\n    return 1\n\ndef b():\n    return 1\n";
+        let anchored = "*** Begin Patch\n*** Update File: f.py\n@@ def b():\n-    return 1\n+    return 2\n*** End Patch\n";
+        let ops = parse_structured(anchored).unwrap();
+        let FileOp::Update { hunks, .. } = &ops[0] else {
+            panic!("expected update");
+        };
+        assert_eq!(
+            apply_hunks(source, hunks).unwrap(),
+            "def a():\n    return 1\n\ndef b():\n    return 2\n"
+        );
+
+        let ambiguous = "*** Begin Patch\n*** Update File: f.py\n@@\n-    return 1\n+    return 2\n*** End Patch\n";
+        let ops = parse_structured(ambiguous).unwrap();
+        let FileOp::Update { hunks, .. } = &ops[0] else {
+            panic!("expected update");
+        };
+        let err = apply_hunks(source, hunks).unwrap_err().to_string();
+        assert!(err.contains("ambiguous"), "{err}");
+
+        let missing_anchor = "*** Begin Patch\n*** Update File: f.py\n@@ def missing():\n-    return 1\n+    return 2\n*** End Patch\n";
+        let ops = parse_structured(missing_anchor).unwrap();
+        let FileOp::Update { hunks, .. } = &ops[0] else {
+            panic!("expected update");
+        };
+        let err = apply_hunks(source, hunks).unwrap_err().to_string();
+        assert!(err.contains("anchor"), "{err}");
     }
 }

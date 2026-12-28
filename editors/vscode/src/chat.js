@@ -103,12 +103,23 @@ class Chat extends EventEmitter {
   }
 
   /**
-   * Sends a message, or keeps it for after the running turn. `attached` are files, as
+   * Sends a message, steering the running turn when busy (unless `queue` is set or files are
+   * attached, or an older Kestrel does not support `_kestrel/steer`). `attached` are files, as
    * `{ path }`, parts of files, as `{ path, lines, text }`, and images, as `{ image, type }`.
    */
-  async send(text, attached = []) {
+  async send(text, attached = [], { queue = false } = {}) {
     const message = { text, attached };
     if (this.isBusy) {
+      if (!queue && !this.isAsking && attached.length === 0 && text.trim()) {
+        const res = await this.connection
+          .request("_kestrel/steer", { sessionId: this.id, text })
+          .catch(() => null);
+        if (res?.steered) {
+          this._add({ kind: "user", text, attached: [] });
+          this.emit("state");
+          return;
+        }
+      }
       this.queue.push(message);
       this.emit("state");
       return;
@@ -184,7 +195,7 @@ class Chat extends EventEmitter {
     // Every question has a choice for no answer, which stands for the words.
     if (words && takesOwnWords) optionId = choices.at(-1).id;
     else words = undefined;
-    const answered = isPermission ? undefined : (words ?? choices.find(({ id }) => id === optionId)?.name);
+    const answered = isPermission ? words : (words ?? choices.find(({ id }) => id === optionId)?.name);
     this._change(number, { question: undefined, answered });
     this.emit("state");
     resolve(optionId && { optionId, words });

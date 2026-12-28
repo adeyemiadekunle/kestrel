@@ -251,7 +251,8 @@ fn channel_approval_handler_and_tui_modal_render_cleanly() {
         .join("\n");
     assert!(rendered.contains("allow this?"));
     assert!(rendered.contains("write file src/main.rs"));
-    assert!(rendered.contains("[a] Allow all file changes"));
+    assert!(rendered.contains("2. Allow all file changes in this session"));
+    assert!(rendered.contains("Or type what to do instead"));
 
     // The end of a long command shows after scrolling, and the choices always do.
     let (rtx, _rrx) = mpsc::channel();
@@ -270,7 +271,7 @@ fn channel_approval_handler_and_tui_modal_render_cleanly() {
     let end = draw(&mut app);
     assert!(end.contains("THE-END"));
     for shown in [start, end] {
-        assert!(shown.contains("[y] Allow once") && shown.contains("[n / Esc] Deny"));
-        assert!(shown.contains("[a] Allow this exact command"));
+        assert!(shown.contains("1. Allow once") && shown.contains("4. Deny"));
+        assert!(shown.contains("2. Allow this exact command in this session"));
     }
 }

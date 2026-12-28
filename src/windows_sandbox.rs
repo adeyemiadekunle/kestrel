@@ -648,8 +648,12 @@ pub(crate) fn problem() -> Option<&'static str> {
 /// Keeps the keys of the user from commands, but opens those that the settings allow again.
 fn close_keys(access: &Access) -> Result<()> {
     let private = &access.private;
-    for dir in &private.open {
-        mark_all(dir, MEDIUM, NO_WRITE, false)?;
+    for path in &private.open {
+        if path.is_dir() {
+            mark_all(path, MEDIUM, NO_WRITE, false)?;
+        } else {
+            mark_one(path, MEDIUM, NO_WRITE)?;
+        }
     }
     for dir in &private.folders {
         let is_closed = mark_of(&open_for_mark(dir, true)?) == Some(FOLDER_OF_KEYS);
@@ -671,6 +675,17 @@ fn close_keys(access: &Access) -> Result<()> {
         } else {
             mark_one(path, MEDIUM, NO_WRITE)?;
         }
+    }
+    for file in &private.always_closed_files {
+        close_file(file)?;
+    }
+    for file in private
+        .files
+        .iter()
+        .filter(|f| !private.always_closed_files.contains(f))
+        .chain(&private.used_files)
+    {
+        mark_one(file, KEYS, NO_WRITE | NO_READ)?;
     }
     // First, as this can make one of those files.
     crate::credentials::seal_all();
@@ -732,6 +747,9 @@ pub(crate) fn confined(
         for dir in &access.caches {
             open_to(dir, INSTALLS, false)?;
         }
+    }
+    if level == KEYS {
+        held.extend(access.private.used_files.iter().cloned());
     }
     let shell = shell_for(level)?.join("usr").join("bin");
     let helper = HELPER.get().context("there is no helper")?;

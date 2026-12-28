@@ -133,7 +133,9 @@ function showQuestion() {
   dock.hidden = !question;
   dock.replaceChildren(...(question ? ask(question, number) : []));
   dock.setAttribute("aria-label", question?.title ?? "");
-  input.placeholder = question?.takesOwnWords ? "Or answer in your own words" : "Ask Kestrel…";
+  input.placeholder = question?.takesOwnWords
+    ? (question.isPermission ? "Or say no and what to do instead" : "Or answer in your own words")
+    : "Ask Kestrel…";
   if (hadFocus) input.focus();
   showAction();
 }

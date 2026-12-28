@@ -428,7 +428,9 @@ done
         let dir = TempDir::new().unwrap();
         let root = dir.path().canonicalize().unwrap();
         let mut config = kestrel::config::HarnessConfig::default();
-        config.mcp_servers.push(chatty(None));
+        let mut server_cfg = chatty(None);
+        server_cfg.trusted = true;
+        config.mcp_servers.push(server_cfg);
         let model = server(|before, body, _| {
             if before > 0 {
                 return answered("Done.");

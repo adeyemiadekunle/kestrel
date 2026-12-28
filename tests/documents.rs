@@ -3,7 +3,7 @@
 use kestrel::agent::{AgentConfig, AgentHarness};
 use kestrel::llm::types::ContentPart;
 use kestrel::llm::{ClientOptions, LlmClient};
-use kestrel::policy::{ApprovalDecision, ApprovalHandler, PermissionMode, WorkspacePolicy};
+use kestrel::policy::{ApprovalHandler, PermissionMode, WorkspacePolicy};
 use serde_json::{json, Value};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -245,9 +245,6 @@ impl ApprovalHandler for Answers {
     fn confirm(&self, question: &str) -> bool {
         self.0.lock().unwrap().push(question.into());
         true
-    }
-    fn decide(&self, _: &str) -> ApprovalDecision {
-        ApprovalDecision::AllowOnce
     }
 }
 

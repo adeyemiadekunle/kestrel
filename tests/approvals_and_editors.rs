@@ -32,12 +32,12 @@ impl Answers {
 
 impl ApprovalHandler for Answers {
     fn confirm(&self, summary: &str) -> bool {
-        self.decide(summary) != ApprovalDecision::Deny
+        self.decide(summary).is_allowed()
     }
 
     fn decide(&self, summary: &str) -> ApprovalDecision {
         self.1.lock().unwrap().push(summary.into());
-        self.0
+        self.0.clone()
     }
 }
 
