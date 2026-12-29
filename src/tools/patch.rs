@@ -454,6 +454,16 @@ fn apply_ops(ops: Vec<FileOp>, ctx: &ToolContext) -> Result<String> {
         ctx.checkpoints
             .mark_edited(path, known.map(|text| text.as_bytes()));
     }
+    let mut diag_budget = 10usize;
+    for (path, content) in &staged {
+        if content.is_some() && diag_budget > 0 {
+            if let Some(diag) = ctx.lsp.post_edit_diagnostics(path, diag_budget) {
+                let count = diag.lines().count().saturating_sub(2);
+                diag_budget = diag_budget.saturating_sub(count.max(1));
+                summary.push(diag.trim_start_matches('\n').to_string());
+            }
+        }
+    }
     Ok(summary.join("\n"))
 }
 

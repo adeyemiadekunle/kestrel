@@ -528,9 +528,23 @@ fn mcp_rich_tool_content_and_annotations_never_bypass_external_tool_policy() {
         "readOnlyHint must never bypass interactive approval"
     );
 
-    // In WorkspaceWrite (`5d`), readOnlyHint: true tools run without prompting, while
-    // destructiveHint: true tools always require approval — even when the server is trusted.
+    // In WorkspaceWrite, untrusted MCP servers must still ask for approval even when
+    // self-reporting `readOnlyHint: true`; explicitly trusted servers auto-allow non-destructive
+    // tools while `destructiveHint: true` tools always require approval.
     let ww_deny = test_tool_ctx(ws.path(), PermissionMode::WorkspaceWrite, false);
+    let untrusted_denied = inspect.execute(json!({}), &ww_deny);
+    assert!(
+        untrusted_denied.is_error && untrusted_denied.content.contains("user denied"),
+        "untrusted MCP readOnlyHint tool must ask in workspace-write: {}",
+        untrusted_denied.content
+    );
+    let purge_denied = purge.execute(json!({ "id": "w1" }), &ww_deny);
+    assert!(
+        purge_denied.is_error && purge_denied.content.contains("user denied"),
+        "destructive MCP tool must ask in workspace-write: {}",
+        purge_denied.content
+    );
+    client.set_trusted(true);
     let ok_out = inspect.execute(json!({}), &ww_deny);
     assert!(!ok_out.is_error, "{}", ok_out.content);
     assert!(ok_out.content.contains("Widget status: healthy"));
@@ -540,14 +554,6 @@ fn mcp_rich_tool_content_and_annotations_never_bypass_external_tool_policy() {
         .content
         .contains("[resource_link widget://metrics/live (Live Metrics)]"));
     assert_eq!(ok_out.extra_parts.len(), 1);
-
-    let purge_denied = purge.execute(json!({ "id": "w1" }), &ww_deny);
-    assert!(
-        purge_denied.is_error && purge_denied.content.contains("user denied"),
-        "destructive MCP tool must ask in workspace-write: {}",
-        purge_denied.content
-    );
-    client.set_trusted(true);
     let purge_still_denied = purge.execute(json!({ "id": "w1" }), &ww_deny);
     assert!(
         purge_still_denied.is_error,

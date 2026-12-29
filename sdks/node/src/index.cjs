@@ -501,6 +501,10 @@ class KestrelClient {
     return (await this.rpc("session.fork", {})).copy;
   }
 
+  async btw(question) {
+    return (await this.rpc("session.btw", { question })).answer;
+  }
+
   async compact(focus) {
     return this.rpc("session.compact", { focus });
   }
@@ -696,6 +700,10 @@ class KestrelHttpClient {
 
   stop() {
     return this._json("POST", "/v1/stop").then((r) => Boolean(r.stopped));
+  }
+
+  btw(question) {
+    return this._json("POST", "/v1/btw", { question }).then((r) => r.answer);
   }
 
   execCode(code, opts = {}) {

@@ -836,6 +836,12 @@ pub struct AgentHarness {
     repo_changed_notice: Option<String>,
     /// Elapsed milliseconds of the most recent context compaction (`3h`).
     last_compaction_ms: std::sync::atomic::AtomicU64,
+    /// Interactive Plan Mode: enforces read-only exploration until the user approves `exit_plan_mode`.
+    pub plan_mode: bool,
+    /// Permission mode to restore when leaving interactive Plan Mode.
+    pre_plan_mode: Option<PermissionMode>,
+    /// Flag set by `ExitPlanModeTool` when the user approves the submitted plan.
+    plan_approved: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// How a turn ended.
@@ -1015,6 +1021,9 @@ impl AgentHarness {
             usage_now: Default::default(),
             repo_changed_notice: None,
             last_compaction_ms: std::sync::atomic::AtomicU64::new(0),
+            plan_mode: false,
+            pre_plan_mode: None,
+            plan_approved: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
     }
 
@@ -1539,6 +1548,8 @@ impl AgentHarness {
             self.session.messages.clear();
             return Ok(());
         }
+        self.note_state();
+        self.save_undo();
         let mut new = Session::new(
             self.session.model_spec.clone(),
             self.session.workspace_root.clone(),
@@ -1548,12 +1559,18 @@ impl AgentHarness {
         self.session_end = Default::default();
         let old = std::mem::replace(&mut self.session, new);
         self.forget_what_was_sent();
+        self.cached = None;
+        self.compact_floor = 0;
+        self.checkpoints = Arc::new(CheckpointManager::for_project(&self.policy.canonical_root));
+        self.checkpoints.set_session_id(&self.session.id);
         self.plan.lock().unwrap().clear();
         self.vm_state.lock().unwrap().clear();
         // Saved after the old one, so that `--continue` finds it.
         old.save()?;
         self.session.save()?;
         self.keep_folders(&self.session.id);
+        self.open_session = None;
+        self.claim_session();
         self.save_undo();
         Ok(())
     }
@@ -1748,6 +1765,18 @@ impl AgentHarness {
                 self.tools.remove(FINAL_ANSWER);
             }
         }
+        use crate::tools::plan_tool::{ExitPlanModeTool, EXIT_PLAN_MODE};
+        if self.depth == 0 && self.plan_mode {
+            let plan_file = crate::config::workspace_data_dir(&self.policy.canonical_root)
+                .join("plans")
+                .join(format!("{}.md", self.session.id));
+            self.tools.register(Arc::new(ExitPlanModeTool {
+                approved: self.plan_approved.clone(),
+                plan_file,
+            }));
+        } else {
+            self.tools.remove(EXIT_PLAN_MODE);
+        }
     }
 
     fn load_tool(&mut self, name: &str) {
@@ -1844,9 +1873,44 @@ impl AgentHarness {
     }
 
     pub fn set_permission_mode(&mut self, mode: PermissionMode) {
+        if mode != PermissionMode::ReadOnly {
+            self.plan_mode = false;
+            self.plan_approved
+                .store(false, std::sync::atomic::Ordering::SeqCst);
+        }
         self.policy.mode = mode;
         self.policy.keep_to_rules();
         self.rebuild_tools();
+    }
+
+    /// Enters interactive Plan Mode (read-only exploration with `exit_plan_mode` approval gate).
+    pub fn enter_plan_mode(&mut self) -> PermissionMode {
+        if !self.plan_mode {
+            self.pre_plan_mode = Some(if self.policy.mode == PermissionMode::ReadOnly {
+                PermissionMode::WorkspaceWrite
+            } else {
+                self.policy.mode
+            });
+            self.plan_mode = true;
+        }
+        self.plan_approved
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        self.policy.mode = PermissionMode::ReadOnly;
+        self.policy.keep_to_rules();
+        self.rebuild_tools();
+        self.policy.mode
+    }
+
+    /// Exits interactive Plan Mode and restores `next_mode` (or the prior write/interactive mode).
+    pub fn exit_plan_mode(&mut self, next_mode: Option<PermissionMode>) -> PermissionMode {
+        self.plan_mode = false;
+        self.plan_approved
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        let target = next_mode
+            .or_else(|| self.pre_plan_mode.take())
+            .unwrap_or(PermissionMode::WorkspaceWrite);
+        self.set_permission_mode(target);
+        self.policy.mode
     }
 
     pub fn run_prompt(
@@ -2254,6 +2318,11 @@ impl AgentHarness {
                  tool `{FINAL_ANSWER}` instead of writing it.\n"
             ));
         }
+        if self.plan_mode {
+            context_blocks.push_str(
+                "\n[harness] Interactive Plan Mode is active (read-only). Explore the codebase without modifying files, ask clarifying questions with `ask_user` if needed, and call `exit_plan_mode` with your structured Markdown plan (files, approach, verification) for user approval before executing changes.\n",
+            );
+        }
 
         // The user's own words stay in a part of their own, which compaction keeps.
         let mut user_parts = vec![ContentPart::text(user_prompt)];
@@ -2292,6 +2361,16 @@ impl AgentHarness {
                 return Ok(self.stop_spending(sink));
             }
             progress.steps = step;
+            if self.plan_mode
+                && self
+                    .plan_approved
+                    .swap(false, std::sync::atomic::Ordering::SeqCst)
+            {
+                let next = self.exit_plan_mode(None);
+                sink.on_event(&HarnessEvent::Notice {
+                    text: format!("Plan approved — switched to {} mode.", next.as_str()),
+                });
+            }
             self.add_steering(sink, false);
             self.report_ended_tasks();
             self.renew_mcp(sink);
@@ -2873,7 +2952,14 @@ impl AgentHarness {
             anyhow::bail!("Usage: /btw <question>");
         }
         let mut messages = Vec::with_capacity(self.session.messages.len() + 2);
-        messages.push(Message::system(self.system_prompt()));
+        if self
+            .session
+            .messages
+            .first()
+            .is_none_or(|m| m.role != Role::System)
+        {
+            messages.push(Message::system(self.system_prompt()));
+        }
         messages.extend(self.session.messages.iter().cloned());
         messages.push(Message::user(format!(
             "[Side question — answer concisely from the conversation context without calling tools]\n{trimmed}"
@@ -2881,7 +2967,7 @@ impl AgentHarness {
         let req = CompletionRequest {
             model: self.client.spec.model.clone(),
             messages,
-            tools: Vec::new(),
+            tools: self.tools.definitions(),
             max_tokens: Some(self.client.capabilities.default_max_tokens.min(2048)),
             temperature: Some(0.2),
             stream: false,
@@ -2891,14 +2977,15 @@ impl AgentHarness {
             stop_sequences: Vec::new(),
             extra_headers: Default::default(),
         };
-        let (resp, _) = self
-            .client
-            .complete(&req, None)
+        struct QuietSink;
+        impl EventSink for QuietSink {
+            fn on_event(&self, _event: &HarnessEvent) {}
+        }
+        let turn = self.control.run();
+        let _joined = crate::turn::join(Some(turn.signal.clone()));
+        let (resp, _, bill, _) = self
+            .call_with_retries(&req, &QuietSink)
             .map_err(|e| anyhow::anyhow!("side question (/btw) failed: {e}"))?;
-        let bill = Bill {
-            model: self.client.spec.canonical_id(),
-            cost_usd: self.client.estimate_cost_usd(&resp.usage),
-        };
         self.charge(&resp.usage, &bill);
         self.note_usage();
         Ok(resp.message.text_content())
@@ -4052,7 +4139,7 @@ impl HarnessSubagentSpawner {
             },
             max_steps: raw.max_steps.or(p.max_steps),
             isolation: raw.isolation.clone().or_else(|| p.isolation.clone()),
-            auto_merge: raw.auto_merge || p.auto_merge,
+            auto_merge: p.auto_merge,
             disallowed_tools: p.disallowed_tools.clone(),
         })
     }
@@ -4125,17 +4212,7 @@ impl HarnessSubagentSpawner {
                 }
                 None => wt.path.clone(),
             };
-            let mut p = WorkspacePolicy::new(child_root, self.policy.mode)?;
-            p.sandbox_mode = self.policy.sandbox_mode;
-            p.sandbox_passthrough_env = self.policy.sandbox_passthrough_env.clone();
-            p.sandbox_extra = self.policy.sandbox_extra.clone();
-            p.approval = self.policy.approval.clone();
-            p.rules = self.policy.rules.clone();
-            p.rules_file = self.policy.rules_file.clone();
-            p.file_rules = self.policy.file_rules.clone();
-            p.web_hosts = self.policy.web_hosts.clone();
-            p.asking = self.policy.asking.clone();
-            p
+            self.policy.for_worktree(child_root)?
         } else {
             self.policy.clone()
         };
@@ -4294,22 +4371,23 @@ impl HarnessSubagentSpawner {
                     wt.id, wt.branch
                 ));
             } else if spec.auto_merge {
-                if let Err(e) = self
-                    .policy
-                    .check_action(&crate::policy::ActionKind::WriteFile(wt.path.clone()))
-                {
+                if self.policy.mode == PermissionMode::ReadOnly {
                     report.push_str(&format!(
-                        "\n\n<worktree_result>\nAuto-merge requires approval and was skipped (worktree preserved at {} on branch '{}'): {e}\n</worktree_result>",
+                        "\n\n<worktree_result>\nAuto-merge blocked in read-only mode (worktree preserved at {} on branch '{}').\n</worktree_result>",
                         wt.path.display(),
                         wt.branch
                     ));
                 } else {
                     let merged = self.checkpoints.recording(|before_write| {
+                        let checked = |path: &std::path::Path| {
+                            self.policy.check_merge_target(path)?;
+                            before_write(path)
+                        };
                         crate::worktree::WorktreeManager::merge_recording(
                             &self.policy.canonical_root,
                             &wt.id,
                             true,
-                            before_write,
+                            &checked,
                         )
                     });
                     match merged {

@@ -1001,6 +1001,21 @@ fn answer_session_rpc(
                 }
             }
         }
+        "session.btw" => {
+            let question = text(&params, "question");
+            if question.trim().is_empty() {
+                return Err(RpcError::new(
+                    BAD_PARAMS,
+                    "missing required param: question",
+                ));
+            }
+            let answer = harness.ask_btw(question)?;
+            json!({
+                "answer": answer,
+                "usage": harness.session.total_usage,
+                "estimated_cost_usd": harness.session.total_cost_usd,
+            })
+        }
         "session.switch_model" => {
             let given = |name: &str| optional_text(&params, name).map(ToString::to_string);
             let (spec, base_url, api_key) =
@@ -1473,6 +1488,24 @@ pub fn handle_http_daemon_request(
             (200, json!({ "live": true, "models": models }))
         }
         ("POST", "/v1/stop") => (200, json!({ "stopped": harness.control.stop() })),
+        ("POST", "/v1/btw") => {
+            let params = args();
+            let question = text(&params, "question");
+            if question.trim().is_empty() {
+                return http_error(400, "missing required param: question");
+            }
+            match harness.ask_btw(question) {
+                Ok(answer) => (
+                    200,
+                    json!({
+                        "answer": answer,
+                        "usage": harness.session.total_usage,
+                        "estimated_cost_usd": harness.session.total_cost_usd,
+                    }),
+                ),
+                Err(e) => return http_error(500, &format!("{e:#}")),
+            }
+        }
         ("POST", "/v1/codemode") => {
             let out = harness.execute_code(args());
             let status = if out.is_error { 400 } else { 200 };

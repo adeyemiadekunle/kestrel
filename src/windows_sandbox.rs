@@ -732,8 +732,53 @@ pub(crate) fn confined(
             held.extend(SETTINGS.map(|name| dir.join(name)));
         }
         held.extend(git.links.iter().cloned());
+        let workspace_roots: Vec<&Path> = std::iter::once(root)
+            .chain(access.folders.iter().map(PathBuf::as_path))
+            .collect();
+        let mut hold_with_ancestors = |target: &Path| {
+            held.push(target.to_path_buf());
+            for ancestor in target.ancestors().skip(1) {
+                let inside = workspace_roots
+                    .iter()
+                    .any(|top| ancestor.starts_with(top) && ancestor != *top);
+                if inside {
+                    held.push(ancestor.to_path_buf());
+                } else {
+                    break;
+                }
+            }
+        };
+        for path in &access.left_alone.hidden {
+            if path.exists() {
+                mark_all(path, MEDIUM, NO_READ | NO_WRITE, false)
+                    .with_context(|| format!("the sandbox cannot hide {}", path.display()))?;
+                hold_with_ancestors(path);
+            }
+        }
+        for path in &access.left_alone.read_only {
+            if path.exists() {
+                mark_all(path, MEDIUM, NO_WRITE, false)
+                    .with_context(|| format!("the sandbox cannot protect {}", path.display()))?;
+                hold_with_ancestors(path);
+            }
+        }
+        for top in &workspace_roots {
+            for rel in ["kestrel.toml", ".kestrel/local.toml", ".mcp.json"] {
+                let cfg_path = top.join(rel);
+                if cfg_path.exists() {
+                    mark_all(&cfg_path, MEDIUM, NO_WRITE, false).with_context(|| {
+                        format!("the sandbox cannot protect {}", cfg_path.display())
+                    })?;
+                    held.push(cfg_path);
+                }
+            }
+        }
         held.retain(|path| path.exists());
-        for path in held.iter().filter(|path| !git.protected.contains(path)) {
+        for path in held.iter().filter(|path| {
+            !git.protected.contains(path)
+                && !access.left_alone.hidden.contains(path)
+                && !access.left_alone.read_only.contains(path)
+        }) {
             mark_all(path, MEDIUM, NO_WRITE, false)
                 .with_context(|| format!("the sandbox cannot protect {}", path.display()))?;
         }

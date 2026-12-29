@@ -449,6 +449,39 @@ test("the end of a background command is told, also between messages", async (t)
   assert.match(text, /`sleep 1; exit 3` ended with exit code 3/);
 });
 
+test("Chat.send does not strand a message if the active turn ends while steer is in flight", async () => {
+  let promptCalls = 0;
+  let resolveSteer;
+  const fakeConnection = {
+    on() {},
+    off() {},
+    async request(method, params) {
+      if (method === "_kestrel/steer") {
+        return new Promise((resolve) => {
+          resolveSteer = resolve;
+        });
+      }
+      if (method === "session/prompt") {
+        promptCalls += 1;
+        return { stopReason: "end_turn", prompt: params };
+      }
+      return {};
+    },
+  };
+  const chat = new Chat(fakeConnection, "/tmp", []);
+  chat.id = "sess-1";
+  chat.isBusy = true;
+
+  const pendingSend = chat.send("follow up");
+  // Simulate the running turn ending before `_kestrel/steer` answers `{ steered: false }`.
+  chat._endTurn();
+  resolveSteer({ steered: false });
+  await pendingSend;
+
+  assert.equal(chat.queue.length, 0, "message must not stay stranded in queue when idle");
+  assert.equal(promptCalls, 1, "message should start a new prompt turn immediately");
+});
+
 test("links lead to files of the project and nowhere else", () => {
   const { posix, win32 } = path;
   assert.deepEqual(placeOf("/p", "src/a.js", posix), { file: "/p/src/a.js", name: "src/a.js" });

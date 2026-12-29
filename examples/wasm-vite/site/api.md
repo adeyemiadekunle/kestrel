@@ -42,6 +42,7 @@ A `?` marks what you can leave out.
 | `session.rewind` | `number`: go back to before this message, `keep_files?` (default false: later changes to files are taken back) | `text`, `images`, `restored`, `notes`, `copy` (the session with the conversation as it was, if this one was saved) |
 | `session.fork` | | `copy`: a saved session with the conversation as it is now |
 | `session.compact` | `focus?`: what the summary has to keep | `before`, `after`: the size of the context in tokens. From version 0.11.0 on |
+| `session.btw` | `question` | `answer`, `usage`, `estimated_cost_usd`. Ephemeral side question reusing the cached prefix without changing session history |
 | `session.context` | | `tokens`, `parts`: what fills the context, each with a `name` and `tokens`, `window`, `compact_at`. From version 0.11.0 on |
 | `session.save` | `name?` | `session_id`, `name` |
 | `session.resume` | `session`: its ID or name | `session_id`, `title` |
@@ -181,6 +182,7 @@ Every request needs the header `Authorization: Bearer <token>`, except `/health`
 | `GET /health` | Whether it runs (never blocks while a prompt runs) |
 | `POST /v1/prompt` | `session.prompt`. With the header `Accept: text/event-stream`, it streams each event live as it happens, followed by `done` with the result |
 | `POST /v1/stop` | `session.stop`. Stops an active prompt immediately |
+| `POST /v1/btw` | `session.btw`. Ephemeral side question without changing session history |
 | `POST /v1/codemode` | `codemode.exec` |
 | `GET /v1/models` | `models.list`. With `?live=true`, it asks the providers that you have keys for |
 | `GET /v1/usage` | `usage.report`, such as `?days=7&here=true` |
