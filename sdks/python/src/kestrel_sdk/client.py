@@ -898,8 +898,12 @@ class KestrelClient:
         hides the keys that Kestrel knows."""
         return str(self.rpc("session.export", {})["markdown"])
 
-    def diff(self) -> List[str]:
-        return list(self.rpc("session.diff", {}).get("diffs", []))
+    def diff(self, scope: Optional[str] = None) -> List[str]:
+        params: Dict[str, Any] = {"scope": scope} if scope else {}
+        return list(self.rpc("session.diff", params).get("diffs", []))
+
+    def undo_file(self, path: str) -> List[str]:
+        return list(self.rpc("session.undo_file", {"path": path}).get("restored", []))
 
     def close(self) -> None:
         if self._closed:
@@ -1110,12 +1114,19 @@ class AsyncKestrelClient:
     async def export_markdown(self) -> str:
         return await asyncio.to_thread(self._sync.export_markdown)
 
+    async def diff(self, scope: Optional[str] = None) -> List[str]:
+        return await asyncio.to_thread(self._sync.diff, scope)
+
+    async def undo_file(self, path: str) -> List[str]:
+        return await asyncio.to_thread(self._sync.undo_file, path)
+
     async def stream_prompt(
         self,
         prompt_text: str,
         *,
         expand_commands: bool = True,
         schema: Optional[Dict[str, Any]] = None,
+        images: Optional[List[Dict[str, str]]] = None,
     ) -> AsyncIterator[Dict[str, Any]]:
         self._loop = loop = asyncio.get_running_loop()
         q: "asyncio.Queue[Tuple[str, Any]]" = asyncio.Queue()
@@ -1123,7 +1134,10 @@ class AsyncKestrelClient:
         def worker() -> None:
             try:
                 for item in self._sync.stream_prompt(
-                    prompt_text, expand_commands=expand_commands, schema=schema
+                    prompt_text,
+                    expand_commands=expand_commands,
+                    schema=schema,
+                    images=images,
                 ):
                     loop.call_soon_threadsafe(q.put_nowait, ("item", item))
                 loop.call_soon_threadsafe(q.put_nowait, ("end", None))

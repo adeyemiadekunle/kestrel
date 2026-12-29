@@ -135,7 +135,7 @@ impl WasmHarness {
         context_window: Option<usize>,
         notes: Option<String>,
     ) -> Result<String, JsValue> {
-        let parsed = ModelSpec::parse(spec);
+        let parsed = self.parse_spec(spec);
         let caps = ModelCapabilities::infer(&parsed);
         self.custom_models.retain(|m| m.alias != alias);
         let entry = CustomWasmModel {
@@ -330,7 +330,7 @@ impl WasmHarness {
     ) -> Result<String, JsValue> {
         let mut req: CompletionRequest = serde_json::from_str(request_json)
             .map_err(|e| JsValue::from_str(&format!("invalid CompletionRequest JSON: {e}")))?;
-        let parsed = ModelSpec::parse(spec);
+        let parsed = self.parse_spec(spec);
         // The nearest level that this model has.
         req.thinking_level = req
             .thinking_level

@@ -447,7 +447,9 @@ export class KestrelClient {
    * keys that Kestrel knows.
    */
   exportMarkdown(): Promise<string>;
-  diff(): Promise<string[]>;
+  diff(scope?: "turn" | "session"): Promise<string[]>;
+  /** Reverts only the specified file from its most recent checkpoint. */
+  undoFile(path: string): Promise<string[]>;
   close(): Promise<void>;
 }
 

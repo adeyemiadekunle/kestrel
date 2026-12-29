@@ -565,8 +565,13 @@ class KestrelClient {
     return (await this.rpc("session.export", {})).markdown;
   }
 
-  async diff() {
-    return this.rpc("session.diff", {}).then((r) => r.diffs || []);
+  async diff(scope) {
+    const params = scope ? { scope } : {};
+    return this.rpc("session.diff", params).then((r) => r.diffs || []);
+  }
+
+  async undoFile(path) {
+    return this.rpc("session.undo_file", { path }).then((r) => r.restored || []);
   }
 
   async close() {
