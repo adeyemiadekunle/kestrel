@@ -836,6 +836,12 @@ pub struct AgentHarness {
     repo_changed_notice: Option<String>,
     /// Elapsed milliseconds of the most recent context compaction (`3h`).
     last_compaction_ms: std::sync::atomic::AtomicU64,
+    /// Interactive Plan Mode: enforces read-only exploration until the user approves `exit_plan_mode`.
+    pub plan_mode: bool,
+    /// Permission mode to restore when leaving interactive Plan Mode.
+    pre_plan_mode: Option<PermissionMode>,
+    /// Flag set by `ExitPlanModeTool` when the user approves the submitted plan.
+    plan_approved: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// How a turn ended.
@@ -1015,6 +1021,9 @@ impl AgentHarness {
             usage_now: Default::default(),
             repo_changed_notice: None,
             last_compaction_ms: std::sync::atomic::AtomicU64::new(0),
+            plan_mode: false,
+            pre_plan_mode: None,
+            plan_approved: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
     }
 
@@ -1756,6 +1765,18 @@ impl AgentHarness {
                 self.tools.remove(FINAL_ANSWER);
             }
         }
+        use crate::tools::plan_tool::{ExitPlanModeTool, EXIT_PLAN_MODE};
+        if self.depth == 0 && self.plan_mode {
+            let plan_file = crate::config::workspace_data_dir(&self.policy.canonical_root)
+                .join("plans")
+                .join(format!("{}.md", self.session.id));
+            self.tools.register(Arc::new(ExitPlanModeTool {
+                approved: self.plan_approved.clone(),
+                plan_file,
+            }));
+        } else {
+            self.tools.remove(EXIT_PLAN_MODE);
+        }
     }
 
     fn load_tool(&mut self, name: &str) {
@@ -1852,9 +1873,44 @@ impl AgentHarness {
     }
 
     pub fn set_permission_mode(&mut self, mode: PermissionMode) {
+        if mode != PermissionMode::ReadOnly {
+            self.plan_mode = false;
+            self.plan_approved
+                .store(false, std::sync::atomic::Ordering::SeqCst);
+        }
         self.policy.mode = mode;
         self.policy.keep_to_rules();
         self.rebuild_tools();
+    }
+
+    /// Enters interactive Plan Mode (read-only exploration with `exit_plan_mode` approval gate).
+    pub fn enter_plan_mode(&mut self) -> PermissionMode {
+        if !self.plan_mode {
+            self.pre_plan_mode = Some(if self.policy.mode == PermissionMode::ReadOnly {
+                PermissionMode::WorkspaceWrite
+            } else {
+                self.policy.mode
+            });
+            self.plan_mode = true;
+        }
+        self.plan_approved
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        self.policy.mode = PermissionMode::ReadOnly;
+        self.policy.keep_to_rules();
+        self.rebuild_tools();
+        self.policy.mode
+    }
+
+    /// Exits interactive Plan Mode and restores `next_mode` (or the prior write/interactive mode).
+    pub fn exit_plan_mode(&mut self, next_mode: Option<PermissionMode>) -> PermissionMode {
+        self.plan_mode = false;
+        self.plan_approved
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        let target = next_mode
+            .or_else(|| self.pre_plan_mode.take())
+            .unwrap_or(PermissionMode::WorkspaceWrite);
+        self.set_permission_mode(target);
+        self.policy.mode
     }
 
     pub fn run_prompt(
@@ -2262,6 +2318,11 @@ impl AgentHarness {
                  tool `{FINAL_ANSWER}` instead of writing it.\n"
             ));
         }
+        if self.plan_mode {
+            context_blocks.push_str(
+                "\n[harness] Interactive Plan Mode is active (read-only). Explore the codebase without modifying files, ask clarifying questions with `ask_user` if needed, and call `exit_plan_mode` with your structured Markdown plan (files, approach, verification) for user approval before executing changes.\n",
+            );
+        }
 
         // The user's own words stay in a part of their own, which compaction keeps.
         let mut user_parts = vec![ContentPart::text(user_prompt)];
@@ -2300,6 +2361,16 @@ impl AgentHarness {
                 return Ok(self.stop_spending(sink));
             }
             progress.steps = step;
+            if self.plan_mode
+                && self
+                    .plan_approved
+                    .swap(false, std::sync::atomic::Ordering::SeqCst)
+            {
+                let next = self.exit_plan_mode(None);
+                sink.on_event(&HarnessEvent::Notice {
+                    text: format!("Plan approved — switched to {} mode.", next.as_str()),
+                });
+            }
             self.add_steering(sink, false);
             self.report_ended_tasks();
             self.renew_mcp(sink);

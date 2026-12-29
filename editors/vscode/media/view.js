@@ -6,7 +6,7 @@ const at = (id) => document.getElementById(id);
 const [log, plan, queue, form, input, attached, options, suggestions, action, notice, working, down, place] = [
   "log", "plan", "queue", "form", "input", "attached", "options", "suggestions", "action", "notice", "working", "down", "scroll",
 ].map(at);
-const [context, room, gauge, dock] = ["context", "room", "gauge", "question"].map(at);
+const [context, room, gauge, dock, stopTurn] = ["context", "room", "gauge", "question", "stop-turn"].map(at);
 
 const ICONS = {
   asking: "M8 3.5a4.5 4.5 0 1 0 0 9 4.5 4.5 0 0 0 0-9zM8 6v2.3M8 10.3v.1",
@@ -30,7 +30,7 @@ const HISTORY = 50;
 const LITTLE = 0.15;
 const short = new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 });
 
-let state = { items: 0, commands: [], queue: [], options: [], plan: [], attached: [], isBusy: false };
+let state = { items: 0, hasFolder: true, commands: [], queue: [], options: [], plan: [], attached: [], isBusy: false };
 /** What Kestrel asks, by the number of the step that it is about. */
 const questions = new Map();
 const saved = editor.getState() ?? {};
@@ -232,6 +232,17 @@ function showWorking() {
 function showState() {
   document.body.classList.toggle("busy", state.isBusy);
   notice.hidden = state.items > 0 || state.isBusy;
+  const noFolder = state.hasFolder === false;
+  at("no-folder").hidden = !noFolder;
+  at("notice-ideas").hidden = noFolder;
+  at("notice-tip").hidden = noFolder;
+  at("notice-copy").hidden = noFolder;
+  input.disabled = noFolder;
+  input.placeholder = noFolder
+    ? "Open a folder to chat with Kestrel…"
+    : state.isBusy
+      ? "Enter to steer · Tab to queue…"
+      : "Ask Kestrel…";
   const steps = state.plan.map(({ text, status }) =>
     make("li", {}, make("span", { class: `mark ${status}`, title: STATUS[status] }, icon(status)), make("span", {}, text)),
   );
@@ -332,10 +343,20 @@ function showAction() {
   const hasText = Boolean(input.value.trim());
   const stops = state.isBusy && !hasText;
   action.replaceChildren(icon(stops ? "stop" : "send"));
-  action.title = stops ? "Stop (Escape)" : takesAnswer() ? "Answer with this" : state.isBusy ? "Send this when Kestrel is done" : "Send (Enter)";
+  action.title = stops
+    ? "Stop (Escape)"
+    : takesAnswer()
+      ? "Answer with this"
+      : state.isBusy
+        ? "Steer mid-turn (Enter) · Tab to queue"
+        : "Send (Enter)";
   action.setAttribute("aria-label", action.title);
   action.classList.toggle("stops", stops);
-  action.disabled = !state.isBusy && !hasText;
+  action.disabled = state.hasFolder === false || (!state.isBusy && !hasText);
+  if (stopTurn) {
+    stopTurn.replaceChildren(icon("stop"));
+    stopTurn.hidden = !(state.isBusy && hasText);
+  }
 }
 
 /* The input */
@@ -348,7 +369,7 @@ function fit() {
   suggest();
 }
 
-function submit() {
+function submit(queueForLater = false) {
   const text = input.value.trim();
   if (!text) {
     if (state.isBusy) send("stop");
@@ -363,7 +384,7 @@ function submit() {
   if (said.at(-1) !== text) said.push(text);
   said.splice(0, said.length - HISTORY);
   recalled = said.length;
-  send("send", { text });
+  send("send", { text, queue: Boolean(queueForLater) });
   input.value = "";
   fit();
 }
@@ -433,6 +454,8 @@ document.addEventListener("pointerdown", ({ target }) => {
   if (!context.contains(target) && target !== room) openContext(false);
 });
 
+at("open-folder")?.addEventListener("click", () => send("openFolder"));
+stopTurn?.addEventListener("click", () => send("stop"));
 input.addEventListener("input", () => { chosen = 0; fit(); });
 input.addEventListener("blur", () => { suggestions.hidden = true; });
 input.addEventListener("keydown", (event) => {
@@ -457,10 +480,16 @@ input.addEventListener("keydown", (event) => {
   }
   if (has("Enter")) {
     handled();
-    submit();
+    submit(false);
+  } else if (has("Tab") && state.isBusy && !takesAnswer() && input.value.trim()) {
+    handled();
+    submit(true);
   } else if (has("Escape")) {
     if (!suggestions.hidden) suggestions.hidden = true;
-    else if (state.isBusy) send("stop");
+    else if (questions.size > 0) {
+      const [firstNumber] = questions.keys();
+      send("answer", { number: firstNumber });
+    } else if (state.isBusy) send("stop");
   } else if (has("ArrowUp") && !input.value && !dock.hidden) {
     // Up to the question
     handled();

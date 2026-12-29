@@ -108,8 +108,8 @@ pub const BUILTIN_COMMANDS: &[BuiltinCommand] = &[
     },
     BuiltinCommand {
         name: "plan",
-        description: "Show the current task plan",
-        hint: None,
+        description: "View the plan, or toggle interactive Plan Mode (`/plan on` / `/plan off`)",
+        hint: Some("on | off, or nothing"),
         acp: true,
     },
     BuiltinCommand {
@@ -480,6 +480,7 @@ pub(crate) fn run(
 ) -> Option<Result<String>> {
     let sub = arg.split_whitespace().next();
     Some(match command {
+        "/plan" if !arg.trim().is_empty() => Ok(plan_command(harness, arg)),
         "/plan" | "/diff" | "/tokens" | "/context" | "/usage" | "/tasks" | "/memory" => {
             harness.note_usage();
             let mapped = if command == "/context" {
@@ -518,6 +519,23 @@ pub(crate) fn run(
         "/models" if sub == Some("remove") => remove_model(harness, config, arg),
         _ => return None,
     })
+}
+
+fn plan_command(harness: &mut AgentHarness, arg: &str) -> String {
+    match arg.trim().to_ascii_lowercase().as_str() {
+        "on" | "start" | "enter" => {
+            harness.enter_plan_mode();
+            "Plan Mode enabled (read-only). Explore and call `exit_plan_mode` for approval before editing, or run `/plan off` to exit.".into()
+        }
+        "off" | "exit" | "stop" => {
+            let mode = harness.exit_plan_mode(None);
+            format!("Exited Plan Mode (now in {} mode).", mode.as_str())
+        }
+        _ => {
+            harness.enter_plan_mode();
+            "Plan Mode enabled (read-only). Send your task to draft a plan for approval, or run `/plan off` to exit.".into()
+        }
+    }
 }
 
 pub(crate) fn plan(plan: &[PlanStep]) -> String {

@@ -526,6 +526,8 @@ impl Drop for LspSession {
 pub struct LspManager {
     workspace_root: PathBuf,
     configs: Arc<Vec<LspServerConfig>>,
+    /// Languages explicitly configured in `kestrel.toml` (`[[lsp_servers]]`).
+    custom_languages: Arc<std::collections::HashSet<String>>,
     /// By language, and whether the server can only read.
     sessions: Arc<Mutex<Sessions>>,
     timeout: Duration,
@@ -537,7 +539,9 @@ type Sessions = HashMap<(String, bool), Arc<LspSession>>;
 impl LspManager {
     pub fn new(workspace_root: PathBuf, custom_servers: Vec<LspServerConfig>) -> Self {
         let mut merged = builtin_lsp_servers();
+        let mut custom_languages = std::collections::HashSet::new();
         for mut c in custom_servers {
+            custom_languages.insert(c.language.to_ascii_lowercase());
             if let Some(slot) = merged
                 .iter_mut()
                 .find(|m| m.language.eq_ignore_ascii_case(&c.language))
@@ -553,6 +557,7 @@ impl LspManager {
         Self {
             workspace_root,
             configs: Arc::new(merged),
+            custom_languages: Arc::new(custom_languages),
             sessions: Arc::default(),
             timeout: Duration::from_secs(15),
             policy: None,
@@ -747,6 +752,62 @@ impl LspManager {
             .cloned()
             .unwrap_or_default();
         Ok(format_diagnostics(&items, &uri, &self.workspace_root))
+    }
+
+    /// Best-effort post-edit error diagnostics for `path`, injected automatically into edit tool
+    /// outputs when an LSP server for `path`'s language is already running or explicitly
+    /// configured in `[[lsp_servers]]`. Never fails or spawns unconfigured cold servers.
+    pub fn post_edit_diagnostics(&self, path: &Path, max_items: usize) -> Option<String> {
+        if max_items == 0 {
+            return None;
+        }
+        let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+        let cfg = self
+            .configs
+            .iter()
+            .find(|c| c.extensions.iter().any(|e| e.eq_ignore_ascii_case(&ext)))?;
+        let lang_key = cfg.language.to_ascii_lowercase();
+        let has_active_session = self
+            .sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .any(|((lang, _), sess)| {
+                lang.eq_ignore_ascii_case(&cfg.language) && sess.alive.load(Ordering::SeqCst)
+            });
+        if !has_active_session && !self.custom_languages.contains(&lang_key) {
+            return None;
+        }
+        let val = self.diagnostics(path).ok()?;
+        let arr = val.as_array()?;
+        let errors: Vec<&Value> = arr
+            .iter()
+            .filter(|d| d.get("severity").and_then(|s| s.as_str()) == Some("error"))
+            .collect();
+        if errors.is_empty() {
+            return None;
+        }
+        let shown = errors.len().min(max_items);
+        let rel = path
+            .strip_prefix(&self.workspace_root)
+            .unwrap_or(path)
+            .display();
+        let mut out = format!(
+            "\n[LSP diagnostics for {rel}: {} error(s){}]",
+            errors.len(),
+            if errors.len() > shown {
+                format!(", showing first {shown}")
+            } else {
+                String::new()
+            }
+        );
+        for item in errors.into_iter().take(shown) {
+            let line = item["line"].as_u64().unwrap_or(0);
+            let col = item["col"].as_u64().unwrap_or(0);
+            let msg = item["message"].as_str().unwrap_or("").trim();
+            out.push_str(&format!("\n  line {line}:{col} [error] {msg}"));
+        }
+        Some(out)
     }
 }
 

@@ -120,9 +120,13 @@ class Chat extends EventEmitter {
           return;
         }
       }
-      this.queue.push(message);
-      this.emit("state");
-      return;
+      // If the active turn finished while `_kestrel/steer` was in flight, start a new turn
+      // immediately instead of stranding this message in `this.queue` while idle.
+      if (this.isBusy) {
+        this.queue.push(message);
+        this.emit("state");
+        return;
+      }
     }
     this._add({ kind: "user", text, attached: attached.map(nameOf) });
     if (!this.title) this.title = text.trim().split("\n")[0].slice(0, 80);

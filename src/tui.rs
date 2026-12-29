@@ -360,7 +360,10 @@ const COMMANDS: &[(&str, &str)] = &[
         "/thinking",
         "How much the model thinks: low to max, or default",
     ),
-    ("/plan", "Show the plan of the agent"),
+    (
+        "/plan",
+        "Show the plan, or toggle read-only Plan Mode (`/plan on` / `/plan off`)",
+    ),
     ("/agents", "List the subagents that are set up"),
     (
         "/tasks",

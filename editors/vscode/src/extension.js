@@ -65,7 +65,7 @@ class ChatView {
     this.view?.webview.postMessage(message);
   }
 
-  async receive({ type, text, number, choice, words, target, id, value, image, media }) {
+  async receive({ type, text, queue, number, choice, words, target, id, value, image, media }) {
     switch (type) {
       case "ready":
         this.showAll();
@@ -73,7 +73,10 @@ class ChatView {
         else await this.showEarlier();
         break;
       case "send":
-        await this.send(text);
+        await this.send(text, { queue: Boolean(queue) });
+        break;
+      case "openFolder":
+        await vscode.commands.executeCommand("workbench.action.files.openFolder");
         break;
       case "stop":
         this.stop();
@@ -136,6 +139,7 @@ class ChatView {
     const { items = [], plan = [], options = [], commands = [], queue = [], isBusy = false, context } = this.chat ?? {};
     return {
       items: this.chat ? items.length : Number(Boolean(this.problem)),
+      hasFolder: openFolders().length > 0,
       plan, options, commands, isBusy, context,
       queue: queue.map(({ text }) => text),
       attached: this.attached.map(({ image, lines, path: file }) => {
@@ -205,7 +209,10 @@ class ChatView {
 
   async openNow({ id, title, last, folder }) {
     const cwd = folder ?? this.chat?.cwd ?? (await chooseFolder());
-    if (!cwd) return;
+    if (!cwd) {
+      this.showAll();
+      return;
+    }
     this.leave();
     this.problem = undefined;
     this.showAll();
@@ -345,7 +352,7 @@ class ChatView {
 
   /* What the user does */
 
-  async send(text) {
+  async send(text, { queue = false } = {}) {
     await this.opening;
     if (!this.chat || !this.connection) await this.restart();
     const { chat } = this;
@@ -354,7 +361,7 @@ class ChatView {
       return;
     }
     if (settings().get("saveFiles", true)) await saveFiles(chat);
-    const sent = chat.send(text, this.attached.splice(0));
+    const sent = chat.send(text, this.attached.splice(0), { queue });
     this.showSoon();
     await sent;
     if (this.chat !== chat) return;
@@ -582,8 +589,12 @@ function page(source, style, script) {
         <span class="notice-pill">MIT Open Source</span>
       </div>
       <h2>What should Kestrel do?</h2>
-      <p>Kestrel reads your code, edits files, and runs commands right here. You approve what it may do.</p>
-      <div class="ideas">
+      <p id="notice-copy">Kestrel reads your code, edits files, and runs sandboxed commands in your workspace. Switch to Ask first below to approve every edit and command.</p>
+      <div id="no-folder" hidden>
+        <p>Open a workspace folder to start chatting with Kestrel.</p>
+        <button id="open-folder" type="button">Open Folder…</button>
+      </div>
+      <div id="notice-ideas" class="ideas">
         <button type="button" class="start" data-prompt="Explain this project to me">
           <span class="start-title">Explain this project</span>
           <span class="start-hint">Architecture &amp; entry points</span>
@@ -597,7 +608,7 @@ function page(source, style, script) {
           <span class="start-hint">Check uncommitted diffs</span>
         </button>
       </div>
-      <p class="notice-tip">Type <kbd>/</kbd> for commands, or select code and choose “Add the Selection to the Chat”.</p>
+      <p id="notice-tip" class="notice-tip">Type <kbd>/</kbd> for commands, or select code and choose “Add the Selection to the Chat”.</p>
     </div>
     <div id="log" role="log" aria-label="Chat"></div>
     <div id="working" role="status" hidden>${BIRD}<span>Working</span></div>
@@ -622,6 +633,7 @@ function page(source, style, script) {
       <div class="bar">
         <button id="attach" type="button" class="icon" title="Add files of the project" aria-label="Add files of the project"></button>
         <div id="mode"></div>
+        <button id="stop-turn" type="button" class="icon stops" title="Stop (Escape)" aria-label="Stop (Escape)" hidden></button>
         <button id="action" type="submit"></button>
       </div>
     </div>
