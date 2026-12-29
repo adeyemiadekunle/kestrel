@@ -815,7 +815,8 @@ pub(crate) fn advice(err: &LlmError, client: &LlmClient) -> String {
     }
     if err.is_out_of_credit() {
         return format!(
-            "Your account at {provider} has no credit left. Add some there, {others}. It said"
+            "Your account at {provider} has no credit left. Add some there, {others}, then type \
+             `continue` to resume. It said"
         );
     }
     if err.is_unknown_model() {
@@ -834,6 +835,12 @@ pub(crate) fn advice(err: &LlmError, client: &LlmClient) -> String {
                 "The certificate of {provider} at {base_url} is not trusted here. If your company checks \
                  encrypted traffic, put the path of its certificate into the variable CURL_CA_BUNDLE. \
                  The reason"
+            )
+        }
+        LlmError::RateLimited { .. } => {
+            format!(
+                "You hit a usage or rate limit at {provider}. Wait for it to reset {others}, then \
+                 type `continue` to resume from where it stopped. It said"
             )
         }
         LlmError::Transport(_) if !crate::turn::stopped() && provider != ProviderKind::Command => {
@@ -1386,4 +1393,30 @@ pub(crate) fn resolve_api_key(provider: ProviderKind, base_url: &str) -> Option<
         }
     }
     resolve_project_env_api_key(provider, base_url)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rate_limit_and_credit_advice_tell_user_how_to_continue() {
+        let client = LlmClient::from_spec("openai/gpt-5", ClientOptions::default());
+        let limited = LlmError::RateLimited {
+            message: "rate_limit_exceeded".into(),
+            retry_after_ms: Some(600_000),
+        };
+        let msg = advice(&limited, &client);
+        assert!(msg.contains("usage or rate limit"), "{msg}");
+        assert!(msg.contains("/model"), "{msg}");
+        assert!(msg.contains("continue"), "{msg}");
+
+        let out = LlmError::HttpStatus {
+            status: 402,
+            body: "Your credit balance is too low".into(),
+        };
+        let msg = advice(&out, &client);
+        assert!(msg.contains("no credit left"), "{msg}");
+        assert!(msg.contains("continue"), "{msg}");
+    }
 }
