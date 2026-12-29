@@ -37,6 +37,7 @@ A `?` marks what you can leave out.
 | `session.set_thinking` | `level`: `low`, `medium`, `high`, `xhigh`, `max`, or null for what the settings say | `level`: what the model really gets, `levels`: those it has |
 | `session.diff` | `scope?`: `turn` (default) or `session` | `diffs`: a line for each changed file, `scope` |
 | `session.undo` | | `restored`, `changed_during_commands`, `copies` |
+| `session.undo_file` | `path` | `restored`, `changed_during_commands`, `copies` (reverts a single file from its most recent checkpoint) |
 | `session.redo` | | `restored` |
 | `session.messages` | | `messages`: those of the user, the last one first, each with `number`, `text`, `images` |
 | `session.rewind` | `number`: go back to before this message, `keep_files?` (default false: later changes to files are taken back) | `text`, `images`, `restored`, `notes`, `copy` (the session with the conversation as it was, if this one was saved) |

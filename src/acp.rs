@@ -568,7 +568,7 @@ impl Server {
         Ok(json!({ "sessions": sessions.take(LISTED).collect::<Vec<_>>() }))
     }
 
-    /// Changes the mode or the model. Not during a turn, which has already begun with the old one.
+    /// Changes the mode or the model. Mode switches during a running turn apply on the next step.
     fn set(
         &self,
         params: &Value,
@@ -577,6 +577,29 @@ impl Server {
     ) -> std::result::Result<Arc<Opened>, (i64, String)> {
         let session = self.session(params)?;
         let mut slot = session.harness.lock().unwrap();
+        if option == "mode" && slot.is_none() {
+            let all = [
+                PermissionMode::ReadOnly,
+                PermissionMode::Interactive,
+                PermissionMode::WorkspaceWrite,
+            ];
+            let mode = all
+                .into_iter()
+                .find(|mode| mode.as_str() == value)
+                .ok_or_else(|| (INVALID_PARAMS, format!("there is no mode called `{value}`")))?;
+            let rules = crate::managed::rules();
+            if rules.mode(mode) != mode {
+                return Err((INVALID_PARAMS, rules.refuse(&format!("the mode {value}"))));
+            }
+            session.control.set_mode(mode);
+            let id = session.view.id();
+            self.wire.update(
+                &id,
+                json!({ "sessionUpdate": "current_mode_update", "currentModeId": mode.as_str() }),
+            );
+            drop(slot);
+            return Ok(session);
+        }
         let harness = slot.as_mut().ok_or_else(busy)?;
         let _project = turn::join(Some(turn::StopSignal::for_project(Some(
             &session.view.root,
@@ -792,6 +815,9 @@ impl Server {
             _ => harness.run_prompt(&line, images, &sink),
         };
         let stopped = harness.was_stopped;
+        // Drop any late steering messages that arrived right as the turn ended/stopped so they
+        // never leak into a later unrelated turn.
+        let _ = harness.control.take_unsent();
         view.show_usage(&harness.usage());
         if let Err(e) = harness.session.save() {
             eprintln!("warning: this session could not be saved: {e:#}");

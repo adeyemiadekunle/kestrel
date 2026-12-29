@@ -221,10 +221,10 @@ impl Tool for BashTool {
         }
     }
 
-    fn runs_alongside(&self, args: &Value, ctx: &ToolContext) -> bool {
-        // Questions for approval have to come one at a time.
-        let command = args["command"].as_str().unwrap_or_default();
-        !ctx.policy.may_ask_about(command, args["network"] == true)
+    fn runs_alongside(&self, _args: &Value, _ctx: &ToolContext) -> bool {
+        // Shell commands may mutate workspace files or shared build artifacts, so never run them
+        // concurrently inside Code Mode `parallel()`.
+        false
     }
 
     fn execute(&self, args: Value, ctx: &ToolContext) -> ToolOutput {

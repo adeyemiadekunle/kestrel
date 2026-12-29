@@ -1266,6 +1266,27 @@ impl AgentHarness {
         Ok(undone)
     }
 
+    /// Takes back the most recent turn's changes to a single file (`path`).
+    pub fn undo_file(&mut self, path: &str) -> Result<crate::checkpoint::Undone> {
+        let resolved = self
+            .policy
+            .resolve_workspace_path(path)
+            .unwrap_or_else(|_| self.policy.canonical_root.join(path));
+        let before = self.checkpoints.turns_with_changes();
+        let undone = self.checkpoints.undo_file(&resolved);
+        let now = self.checkpoints.turns_with_changes();
+        self.session.note_changes(&before, &now);
+        self.save_undo();
+        let undone = undone?;
+        if !undone.restored.is_empty() {
+            self.session
+                .undone
+                .push(("undid your changes to".into(), undone.restored.clone()));
+            self.save_step();
+        }
+        Ok(undone)
+    }
+
     /// Does again what [`Self::undo`] took back last, and returns the files.
     pub fn redo(&mut self) -> Result<Vec<std::path::PathBuf>> {
         let files = self.checkpoints.redo();
@@ -1976,7 +1997,19 @@ impl AgentHarness {
                 .is_some_and(|cfg| cfg.pre_compact)
             && self.context_tokens() >= (self.compact_at() * 85) / 100
         {
-            let _ = self.compact_about(0, None);
+            set_status(sink, Activity::Compacting, "");
+            let target = self.compact_at() * 3 / 4;
+            if let Ok((before, after)) = self.compact_about(target, None) {
+                self.compact_floor = after / 4 * 5;
+                self.note_usage();
+                if after < before {
+                    sink.on_event(&HarnessEvent::ContextCompacted {
+                        before_est_tokens: before,
+                        after_est_tokens: after,
+                    });
+                }
+            }
+            set_status(sink, Activity::Idle, "");
         }
         self.note_state();
         sink.on_event(&HarnessEvent::TurnFinished {
