@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-29
+
+### Security
+- **Workspace config, worktree, and sandbox hardening**: protected `kestrel.toml`, `.kestrel/local.toml`, and `.mcp.json` across workspace trust, policy, macOS Seatbelt, Linux `bwrap`, and Windows AppContainer ACLs; enforced Windows `file_rules` hidden/read-only rules; added `cwd`-aware `check_command_in` and `WorkspacePolicy::for_worktree`; gated worktree merges with `check_merge_target`, `diff-tree`, and strict preset `auto_merge`; prevented untrusted MCP servers from auto-approving via `readOnlyHint`; and tightened macOS Seatbelt `mach-lookup` denials, VS Code `places.js` symlink confinement, MCP stdio secret-env scrubbing, plugin `git clone` safety, and Windows `curl` temp-file handling.
+
+### Added
+- **Interactive Plan Mode and automatic post-edit LSP diagnostics**: added first-class read-only Plan Mode (`exit_plan_mode`, `.kestrel/plans/<session>.md`, `/plan [on|off]`) and automatic post-edit LSP diagnostic injection for `write_file`, `edit_file`, and `apply_patch`.
+- **HTTP daemon parity, MCP `roots/list`, `/commit`, and single-file undo**: exposed `POST /v1/steer`, `GET /v1/diff`, `POST /v1/undo`, `POST /v1/redo`, `POST /v1/compact`, and `GET /v1/tasks` on `kestrel serve --http`; added MCP `roots/list` workspace root responses; added `/commit`, `session.undo_file`, top-level `kestrel logout`, SDK `diff(scope)` / `undo_file`, async Python `stream_prompt` image support, and Rust `cargo test` scoring in `kestrel eval`.
+- **Provider usage-limit recovery guidance**: rate-limit and out-of-credit error messages now tell CLI/TUI users to wait for reset or switch models (`/model` / `--model`) and type `continue` to resume seamlessly from where the turn stopped.
+
+### Changed
+- **No default spending limit unless explicitly set**: changed the GitHub Action `max-cost` input default from `5` to empty so Kestrel never imposes a spending limit anywhere unless explicitly configured.
+- **Performance and binary size**: added `.env` parse caching, lightweight subagent `AgentHarness::new_child`, `sha2::Sha256` deduplication, `gpt-6+` vision inference, and WASM `opt-level = "z"` size optimization; added crates.io propagation wait to `publish.yml`.
+
+### Fixed
+- **Core harness, ACP, VS Code, and TUI reliability**: fixed `/btw` across `kestrel-core`, `AgentHarness`, TUI, JSON-RPC/HTTP, and SDKs; fixed `/review`, `clear_conversation`, and GitHub Action `review-comments` diff-hunk filtering; completed OpenAI / ChatGPT OAuth 2.1 PKCE + Codex backend wiring; fixed timed-out `bash` promotion output handoff & checkpoints, DeepSeek historical `reasoning_content` spend, live `apply_settings` reload, daemon connection caps/panic recovery, `ApplyPatchTool` staleness checks, and `CheckpointManager::drop` cleanup; fixed ACP `take_unsent()`, mid-turn `session/set_mode`, workspace trust + `_kestrel/trust_workspace`, Code Mode `atomic` `vm_state` rollback, proactive `pre_compact`, HTTP malformed JSON/loopback validation, WASM `normalize_request`, and TUI live `ctx:N%`, responsive pickers, modal paste/scroll/cursor, and `KeyEventKind::Repeat`.
+
 ## [0.12.1] - 2026-12-28
 
 ### Added

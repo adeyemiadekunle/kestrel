@@ -776,7 +776,7 @@ dependencies = [
 
 [[package]]
 name = "kestrel-code"
-version = "0.12.1"
+version = "0.13.0"
 dependencies = [
  "anyhow",
  "base64",
@@ -806,7 +806,7 @@ dependencies = [
 
 [[package]]
 name = "kestrel-code-core"
-version = "0.12.1"
+version = "0.13.0"
 dependencies = [
  "anyhow",
  "lopdf",
@@ -818,7 +818,7 @@ dependencies = [
 
 [[package]]
 name = "kestrel-sdk"
-version = "0.12.1"
+version = "0.13.0"
 dependencies = [
  "anyhow",
  "kestrel-code",
@@ -830,7 +830,7 @@ dependencies = [
 
 [[package]]
 name = "kestrel-wasm"
-version = "0.12.1"
+version = "0.13.0"
 dependencies = [
  "anyhow",
  "js-sys",
