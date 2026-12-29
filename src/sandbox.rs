@@ -935,6 +935,11 @@ fn seatbelt_profile(root: &Path, access: &Access) -> String {
     } else {
         "(deny network*)"
     };
+    let deny_nsurlsession = if access.network {
+        ""
+    } else {
+        "\n(deny mach-lookup (global-name \"com.apple.nsurlsessiond\"))"
+    };
     format!(
         "(version 1)\n\
          (deny default)\n\
@@ -946,7 +951,18 @@ fn seatbelt_profile(root: &Path, access: &Access) -> String {
          (allow mach-lookup)\n\
          (allow ipc-posix-sem)\n\
          (allow ipc-posix-shm* (ipc-posix-name-regex #\"^/(psm_|__KMP_REGISTERED_LIB_)\"))\n\
-         (deny mach-lookup (global-name \"com.apple.pasteboard.1\"))\n\
+         (deny mach-lookup\n\
+           (global-name \"com.apple.pasteboard.1\")\n\
+           (global-name \"com.apple.coreservices.appleevents\")\n\
+           (global-name \"com.apple.coreservices.launchservicesd\")\n\
+           (global-name \"com.apple.coreservices.quarantine-resolver\")\n\
+           (global-name \"com.apple.lsd.mapdb\")\n\
+           (global-name \"com.apple.lsd.modifydb\")\n\
+           (global-name \"com.apple.lsd.open\")\n\
+           (global-name \"com.apple.lsd.openurl\")\n\
+           (global-name \"com.apple.windowserver.active\")\n\
+           (global-name \"com.apple.distributed_notifications@Uv3\")\n\
+           (global-name \"com.apple.xpc.launchd.user\")){deny_nsurlsession}\n\
          {keychain}\
          (allow file-read*)\n\
          {hidden}\

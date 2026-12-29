@@ -1027,6 +1027,95 @@ impl AgentHarness {
         }
     }
 
+    /// Lightweight child harness constructor for subagents that clones the parent's already-loaded
+    /// managers (`skills`, `plugins`, `commands`, `memory`, `tasks`, `hooks`, `audit`) instead of
+    /// cold-discovering from disk on every subagent spawn.
+    #[allow(clippy::too_many_arguments)]
+    fn new_child(
+        router: ModelRouter,
+        mut policy: WorkspacePolicy,
+        config: AgentConfig,
+        checkpoints: Arc<CheckpointManager>,
+        lsp: Arc<crate::intel::lsp::LspManager>,
+        memory: Arc<MemoryStore>,
+        skills: Arc<crate::skills::SkillManager>,
+        plugins: Arc<crate::plugins::PluginManager>,
+        commands: Arc<crate::commands::CommandRegistry>,
+        tasks: Arc<crate::tasks::BackgroundTaskManager>,
+        hooks: Arc<crate::hooks::HookRunner>,
+        audit: Arc<crate::hooks::AuditLogger>,
+        tools: ToolRegistry,
+        catalog: Arc<ToolCatalog>,
+    ) -> Self {
+        policy.keep_to_rules();
+        let notes = std::mem::take(&mut policy.notes);
+        let client = router.executor.clone();
+        let control = TurnControl::default();
+        control.set_project(policy.canonical_root.clone());
+        let session = Session::new(client.spec.canonical_id(), policy.workspace_root.clone());
+        let usual_thinking = (config.thinking_level, config.thinking_budget_tokens);
+        Self {
+            client,
+            router,
+            policy,
+            checkpoints,
+            tools,
+            catalog,
+            extra_deferred_tools: Vec::new(),
+            browser: Arc::default(),
+            waiting_tools: Vec::new(),
+            mcp_clients: Vec::new(),
+            mcp_news: Vec::new(),
+            session,
+            config,
+            plan: Arc::new(Mutex::new(Vec::new())),
+            vm_state: Arc::new(Mutex::new(BTreeMap::new())),
+            memory,
+            skills,
+            plugins,
+            commands,
+            lsp,
+            tasks,
+            hooks,
+            audit,
+            subagent_presets: Vec::new(),
+            folders: Default::default(),
+            subagent_usage: Default::default(),
+            by_model: Default::default(),
+            usage_dir: None,
+            suggestions: Default::default(),
+            reports: Default::default(),
+            budget: None,
+            harness_config: None,
+            depth: 0,
+            session_end: Default::default(),
+            activated_skills: std::collections::HashSet::new(),
+            skill_index_sent: false,
+            subagent_index_sent: false,
+            token_ratio: None,
+            cached: None,
+            compact_floor: 0,
+            control,
+            was_stopped: false,
+            answer: None,
+            answer_tool: None,
+            outcome: TurnOutcome::default(),
+            notes,
+            save_each_step: false,
+            undo_dir: None,
+            folder_store: None,
+            session_folders: Vec::new(),
+            usual_thinking,
+            open_session: None,
+            usage_now: Default::default(),
+            repo_changed_notice: None,
+            last_compaction_ms: std::sync::atomic::AtomicU64::new(0),
+            plan_mode: false,
+            pre_plan_mode: None,
+            plan_approved: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        }
+    }
+
     /// Tells the user what they should know about and did not ask for.
     fn report_news(&self, sink: &dyn EventSink) {
         // What a subagent saves is told by the agent that started it.
@@ -3744,6 +3833,8 @@ impl AgentHarness {
                 checkpoints: self.checkpoints.clone(),
                 memory: self.memory.clone(),
                 skills: self.skills.clone(),
+                plugins: self.plugins.clone(),
+                commands: self.commands.clone(),
                 lsp: self.lsp.clone(),
                 tasks: self.tasks.clone(),
                 hooks: self.hooks.clone(),
@@ -4109,6 +4200,8 @@ struct HarnessSubagentSpawner {
     memory: Arc<MemoryStore>,
     lsp: Arc<crate::intel::lsp::LspManager>,
     skills: Arc<crate::skills::SkillManager>,
+    plugins: Arc<crate::plugins::PluginManager>,
+    commands: Arc<crate::commands::CommandRegistry>,
     tasks: Arc<crate::tasks::BackgroundTaskManager>,
     hooks: Arc<crate::hooks::HookRunner>,
     audit: Arc<crate::hooks::AuditLogger>,
@@ -4308,38 +4401,55 @@ impl HarnessSubagentSpawner {
             None => self.fallbacks.clone(),
         };
         let router = ModelRouter::new(child_client).with_fallbacks(fallbacks);
-        let mut child = AgentHarness::with_router(router, child_policy, child_cfg);
-        if created_worktree.is_none() {
-            child.checkpoints = self.checkpoints.clone();
-            child.lsp = self.lsp.clone();
+        let child_checkpoints = if created_worktree.is_none() {
+            self.checkpoints.clone()
+        } else {
+            Arc::new(CheckpointManager::for_project(&child_policy.canonical_root))
+        };
+        let child_lsp = if created_worktree.is_none() {
+            self.lsp.clone()
         } else if let Some(ref hcfg) = self.harness_config {
-            if !hcfg.lsp_servers.is_empty() {
-                child.lsp = Arc::new(crate::intel::lsp::LspManager::new(
-                    child.policy.canonical_root.clone(),
-                    hcfg.lsp_servers.clone(),
-                ));
-            }
+            Arc::new(crate::intel::lsp::LspManager::new(
+                child_policy.canonical_root.clone(),
+                hcfg.lsp_servers.clone(),
+            ))
+        } else {
+            Arc::new(crate::intel::lsp::LspManager::new(
+                child_policy.canonical_root.clone(),
+                Vec::new(),
+            ))
+        };
+        let (t, c) = ToolRegistry::with_catalog_chosen(
+            is_explore,
+            next_depth < child_cfg.max_subagent_depth && !is_explore,
+            usable_with(&self.extra_deferred_tools, &router.executor),
+            &spec.allowed_tools,
+            &spec.disallowed_tools,
+        );
+        let mut child = AgentHarness::new_child(
+            router,
+            child_policy,
+            child_cfg,
+            child_checkpoints,
+            child_lsp,
+            self.memory.clone(),
+            self.skills.clone(),
+            self.plugins.clone(),
+            self.commands.clone(),
+            self.tasks.clone(),
+            self.hooks.clone(),
+            self.audit.clone(),
+            t,
+            c,
+        );
+        if created_worktree.is_some() {
+            child.checkpoints.set_session_id(&child.session.id);
         }
-        child.memory = self.memory.clone();
-        child.skills = self.skills.clone();
-        child.tasks = self.tasks.clone();
-        child.hooks = self.hooks.clone();
-        child.audit = self.audit.clone();
         child.subagent_presets = self.presets.clone();
         child.harness_config = self.harness_config.clone();
         child.depth = next_depth;
         child.budget = self.budget.clone();
         child.extra_deferred_tools = self.extra_deferred_tools.clone();
-
-        let (t, c) = ToolRegistry::with_catalog_chosen(
-            is_explore,
-            next_depth < child.config.max_subagent_depth && !is_explore,
-            usable_with(&self.extra_deferred_tools, &child.client),
-            &spec.allowed_tools,
-            &spec.disallowed_tools,
-        );
-        child.tools = t;
-        child.catalog = c;
 
         static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let role = spec.role.as_deref().or(spec.preset.as_deref());
