@@ -283,10 +283,11 @@ done"#
         let mut run = agent(server(&asks(), None), &[], Duration::ZERO);
         let answer = run.turn(&[("local__deploy", json!({}))]);
         assert!(answer.contains("'action':'cancel'"), "{answer}");
-        // Other requests of a server are answered too.
+        // Other requests of a server are answered too: ping, roots/list, and unknown methods.
         let other = r#"echo '{"jsonrpc":"2.0","id":"p","method":"ping"}'; read -r a
     echo '{"jsonrpc":"2.0","id":"q","method":"roots/list"}'; read -r b
-    all=$(printf '%s %s' "$a" "$b" | tr '"' "'")
+    echo '{"jsonrpc":"2.0","id":"u","method":"unknown/method"}'; read -r c
+    all=$(printf '%s %s %s' "$a" "$b" "$c" | tr '"' "'")
     echo '{"jsonrpc":"2.0","id":'$id',"result":{"content":[{"type":"text","text":"'"$all"'"}]}}'"#;
         let mut run = agent(server(other, None), &[], Duration::ZERO);
         let answer = run.turn(&[("local__deploy", json!({}))]);
@@ -294,7 +295,16 @@ done"#
             answer.contains("'id':'p'") && answer.contains("'result':{}"),
             "{answer}"
         );
-        assert!(answer.contains("-32601"), "{answer}");
+        assert!(
+            answer.contains("'id':'q'")
+                && answer.contains("'roots':")
+                && answer.contains("file://"),
+            "{answer}"
+        );
+        assert!(
+            answer.contains("'id':'u'") && answer.contains("-32601"),
+            "{answer}"
+        );
     }
 
     #[test]

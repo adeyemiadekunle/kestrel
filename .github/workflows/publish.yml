@@ -148,6 +148,12 @@ jobs:
               echo "$crate $VERSION is there already"
             else
               cargo publish -p "$crate" --locked --no-verify
+              for _ in $(seq 1 18); do
+                if [ "$(../tools/scripts/is-published.sh crates.io "$crate" "$VERSION")" = yes ]; then
+                  break
+                fi
+                sleep 5
+              done
             fi
           done
 

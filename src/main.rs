@@ -137,6 +137,9 @@ fn main() -> Result<()> {
                 *no_browser,
             );
         }
+        Some(Commands::Logout { provider }) => {
+            return kestrel::auth::logout(provider, cli.base_url.as_deref());
+        }
         Some(Commands::Auth { action }) => {
             if cli.api_key.is_some() {
                 anyhow::bail!("don't pass the key as an argument, where other programs can see it; type it at the prompt or pipe it in");

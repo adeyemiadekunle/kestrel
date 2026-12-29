@@ -8,6 +8,7 @@ use crate::policy::{visible, ApprovalHandler, Question};
 use crate::turn::StopSignal;
 use kestrel_core::schema;
 use serde_json::{json, Map, Value};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -41,6 +42,8 @@ pub(super) struct Inbox {
     open: AtomicUsize,
     /// What the model should know about questions that could not be asked.
     notes: Mutex<Vec<String>>,
+    /// Workspace and added folders exposed via MCP `roots/list`.
+    roots: Mutex<Vec<PathBuf>>,
     pub tools_changed: AtomicBool,
     pub prompts_changed: AtomicBool,
 }
@@ -72,9 +75,17 @@ impl Inbox {
         })
     }
 
+    /// Updates the workspace roots advertised via `roots/list`.
+    pub fn set_roots(&self, roots: Vec<PathBuf>) {
+        *self.roots.lock().unwrap_or_else(|e| e.into_inner()) = roots;
+    }
+
     /// What Kestrel can do for the server.
     pub fn capabilities(&self) -> Value {
-        let mut all = json!({ "extensions": { super::SKILLS_EXTENSION: {} } });
+        let mut all = json!({
+            "extensions": { super::SKILLS_EXTENSION: {} },
+            "roots": { "listChanged": false },
+        });
         if self.may_ask {
             all["elicitation"] = json!({ "form": {}, "url": {} });
         }
@@ -115,6 +126,22 @@ impl Inbox {
         let method = request["method"].as_str().unwrap_or_default();
         let result = match method {
             "ping" => Ok(json!({})),
+            "roots/list" => {
+                let roots: Vec<Value> = self
+                    .roots
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .iter()
+                    .map(|path| {
+                        let name = path
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or_default();
+                        json!({ "uri": path_to_file_uri(path), "name": name })
+                    })
+                    .collect();
+                Ok(json!({ "roots": roots }))
+            }
             ELICIT if self.may_ask => {
                 let _open = Open(&self.open);
                 match self.open.fetch_add(1, Ordering::AcqRel) < MAX_OPEN {
@@ -535,6 +562,26 @@ impl Field {
             _ => json!(answer),
         }
     }
+}
+
+/// Converts a filesystem path into a standards-compliant `file://` URI for MCP `roots/list`.
+fn path_to_file_uri(path: &Path) -> String {
+    let raw = path.to_string_lossy().replace('\\', "/");
+    let mut encoded = String::with_capacity(raw.len() + 8);
+    encoded.push_str("file://");
+    if !raw.starts_with('/') {
+        encoded.push('/');
+    }
+    for byte in raw.as_bytes() {
+        let keep =
+            byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'-' | b'_' | b'.' | b'~' | b':');
+        if keep {
+            encoded.push(*byte as char);
+        } else {
+            encoded.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    encoded
 }
 
 #[cfg(test)]
