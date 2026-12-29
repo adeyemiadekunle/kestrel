@@ -296,7 +296,9 @@ done"#
             "{answer}"
         );
         assert!(
-            answer.contains("'id':'q'") && answer.contains("'roots':") && answer.contains("file://"),
+            answer.contains("'id':'q'")
+                && answer.contains("'roots':")
+                && answer.contains("file://"),
             "{answer}"
         );
         assert!(
