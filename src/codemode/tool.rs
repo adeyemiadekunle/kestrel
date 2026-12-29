@@ -43,7 +43,7 @@ impl Tool for CodeExecuteTool {
 
         let limits = VmLimits::default();
         let max_output_bytes = limits.max_output_bytes;
-        let saved_vm_state = if dry_run {
+        let saved_vm_state = if use_savepoint {
             Some(ctx.vm_state.lock().unwrap().clone())
         } else {
             None
@@ -114,6 +114,9 @@ impl Tool for CodeExecuteTool {
             }
             Err(err) => {
                 let rollback_note = if use_savepoint {
+                    if let Some(prev_state) = saved_vm_state {
+                        *ctx.vm_state.lock().unwrap() = prev_state;
+                    }
                     match ctx.checkpoints.roll_back() {
                         Ok(rolled) => {
                             let copies = copies_of(&rolled).map(|note| format!("\n{note}"));

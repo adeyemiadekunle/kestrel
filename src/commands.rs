@@ -689,5 +689,15 @@ pub fn builtin_starter_commands() -> Vec<SlashCommand> {
             arguments: Vec::new(),
             mcp_prompt: None,
         },
+        SlashCommand {
+            name: "commit".into(),
+            description: "Inspect changes, stage relevant files, and create a clean git commit".into(),
+            template: "Inspect `git status` and `git diff` (and `git diff --staged`). Review all changes for stray debug code, secrets, or unrelated edits. Stage only the intended files and create a clear, concise commit following the repository's commit style. Do not push unless explicitly requested.\n\
+                       Instructions (optional): $ARGUMENTS".into(),
+            source: CommandSource::Builtin,
+            path: None,
+            arguments: Vec::new(),
+            mcp_prompt: None,
+        },
     ]
 }
