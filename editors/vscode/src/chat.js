@@ -80,7 +80,28 @@ class Chat extends EventEmitter {
 
   _open({ configOptions, _meta }) {
     this.suggestionModel = _meta?.kestrel?.suggestionModel;
+    this.untrustedSettings = Array.isArray(_meta?.kestrel?.untrustedSettings)
+      ? _meta.kestrel.untrustedSettings
+      : [];
+    this.startupNotes = Array.isArray(_meta?.kestrel?.notes) ? _meta.kestrel.notes : [];
+    for (const note of this.startupNotes) {
+      if (typeof note === "string" && note.trim()) this._add({ kind: "note", text: note });
+    }
+    if (this.untrustedSettings.length > 0) {
+      this._add({
+        kind: "note",
+        text: `Ignored untrusted workspace settings (${this.untrustedSettings.join(", ")}). Run \`kestrel trust\` to enable them.`,
+      });
+    }
     this._setOptions(configOptions);
+  }
+
+  /** Marks this workspace as trusted and reloads its workspace settings. */
+  async trustWorkspace() {
+    const res = await this.connection.request("_kestrel/trust_workspace", { sessionId: this.id });
+    this.untrustedSettings = res?.untrustedSettings ?? [];
+    this.emit("state");
+    return res;
   }
 
   /** Text for the cursor, as `{ path, before, after, others }`. It is no part of the chat. */
@@ -120,9 +141,13 @@ class Chat extends EventEmitter {
           return;
         }
       }
-      this.queue.push(message);
-      this.emit("state");
-      return;
+      // If the active turn finished while `_kestrel/steer` was in flight, start a new turn
+      // immediately instead of stranding this message in `this.queue` while idle.
+      if (this.isBusy) {
+        this.queue.push(message);
+        this.emit("state");
+        return;
+      }
     }
     this._add({ kind: "user", text, attached: attached.map(nameOf) });
     if (!this.title) this.title = text.trim().split("\n")[0].slice(0, 80);

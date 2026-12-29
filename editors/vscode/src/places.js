@@ -10,12 +10,39 @@ const nodePath = require("node:path");
  */
 function placeOf(cwd, target, path = nodePath) {
   // Kestrel names files by the real folder, also if the project was opened through a link.
-  for (const root of new Set([cwd, realFolder(cwd)])) {
-    const name = path.relative(root, path.resolve(root, target));
+  const realCwd = path === nodePath ? realFolder(cwd) : cwd;
+  for (const root of new Set([cwd, realCwd])) {
+    const resolved = path.resolve(root, target);
+    const name = path.relative(root, resolved);
     const isOutside = !name || name === ".." || name.startsWith(`..${path.sep}`) || path.isAbsolute(name);
-    if (!isOutside) return { file: path.resolve(cwd, name), name };
+    if (!isOutside) {
+      if (path === nodePath) {
+        const realTarget = realPathOrParent(resolved, path);
+        const realRel = path.relative(realCwd, realTarget);
+        const realOutside =
+          realRel === ".." || realRel.startsWith(`..${path.sep}`) || path.isAbsolute(realRel);
+        if (realOutside) return undefined;
+      }
+      return { file: path.resolve(cwd, name), name };
+    }
   }
   return undefined;
+}
+
+function realPathOrParent(target, path) {
+  let cursor = target;
+  const tail = [];
+  while (true) {
+    try {
+      const real = fs.realpathSync.native(cursor);
+      return tail.length ? path.join(real, ...tail.reverse()) : real;
+    } catch {
+      const parent = path.dirname(cursor);
+      if (parent === cursor) return target;
+      tail.push(path.basename(cursor));
+      cursor = parent;
+    }
+  }
 }
 
 /** The same for a chat, which can work in more than one folder. */

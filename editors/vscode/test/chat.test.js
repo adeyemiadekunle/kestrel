@@ -449,6 +449,39 @@ test("the end of a background command is told, also between messages", async (t)
   assert.match(text, /`sleep 1; exit 3` ended with exit code 3/);
 });
 
+test("Chat.send does not strand a message if the active turn ends while steer is in flight", async () => {
+  let promptCalls = 0;
+  let resolveSteer;
+  const fakeConnection = {
+    on() {},
+    off() {},
+    async request(method, params) {
+      if (method === "_kestrel/steer") {
+        return new Promise((resolve) => {
+          resolveSteer = resolve;
+        });
+      }
+      if (method === "session/prompt") {
+        promptCalls += 1;
+        return { stopReason: "end_turn", prompt: params };
+      }
+      return {};
+    },
+  };
+  const chat = new Chat(fakeConnection, "/tmp", []);
+  chat.id = "sess-1";
+  chat.isBusy = true;
+
+  const pendingSend = chat.send("follow up");
+  // Simulate the running turn ending before `_kestrel/steer` answers `{ steered: false }`.
+  chat._endTurn();
+  resolveSteer({ steered: false });
+  await pendingSend;
+
+  assert.equal(chat.queue.length, 0, "message must not stay stranded in queue when idle");
+  assert.equal(promptCalls, 1, "message should start a new prompt turn immediately");
+});
+
 test("links lead to files of the project and nowhere else", () => {
   const { posix, win32 } = path;
   assert.deepEqual(placeOf("/p", "src/a.js", posix), { file: "/p/src/a.js", name: "src/a.js" });
@@ -460,6 +493,20 @@ test("links lead to files of the project and nowhere else", () => {
   assert.deepEqual(readLink("src/a%20b.js:12"), { path: "src/a b.js", line: 12 });
   assert.deepEqual(readLink("src/a.js#L3-L9"), { path: "src/a.js", line: 3 });
   assert.deepEqual(readLink("100%.txt"), { path: "100%.txt", line: undefined });
+
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), "kestrel-place-out-"));
+  const inside = fs.mkdtempSync(path.join(os.tmpdir(), "kestrel-place-in-"));
+  try {
+    const secret = path.join(outside, "secret.txt");
+    fs.writeFileSync(secret, "top-secret");
+    fs.symlinkSync(secret, path.join(inside, "escape.txt"));
+    fs.writeFileSync(path.join(inside, "ok.txt"), "safe");
+    assert.equal(placeOf(inside, "escape.txt"), undefined, "symlink escaping workspace must be rejected");
+    assert.equal(placeOf(inside, "ok.txt")?.name, "ok.txt");
+  } finally {
+    fs.rmSync(inside, { recursive: true, force: true });
+    fs.rmSync(outside, { recursive: true, force: true });
+  }
 });
 
 test("a change is shown with the lines around it", () => {

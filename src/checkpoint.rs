@@ -165,6 +165,18 @@ fn content_hash(bytes: &[u8]) -> u64 {
     hasher.finish()
 }
 
+impl Drop for CheckpointManager {
+    fn drop(&mut self) {
+        let sid = self.session_id.lock().unwrap_or_else(|e| e.into_inner());
+        if !sid.is_empty() {
+            active_session_edits()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .retain(|_, (owner, _)| owner != sid.as_str());
+        }
+    }
+}
+
 impl CheckpointManager {
     pub fn new() -> Self {
         Self::default()
@@ -172,10 +184,9 @@ impl CheckpointManager {
 
     /// The same, for a project in whose data folder copies can be kept.
     pub(crate) fn for_project(root: &Path) -> Self {
-        Self {
-            root: Mutex::new(Some(root.to_path_buf())),
-            ..Self::default()
-        }
+        let mgr = Self::default();
+        *mgr.root.lock().unwrap() = Some(root.to_path_buf());
+        mgr
     }
 
     /// Associates this checkpoint manager with a session ID so concurrent sessions in the same
@@ -336,7 +347,7 @@ impl CheckpointManager {
         written
             .into_inner()
             .iter()
-            .for_each(|p| self.note_left_as(p));
+            .for_each(|p| self.mark_edited(p, None));
         out
     }
 
@@ -836,6 +847,71 @@ impl CheckpointManager {
             return Vec::new();
         };
         format_line_diffs(&turn.snapshots)
+    }
+
+    /// Reverts only the specified file back to its snapshot in the most recent turn that touched it.
+    pub fn undo_file(&self, target: &Path) -> Result<Undone> {
+        self.invalidate_state_cache();
+        let target_canon = target.canonical().unwrap_or_else(|_| target.to_path_buf());
+        let mut guard = self.turns.lock().unwrap();
+        let found = guard.iter().enumerate().rev().find_map(|(idx, turn)| {
+            turn.snapshots
+                .keys()
+                .find(|p| {
+                    *p == target
+                        || *p == &target_canon
+                        || p.canonical().is_ok_and(|c| c == target_canon)
+                })
+                .cloned()
+                .map(|key| (idx, key))
+        });
+        let Some((idx, key)) = found else {
+            return Ok(Undone::default());
+        };
+        let snap = match guard[idx].snapshots.remove(&key) {
+            Some(s) => s,
+            None => return Ok(Undone::default()),
+        };
+        let turn_index = guard[idx].turn_index;
+        let during = guard[idx].during_commands.clone();
+        if let Some(hash) = guard[idx].changed_by_others(&snap) {
+            guard[idx].kept_once.insert(key.clone(), hash);
+            guard[idx].snapshots.insert(key.clone(), snap);
+            bail!(
+                "{} was changed after that turn, so it was left as it is (undo again to restore it anyway)",
+                key.display()
+            );
+        }
+        let mut single = BTreeMap::new();
+        single.insert(key.clone(), snap);
+        let asked_twice = guard[idx].kept_once.contains_key(&key);
+        let mut maybe_users = BTreeSet::new();
+        if during.contains(&key) || asked_twice {
+            maybe_users.insert(key.clone());
+        }
+        let (mut undone, mut redo, failed) = self.restore_keeping(single, &maybe_users);
+        undone.during_commands.retain(|path| during.contains(path));
+        if !failed.is_empty() {
+            for (s, _) in &failed {
+                guard[idx].snapshots.insert(s.path.clone(), s.clone());
+            }
+            bail!("{}", describe_failures(&failed));
+        }
+        self.is_unsaved.store(true, Ordering::Relaxed);
+        if !redo.held.is_empty() {
+            redo.turn.turn_index = turn_index;
+            redo.turn.during_commands = during;
+            self.undone.lock().unwrap().push(redo);
+        }
+        if !guard[idx].did_something() {
+            guard.remove(idx);
+        }
+        drop(guard);
+        self.unchecked
+            .lock()
+            .unwrap()
+            .retain(|path| !undone.restored.contains(path));
+        Ok(undone)
     }
 
     /// Reverts the most recent turn that modified files, returning restored paths. Fails, after

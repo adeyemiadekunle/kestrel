@@ -335,6 +335,10 @@ const COMMANDS: &[(&str, &str)] = &[
     ("/undo", "Take back the file changes of the last turn"),
     ("/redo", "Bring back what was undone last"),
     (
+        "/btw",
+        "Ask a quick side question without changing the conversation",
+    ),
+    (
         "/compact",
         "Shorten the conversation for the model: /compact <what to keep>",
     ),
@@ -356,7 +360,10 @@ const COMMANDS: &[(&str, &str)] = &[
         "/thinking",
         "How much the model thinks: low to max, or default",
     ),
-    ("/plan", "Show the plan of the agent"),
+    (
+        "/plan",
+        "Show the plan, or toggle read-only Plan Mode (`/plan on` / `/plan off`)",
+    ),
     ("/agents", "List the subagents that are set up"),
     (
         "/tasks",
@@ -1839,6 +1846,28 @@ impl TuiApp {
         } else {
             " [IDLE]".to_string()
         };
+        let live_usage = self.watch.usage();
+        let ctx_span = if live_usage.window > 0 {
+            let denom = if live_usage.compact_at > 0 {
+                live_usage.compact_at
+            } else {
+                live_usage.window
+            };
+            let pct = ((live_usage.context as u128 * 100) / (denom as u128)).min(100);
+            let color = if pct >= 90 {
+                Color::Red
+            } else if pct >= 70 {
+                Color::Yellow
+            } else {
+                Color::Green
+            };
+            Some(Span::styled(
+                format!("  ctx:{pct}%"),
+                Style::default().fg(color),
+            ))
+        } else {
+            None
+        };
         let cached = match self.total_in_tokens {
             0 => 0,
             all => 100 * self.total_cached_tokens / all,
@@ -1848,7 +1877,7 @@ impl TuiApp {
             .map(|limit| format!(" of {}", crate::config::usd(limit)));
         let limit = limit.unwrap_or_default();
         let used = if is_narrow {
-            format!("  |  ${:.4}{limit}", self.total_cost_usd)
+            format!("  ${:.4}{limit}", self.total_cost_usd)
         } else {
             let cached = match cached {
                 0 => String::new(),
@@ -1859,7 +1888,13 @@ impl TuiApp {
                 self.total_in_tokens, self.total_out_tokens, self.total_cost_usd
             )
         };
-        let header_line = Line::from(vec![
+        let model_display = if is_narrow {
+            let max_w = usize::from(f.area().width / 3).clamp(10, 26);
+            status::fit(&self.active_model, max_w)
+        } else {
+            self.active_model.clone()
+        };
+        let mut header_spans = vec![
             Span::styled(
                 if is_narrow {
                     " KESTREL "
@@ -1871,31 +1906,35 @@ impl TuiApp {
                     .bg(Color::Cyan)
                     .add_modifier(Modifier::BOLD),
             ),
+            Span::styled(spinner, Style::default().fg(Color::Cyan)),
+        ];
+        if self.running_bg_tasks > 0 {
+            header_spans.push(Span::styled(
+                format!(" bg:{}", self.running_bg_tasks),
+                Style::default()
+                    .fg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD),
+            ));
+        }
+        if let Some(ctx) = ctx_span {
+            header_spans.push(ctx);
+        }
+        header_spans.extend([
             Span::raw("  "),
             Span::styled(
-                &self.active_model,
+                model_display,
                 Style::default()
                     .fg(Color::Yellow)
                     .add_modifier(Modifier::BOLD),
             ),
-            Span::raw("  |  "),
+            Span::raw(if is_narrow { " " } else { "  |  " }),
             Span::styled(
                 self.permission_mode.label(),
                 Style::default().fg(Color::Magenta),
             ),
             Span::raw(used),
-            if self.running_bg_tasks > 0 {
-                Span::styled(
-                    format!("  |  bg:{}", self.running_bg_tasks),
-                    Style::default()
-                        .fg(Color::Yellow)
-                        .add_modifier(Modifier::BOLD),
-                )
-            } else {
-                Span::raw("")
-            },
-            Span::styled(spinner, Style::default().fg(Color::Cyan)),
         ]);
+        let header_line = Line::from(header_spans);
         let header = Paragraph::new(header_line).block(
             Block::default()
                 .borders(Borders::ALL)
@@ -2048,7 +2087,7 @@ impl TuiApp {
         );
         f.render_widget(input_widget, chunks[2]);
 
-        if !self.show_model_picker {
+        if self.accepts_text() {
             let cx = chunks[2].x + 3 + cursor_col as u16;
             let cy = chunks[2].y + 1 + (cursor_row - first) as u16;
             if cx < chunks[2].right() && cy < chunks[2].bottom() {
@@ -2079,6 +2118,9 @@ impl TuiApp {
             f.render_widget(filter_bar, modal_chunks[0]);
 
             let filtered = self.filtered_models();
+            let modal_inner_w = usize::from(modal_chunks[1].width.saturating_sub(2)).max(24);
+            let label_w = (modal_inner_w * 42 / 100).clamp(16, 40);
+            let family_w = (modal_inner_w * 16 / 100).clamp(8, 14);
             let list_items: Vec<ListItem> = filtered
                 .iter()
                 .enumerate()
@@ -2113,8 +2155,11 @@ impl TuiApp {
                     };
                     ListItem::new(Line::from(Span::styled(
                         format!(
-                            "{prefix} {:<40} {:<8} {:<14} {}",
-                            label, tag, item.family, item.notes
+                            "{prefix} {:<label_w$} {:<8} {:<family_w$} {}",
+                            status::fit(&label, label_w),
+                            tag,
+                            status::fit(&item.family, family_w),
+                            item.notes
                         ),
                         style,
                     )))
@@ -2146,6 +2191,8 @@ impl TuiApp {
             f.render_widget(filter_bar, modal_chunks[0]);
 
             let filtered = self.filtered_sessions();
+            let sess_inner_w = usize::from(modal_chunks[1].width.saturating_sub(2)).max(24);
+            let title_w = (sess_inner_w * 48 / 100).clamp(16, 44);
             let list_items: Vec<ListItem> = filtered
                 .iter()
                 .enumerate()
@@ -2163,8 +2210,8 @@ impl TuiApp {
                     };
                     ListItem::new(Line::from(Span::styled(
                         format!(
-                            "{prefix}{pin}{:<44} ({} turns · {})",
-                            status::fit(&s.title, 42),
+                            "{prefix}{pin}{:<title_w$} ({} turns · {})",
+                            status::fit(&s.title, title_w.saturating_sub(2)),
                             s.turns,
                             s.model
                         ),
@@ -2221,6 +2268,9 @@ impl TuiApp {
             f.render_widget(filter_box, modal_chunks[0]);
 
             let filtered = self.filtered_palette();
+            let pal_inner_w = usize::from(modal_chunks[1].width.saturating_sub(2)).max(24);
+            let slash_w = (pal_inner_w * 24 / 100).clamp(12, 22);
+            let source_w = (pal_inner_w * 18 / 100).clamp(8, 18);
             let items: Vec<ListItem> = filtered
                 .iter()
                 .enumerate()
@@ -2234,8 +2284,11 @@ impl TuiApp {
                         Style::default()
                     };
                     let row = format!(
-                        "{:<22} [{:<5} | {:<18}] {}",
-                        e.slash, e.kind, e.source, e.description
+                        "{:<slash_w$} [{:<5} | {:<source_w$}] {}",
+                        status::fit(&e.slash, slash_w),
+                        e.kind,
+                        status::fit(&e.source, source_w),
+                        e.description
                     );
                     ListItem::new(Line::from(Span::styled(row, style)))
                 })
@@ -2738,15 +2791,23 @@ fn run_tui_loop(
                 _ => crate::notify::seen(),
             }
             match event {
-                Event::Key(key) if key.kind == KeyEventKind::Press => {
+                Event::Key(key) if key.kind != KeyEventKind::Release => {
                     handle_key(&mut app, key, &mut harness_slot, &mut worker_rx, config);
                 }
                 Event::Mouse(mouse) => match mouse.kind {
                     MouseEventKind::ScrollUp => {
-                        app.scroll_chat(3);
+                        if app.pending_approval.is_some() {
+                            app.scroll_approval(-3);
+                        } else {
+                            app.scroll_chat(3);
+                        }
                     }
                     MouseEventKind::ScrollDown => {
-                        app.scroll_chat(-3);
+                        if app.pending_approval.is_some() {
+                            app.scroll_approval(3);
+                        } else {
+                            app.scroll_chat(-3);
+                        }
                     }
                     _ => {}
                 },
@@ -2759,6 +2820,28 @@ fn run_tui_loop(
                 Event::Paste(text) if app.pending_question.is_some() => {
                     if let Some(open) = app.pending_question.as_mut() {
                         open.write(&text);
+                    }
+                }
+                Event::Paste(text) if app.pending_approval.is_some() => {
+                    let clean = text.replace(['\r', '\n'], " ");
+                    app.approval_note.push_str(&clean);
+                }
+                Event::Paste(text) if app.show_model_picker => {
+                    app.model_filter.push_str(&text.replace(['\r', '\n'], ""));
+                    app.model_picker_idx = 0;
+                }
+                Event::Paste(text) if app.show_session_picker => {
+                    app.session_filter.push_str(&text.replace(['\r', '\n'], ""));
+                    app.session_picker_idx = 0;
+                }
+                Event::Paste(text) if app.show_command_palette => {
+                    app.command_filter.push_str(&text.replace(['\r', '\n'], ""));
+                    app.command_picker_idx = 0;
+                }
+                Event::Paste(text) if app.recall.is_some() => {
+                    if let Some(recall) = app.recall.as_mut() {
+                        recall.words.push_str(&text.replace(['\r', '\n'], " "));
+                        recall.row = 0;
                     }
                 }
                 Event::Paste(text) if app.accepts_text() => {

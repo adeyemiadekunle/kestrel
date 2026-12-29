@@ -111,7 +111,9 @@ impl OpenAiChatProvider {
         let req = &prep.request;
         let mut messages_json = Vec::with_capacity(req.messages.len());
 
-        for msg in &req.messages {
+        let last_user_idx = req.messages.iter().rposition(|m| m.role == Role::User);
+
+        for (msg_idx, msg) in req.messages.iter().enumerate() {
             match msg.role {
                 Role::System => {
                     let role_str = match caps.system_role_mode {
@@ -173,7 +175,10 @@ impl OpenAiChatProvider {
                     } else {
                         obj.insert("content".into(), json!(text));
                     }
-                    if !thinking.is_empty() && self.provider_kind == ProviderKind::DeepSeek {
+                    if !thinking.is_empty()
+                        && self.provider_kind == ProviderKind::DeepSeek
+                        && last_user_idx.is_none_or(|u| msg_idx > u)
+                    {
                         obj.insert("reasoning_content".into(), json!(thinking));
                     }
                     if self.provider_kind == ProviderKind::OpenRouter {

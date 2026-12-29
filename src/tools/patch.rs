@@ -429,8 +429,20 @@ fn apply_ops(ops: Vec<FileOp>, ctx: &ToolContext) -> Result<String> {
             crate::secrets::check_overwrite(path, text).map_err(anyhow::Error::msg)?;
         }
     }
+    let pre_approval: Vec<(PathBuf, Option<Vec<u8>>)> = staged
+        .keys()
+        .map(|path| (path.clone(), std::fs::read(path).ok()))
+        .collect();
     for (path, content) in &staged {
         ctx.policy.ask_to_write(path, content.as_deref())?;
+    }
+    for (path, expected) in &pre_approval {
+        if std::fs::read(path).ok() != *expected {
+            bail!(
+                "file changed on disk while waiting for approval: {}; re-read before patching",
+                path.display()
+            );
+        }
     }
     for path in staged.keys() {
         ctx.checkpoints.record_before_write(path)?;
@@ -453,6 +465,16 @@ fn apply_ops(ops: Vec<FileOp>, ctx: &ToolContext) -> Result<String> {
         ctx.opened(path);
         ctx.checkpoints
             .mark_edited(path, known.map(|text| text.as_bytes()));
+    }
+    let mut diag_budget = 10usize;
+    for (path, content) in &staged {
+        if content.is_some() && diag_budget > 0 {
+            if let Some(diag) = ctx.lsp.post_edit_diagnostics(path, diag_budget) {
+                let count = diag.lines().count().saturating_sub(2);
+                diag_budget = diag_budget.saturating_sub(count.max(1));
+                summary.push(diag.trim_start_matches('\n').to_string());
+            }
+        }
     }
     Ok(summary.join("\n"))
 }

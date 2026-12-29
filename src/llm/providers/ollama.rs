@@ -112,7 +112,7 @@ impl OllamaProvider {
             body.insert("think".into(), json!(level));
         }
 
-        if !req.tools.is_empty() {
+        if !req.tools.is_empty() && req.tool_choice != crate::llm::types::ToolChoice::None {
             let tools_json: Vec<Value> = req
                 .tools
                 .iter()

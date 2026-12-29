@@ -199,14 +199,34 @@ fn openai_chat_sse_and_reasoning_o3_and_deepseek() {
                 ],
             },
             Message::user("Q2"),
+            Message {
+                role: Role::Assistant,
+                parts: vec![
+                    ContentPart::Thinking {
+                        text: "step 2".into(),
+                        signature: None,
+                    },
+                    ContentPart::ToolCall(kestrel_core::types::ToolCall {
+                        id: "tc_1".into(),
+                        name: "read_file".into(),
+                        arguments: json!({"path": "src/lib.rs"}),
+                        thought_signature: None,
+                    }),
+                ],
+            },
+            Message::tool_result("tc_1", "read_file", "ok", false),
         ],
     );
     ds_req.stream = false;
     let _ = ds_client.complete(&ds_req, None).unwrap();
     let ds_reqs = ds_tr.requests();
+    assert!(
+        ds_reqs[0].body["messages"][1]["reasoning_content"].is_null(),
+        "historical assistant turns before the latest user message should omit reasoning_content"
+    );
     assert_eq!(
-        ds_reqs[0].body["messages"][1]["reasoning_content"],
-        "step 1"
+        ds_reqs[0].body["messages"][3]["reasoning_content"],
+        "step 2"
     );
 }
 

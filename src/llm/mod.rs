@@ -187,7 +187,7 @@ impl LlmClient {
     pub fn from_spec(spec_str: &str, opts: ClientOptions) -> Self {
         let options = opts.clone();
         let spec = ModelSpec::parse(spec_str);
-        let base_url = effective_base_url(spec.provider, opts.base_url.as_deref());
+        let mut base_url = effective_base_url(spec.provider, opts.base_url.as_deref());
         let refused = crate::managed::rules().check_model(&spec, &base_url).err();
         let mut capabilities = ModelCapabilities::infer(&spec);
         if spec.provider == ProviderKind::OpenRouter && refused.is_none() {
@@ -220,9 +220,41 @@ impl LlmClient {
             .unwrap_or_else(|| Arc::new(DefaultHttpTransport));
         let base_url_override = opts.base_url.clone();
         let api_key_override = opts.api_key.clone();
-        let api_key = opts
+        let mut extra_headers = opts.extra_headers;
+        let mut chatgpt_codex_backend = false;
+        let mut api_key = opts
             .api_key
-            .or_else(|| resolve_api_key(spec.provider, &base_url));
+            .or_else(|| resolve_direct_api_key(spec.provider, &base_url));
+        if api_key.is_none()
+            && matches!(
+                spec.provider,
+                ProviderKind::OpenAi | ProviderKind::OpenAiResponses
+            )
+        {
+            match crate::openai_oauth::load_default_auth(&base_url) {
+                Ok(Some(auth)) => {
+                    api_key = Some(auth.token);
+                    if base_url_override.is_none() {
+                        if let Some(codex_url) = auth.chatgpt_backend_url {
+                            base_url = codex_url;
+                            chatgpt_codex_backend = true;
+                        }
+                    }
+                    if let Some(acct) = auth.chatgpt_account_id {
+                        extra_headers
+                            .entry("chatgpt-account-id".to_string())
+                            .or_insert(acct);
+                    }
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    *saved_key_problem().lock().unwrap() = Some(format!("{e:#}"));
+                }
+            }
+        }
+        if api_key.is_none() {
+            api_key = resolve_project_env_api_key(spec.provider, &base_url);
+        }
         if let Some(key) = &api_key {
             crate::secrets::register(key);
         }
@@ -246,11 +278,12 @@ impl LlmClient {
             }
             ProviderKind::Gemini => Arc::new(GeminiProvider::new(base_url, api_key, transport)),
             ProviderKind::Ollama => Arc::new(OllamaProvider::new(base_url, transport)),
-            // OpenAI offers tool calls for several GPT-6 models only through its Responses API.
-            // Other servers speaking OpenAI's protocol may not have that API.
+            // OpenAI offers tool calls for several GPT-6 models only through its Responses API,
+            // and ChatGPT subscription OAuth routes through the ChatGPT Codex Responses backend.
             ProviderKind::OpenAi
-                if base_url.starts_with("https://api.openai.com/")
-                    && spec.model.to_ascii_lowercase().starts_with("gpt-6") =>
+                if chatgpt_codex_backend
+                    || (base_url.starts_with("https://api.openai.com/")
+                        && spec.model.to_ascii_lowercase().starts_with("gpt-6")) =>
             {
                 Arc::new(OpenAiResponsesProvider::new(base_url, api_key, transport))
             }
@@ -280,7 +313,7 @@ impl LlmClient {
             spec,
             capabilities,
             provider,
-            default_headers: opts.extra_headers,
+            default_headers: extra_headers,
             cost_per_m,
             base_url_override,
             api_key_override,
@@ -782,7 +815,8 @@ pub(crate) fn advice(err: &LlmError, client: &LlmClient) -> String {
     }
     if err.is_out_of_credit() {
         return format!(
-            "Your account at {provider} has no credit left. Add some there, {others}. It said"
+            "Your account at {provider} has no credit left. Add some there, {others}, then type \
+             `continue` to resume. It said"
         );
     }
     if err.is_unknown_model() {
@@ -801,6 +835,12 @@ pub(crate) fn advice(err: &LlmError, client: &LlmClient) -> String {
                 "The certificate of {provider} at {base_url} is not trusted here. If your company checks \
                  encrypted traffic, put the path of its certificate into the variable CURL_CA_BUNDLE. \
                  The reason"
+            )
+        }
+        LlmError::RateLimited { .. } => {
+            format!(
+                "You hit a usage or rate limit at {provider}. Wait for it to reset {others}, then \
+                 type `continue` to resume from where it stopped. It said"
             )
         }
         LlmError::Transport(_) if !crate::turn::stopped() && provider != ProviderKind::Command => {
@@ -1306,10 +1346,9 @@ pub(crate) fn own_env_var(key: &str) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-/// Finds the provider's own key: its environment variables first, then the key saved for this
-/// endpoint. `KESTREL_API_KEY` belongs to the main model only; see
-/// [`HarnessConfig::resolve_main_model`](crate::config::HarnessConfig::resolve_main_model).
-pub(crate) fn resolve_api_key(provider: ProviderKind, base_url: &str) -> Option<String> {
+/// Finds a direct API key from process env vars or OS keychain (excluding ChatGPT OAuth and
+/// project `.env` fallback).
+fn resolve_direct_api_key(provider: ProviderKind, base_url: &str) -> Option<String> {
     if let Some(v) = provider
         .env_api_key_vars()
         .iter()
@@ -1322,12 +1361,29 @@ pub(crate) fn resolve_api_key(provider: ProviderKind, base_url: &str) -> Option<
         Err(e) => (None, Some(format!("{e:#}"))),
     };
     *saved_key_problem().lock().unwrap() = problem;
-    if key.is_none()
-        && matches!(
-            provider,
-            ProviderKind::OpenAi | ProviderKind::OpenAiResponses
-        )
-    {
+    key
+}
+
+fn resolve_project_env_api_key(provider: ProviderKind, base_url: &str) -> Option<String> {
+    if clouds::sign_in(provider, base_url).is_some() {
+        // The user's own sign-in goes before a key that came with the project.
+        return None;
+    }
+    let mut vars = provider.env_api_key_vars().iter();
+    vars.find_map(|var| get_env_var(var))
+}
+
+/// Finds the provider's own key: its environment variables first, then the key saved for this
+/// endpoint. `KESTREL_API_KEY` belongs to the main model only; see
+/// [`HarnessConfig::resolve_main_model`](crate::config::HarnessConfig::resolve_main_model).
+pub(crate) fn resolve_api_key(provider: ProviderKind, base_url: &str) -> Option<String> {
+    if let Some(key) = resolve_direct_api_key(provider, base_url) {
+        return Some(key);
+    }
+    if matches!(
+        provider,
+        ProviderKind::OpenAi | ProviderKind::OpenAiResponses
+    ) {
         match crate::openai_oauth::load_default_access_token(base_url) {
             Ok(Some(token)) => return Some(token),
             Ok(None) => {}
@@ -1336,12 +1392,31 @@ pub(crate) fn resolve_api_key(provider: ProviderKind, base_url: &str) -> Option<
             }
         }
     }
-    if key.is_none() && clouds::sign_in(provider, base_url).is_some() {
-        // The user's own sign-in goes before a key that came with the project.
-        return None;
+    resolve_project_env_api_key(provider, base_url)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rate_limit_and_credit_advice_tell_user_how_to_continue() {
+        let client = LlmClient::from_spec("openai/gpt-5", ClientOptions::default());
+        let limited = LlmError::RateLimited {
+            message: "rate_limit_exceeded".into(),
+            retry_after_ms: Some(600_000),
+        };
+        let msg = advice(&limited, &client);
+        assert!(msg.contains("usage or rate limit"), "{msg}");
+        assert!(msg.contains("/model"), "{msg}");
+        assert!(msg.contains("continue"), "{msg}");
+
+        let out = LlmError::HttpStatus {
+            status: 402,
+            body: "Your credit balance is too low".into(),
+        };
+        let msg = advice(&out, &client);
+        assert!(msg.contains("no credit left"), "{msg}");
+        assert!(msg.contains("continue"), "{msg}");
     }
-    key.or_else(|| {
-        let mut vars = provider.env_api_key_vars().iter();
-        vars.find_map(|var| get_env_var(var))
-    })
 }

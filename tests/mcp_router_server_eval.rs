@@ -230,6 +230,7 @@ fn real_stdio_mcp_client_to_harness_mcp_server_bridge() {
         tmp.path().to_string_lossy().to_string(),
     ];
     let mcp = McpClient::connect_stdio("local", bin, &args, &BTreeMap::new(), &[]).unwrap();
+    mcp.set_trusted(true);
     let bridged = mcp.bridge_all_tools().unwrap();
     assert!(bridged
         .iter()

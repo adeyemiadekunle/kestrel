@@ -654,6 +654,20 @@ impl HeadlessHarness {
         self.inner.set_permission_mode(mode);
     }
 
+    /// Unified diff summaries for files modified in `"turn"` (default) or `"session"`.
+    pub fn diff(&self, scope: &str) -> Vec<String> {
+        if scope.eq_ignore_ascii_case("session") {
+            self.inner.checkpoints.diff_session()
+        } else {
+            self.inner.checkpoints.diff_current_vs_last_turn()
+        }
+    }
+
+    /// Reverts only the specified file from its most recent checkpoint in this session.
+    pub fn undo_file(&mut self, path: &str) -> Result<kestrel::checkpoint::Undone> {
+        self.inner.undo_file(path)
+    }
+
     pub fn add_tool(&mut self, tool: Arc<dyn Tool>) {
         self.inner.add_extra_tool(tool);
     }
@@ -823,6 +837,12 @@ impl HeadlessHarness {
     /// Saves the conversation as it is now as another session, and returns the ID of that one.
     pub fn fork(&mut self) -> Result<String> {
         self.inner.fork()
+    }
+
+    /// Asks a quick ephemeral side question reusing the current conversation's cached prefix
+    /// with tools disabled, without adding the Q&A to session history.
+    pub fn btw(&mut self, question: &str) -> Result<String> {
+        self.inner.ask_btw(question)
     }
 
     /// Replaces the older messages by a summary, which `focus` says what to keep in. Returns the size

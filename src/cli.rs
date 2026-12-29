@@ -295,6 +295,12 @@ pub enum Commands {
         no_browser: bool,
     },
 
+    /// Remove a saved API key or OAuth session (shortcut for `kestrel auth logout`)
+    Logout {
+        /// Provider: anthropic, openai (or chatgpt), gemini, grok, nvidia, meta, deepseek, openrouter or compatible
+        provider: String,
+    },
+
     /// List curated & custom models, inspect capabilities, add/remove custom models, or query live /models API
     Models {
         #[command(subcommand)]
@@ -446,7 +452,7 @@ pub enum Commands {
         #[arg(long, default_value = "mock://eval-solver")]
         models: String,
 
-        /// Built-in suite name (`default`, `real-repo`, `polyglot`, `long`, `all`) or path to a `.toml`/`.jsonl` eval suite
+        /// Built-in suite name (`default`, `real-repo`, `polyglot`, `long`, `stress`, `all`) or path to a `.toml`/`.jsonl` eval suite
         #[arg(long)]
         suite: Option<PathBuf>,
 

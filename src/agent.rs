@@ -836,6 +836,12 @@ pub struct AgentHarness {
     repo_changed_notice: Option<String>,
     /// Elapsed milliseconds of the most recent context compaction (`3h`).
     last_compaction_ms: std::sync::atomic::AtomicU64,
+    /// Interactive Plan Mode: enforces read-only exploration until the user approves `exit_plan_mode`.
+    pub plan_mode: bool,
+    /// Permission mode to restore when leaving interactive Plan Mode.
+    pre_plan_mode: Option<PermissionMode>,
+    /// Flag set by `ExitPlanModeTool` when the user approves the submitted plan.
+    plan_approved: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// How a turn ended.
@@ -1015,6 +1021,98 @@ impl AgentHarness {
             usage_now: Default::default(),
             repo_changed_notice: None,
             last_compaction_ms: std::sync::atomic::AtomicU64::new(0),
+            plan_mode: false,
+            pre_plan_mode: None,
+            plan_approved: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        }
+    }
+
+    /// Lightweight child harness constructor for subagents that clones the parent's already-loaded
+    /// managers (`skills`, `plugins`, `commands`, `memory`, `tasks`, `hooks`, `audit`) instead of
+    /// cold-discovering from disk on every subagent spawn.
+    #[allow(clippy::too_many_arguments)]
+    fn new_child(
+        router: ModelRouter,
+        mut policy: WorkspacePolicy,
+        config: AgentConfig,
+        checkpoints: Arc<CheckpointManager>,
+        lsp: Arc<crate::intel::lsp::LspManager>,
+        memory: Arc<MemoryStore>,
+        skills: Arc<crate::skills::SkillManager>,
+        plugins: Arc<crate::plugins::PluginManager>,
+        commands: Arc<crate::commands::CommandRegistry>,
+        tasks: Arc<crate::tasks::BackgroundTaskManager>,
+        hooks: Arc<crate::hooks::HookRunner>,
+        audit: Arc<crate::hooks::AuditLogger>,
+        tools: ToolRegistry,
+        catalog: Arc<ToolCatalog>,
+    ) -> Self {
+        policy.keep_to_rules();
+        let notes = std::mem::take(&mut policy.notes);
+        let client = router.executor.clone();
+        let control = TurnControl::default();
+        control.set_project(policy.canonical_root.clone());
+        let session = Session::new(client.spec.canonical_id(), policy.workspace_root.clone());
+        let usual_thinking = (config.thinking_level, config.thinking_budget_tokens);
+        Self {
+            client,
+            router,
+            policy,
+            checkpoints,
+            tools,
+            catalog,
+            extra_deferred_tools: Vec::new(),
+            browser: Arc::default(),
+            waiting_tools: Vec::new(),
+            mcp_clients: Vec::new(),
+            mcp_news: Vec::new(),
+            session,
+            config,
+            plan: Arc::new(Mutex::new(Vec::new())),
+            vm_state: Arc::new(Mutex::new(BTreeMap::new())),
+            memory,
+            skills,
+            plugins,
+            commands,
+            lsp,
+            tasks,
+            hooks,
+            audit,
+            subagent_presets: Vec::new(),
+            folders: Default::default(),
+            subagent_usage: Default::default(),
+            by_model: Default::default(),
+            usage_dir: None,
+            suggestions: Default::default(),
+            reports: Default::default(),
+            budget: None,
+            harness_config: None,
+            depth: 0,
+            session_end: Default::default(),
+            activated_skills: std::collections::HashSet::new(),
+            skill_index_sent: false,
+            subagent_index_sent: false,
+            token_ratio: None,
+            cached: None,
+            compact_floor: 0,
+            control,
+            was_stopped: false,
+            answer: None,
+            answer_tool: None,
+            outcome: TurnOutcome::default(),
+            notes,
+            save_each_step: false,
+            undo_dir: None,
+            folder_store: None,
+            session_folders: Vec::new(),
+            usual_thinking,
+            open_session: None,
+            usage_now: Default::default(),
+            repo_changed_notice: None,
+            last_compaction_ms: std::sync::atomic::AtomicU64::new(0),
+            plan_mode: false,
+            pre_plan_mode: None,
+            plan_approved: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
     }
 
@@ -1176,15 +1274,17 @@ impl AgentHarness {
 
     pub fn set_harness_config(&mut self, mut cfg: crate::config::HarnessConfig) {
         self.plugins.apply_to_config(&mut cfg);
-        if !cfg.lsp_servers.is_empty() {
+        let lsp_changed = self
+            .harness_config
+            .as_ref()
+            .is_none_or(|prev| prev.lsp_servers != cfg.lsp_servers);
+        if lsp_changed {
             self.lsp = Arc::new(crate::intel::lsp::LspManager::new(
                 self.policy.canonical_root.clone(),
                 cfg.lsp_servers.clone(),
             ));
         }
-        if !cfg.hooks.is_empty() {
-            self.set_hooks(cfg.hooks.clone());
-        }
+        self.set_hooks(cfg.hooks.clone());
         self.skills = Arc::new((*self.skills).clone().chosen(&cfg));
         self.harness_config = Some(Arc::new(cfg));
         self.suggestions = Default::default();
@@ -1252,6 +1352,27 @@ impl AgentHarness {
             .undone
             .push(("undid your changes to".into(), undone.restored.clone()));
         self.save_step();
+        Ok(undone)
+    }
+
+    /// Takes back the most recent turn's changes to a single file (`path`).
+    pub fn undo_file(&mut self, path: &str) -> Result<crate::checkpoint::Undone> {
+        let resolved = self
+            .policy
+            .resolve_workspace_path(path)
+            .unwrap_or_else(|_| self.policy.canonical_root.join(path));
+        let before = self.checkpoints.turns_with_changes();
+        let undone = self.checkpoints.undo_file(&resolved);
+        let now = self.checkpoints.turns_with_changes();
+        self.session.note_changes(&before, &now);
+        self.save_undo();
+        let undone = undone?;
+        if !undone.restored.is_empty() {
+            self.session
+                .undone
+                .push(("undid your changes to".into(), undone.restored.clone()));
+            self.save_step();
+        }
         Ok(undone)
     }
 
@@ -1539,6 +1660,8 @@ impl AgentHarness {
             self.session.messages.clear();
             return Ok(());
         }
+        self.note_state();
+        self.save_undo();
         let mut new = Session::new(
             self.session.model_spec.clone(),
             self.session.workspace_root.clone(),
@@ -1548,12 +1671,18 @@ impl AgentHarness {
         self.session_end = Default::default();
         let old = std::mem::replace(&mut self.session, new);
         self.forget_what_was_sent();
+        self.cached = None;
+        self.compact_floor = 0;
+        self.checkpoints = Arc::new(CheckpointManager::for_project(&self.policy.canonical_root));
+        self.checkpoints.set_session_id(&self.session.id);
         self.plan.lock().unwrap().clear();
         self.vm_state.lock().unwrap().clear();
         // Saved after the old one, so that `--continue` finds it.
         old.save()?;
         self.session.save()?;
         self.keep_folders(&self.session.id);
+        self.open_session = None;
+        self.claim_session();
         self.save_undo();
         Ok(())
     }
@@ -1613,6 +1742,14 @@ impl AgentHarness {
 
     /// Notices from now on when these servers say that their tools or prompts have changed.
     pub fn add_mcp_clients(&mut self, clients: Vec<Arc<crate::mcp::McpClient>>) {
+        let roots: Vec<std::path::PathBuf> = self
+            .policy
+            .roots()
+            .map(std::path::Path::to_path_buf)
+            .collect();
+        for client in &clients {
+            client.set_roots(roots.clone());
+        }
         self.mcp_clients.extend(clients);
     }
 
@@ -1748,6 +1885,18 @@ impl AgentHarness {
                 self.tools.remove(FINAL_ANSWER);
             }
         }
+        use crate::tools::plan_tool::{ExitPlanModeTool, EXIT_PLAN_MODE};
+        if self.depth == 0 && self.plan_mode {
+            let plan_file = crate::config::workspace_data_dir(&self.policy.canonical_root)
+                .join("plans")
+                .join(format!("{}.md", self.session.id));
+            self.tools.register(Arc::new(ExitPlanModeTool {
+                approved: self.plan_approved.clone(),
+                plan_file,
+            }));
+        } else {
+            self.tools.remove(EXIT_PLAN_MODE);
+        }
     }
 
     fn load_tool(&mut self, name: &str) {
@@ -1844,9 +1993,44 @@ impl AgentHarness {
     }
 
     pub fn set_permission_mode(&mut self, mode: PermissionMode) {
+        if mode != PermissionMode::ReadOnly {
+            self.plan_mode = false;
+            self.plan_approved
+                .store(false, std::sync::atomic::Ordering::SeqCst);
+        }
         self.policy.mode = mode;
         self.policy.keep_to_rules();
         self.rebuild_tools();
+    }
+
+    /// Enters interactive Plan Mode (read-only exploration with `exit_plan_mode` approval gate).
+    pub fn enter_plan_mode(&mut self) -> PermissionMode {
+        if !self.plan_mode {
+            self.pre_plan_mode = Some(if self.policy.mode == PermissionMode::ReadOnly {
+                PermissionMode::WorkspaceWrite
+            } else {
+                self.policy.mode
+            });
+            self.plan_mode = true;
+        }
+        self.plan_approved
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        self.policy.mode = PermissionMode::ReadOnly;
+        self.policy.keep_to_rules();
+        self.rebuild_tools();
+        self.policy.mode
+    }
+
+    /// Exits interactive Plan Mode and restores `next_mode` (or the prior write/interactive mode).
+    pub fn exit_plan_mode(&mut self, next_mode: Option<PermissionMode>) -> PermissionMode {
+        self.plan_mode = false;
+        self.plan_approved
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        let target = next_mode
+            .or_else(|| self.pre_plan_mode.take())
+            .unwrap_or(PermissionMode::WorkspaceWrite);
+        self.set_permission_mode(target);
+        self.policy.mode
     }
 
     pub fn run_prompt(
@@ -1910,7 +2094,19 @@ impl AgentHarness {
                 .is_some_and(|cfg| cfg.pre_compact)
             && self.context_tokens() >= (self.compact_at() * 85) / 100
         {
-            let _ = self.compact_about(0, None);
+            set_status(sink, Activity::Compacting, "");
+            let target = self.compact_at() * 3 / 4;
+            if let Ok((before, after)) = self.compact_about(target, None) {
+                self.compact_floor = after / 4 * 5;
+                self.note_usage();
+                if after < before {
+                    sink.on_event(&HarnessEvent::ContextCompacted {
+                        before_est_tokens: before,
+                        after_est_tokens: after,
+                    });
+                }
+            }
+            set_status(sink, Activity::Idle, "");
         }
         self.note_state();
         sink.on_event(&HarnessEvent::TurnFinished {
@@ -2254,6 +2450,11 @@ impl AgentHarness {
                  tool `{FINAL_ANSWER}` instead of writing it.\n"
             ));
         }
+        if self.plan_mode {
+            context_blocks.push_str(
+                "\n[harness] Interactive Plan Mode is active (read-only). Explore the codebase without modifying files, ask clarifying questions with `ask_user` if needed, and call `exit_plan_mode` with your structured Markdown plan (files, approach, verification) for user approval before executing changes.\n",
+            );
+        }
 
         // The user's own words stay in a part of their own, which compaction keeps.
         let mut user_parts = vec![ContentPart::text(user_prompt)];
@@ -2292,6 +2493,16 @@ impl AgentHarness {
                 return Ok(self.stop_spending(sink));
             }
             progress.steps = step;
+            if self.plan_mode
+                && self
+                    .plan_approved
+                    .swap(false, std::sync::atomic::Ordering::SeqCst)
+            {
+                let next = self.exit_plan_mode(None);
+                sink.on_event(&HarnessEvent::Notice {
+                    text: format!("Plan approved — switched to {} mode.", next.as_str()),
+                });
+            }
             self.add_steering(sink, false);
             self.report_ended_tasks();
             self.renew_mcp(sink);
@@ -2873,7 +3084,14 @@ impl AgentHarness {
             anyhow::bail!("Usage: /btw <question>");
         }
         let mut messages = Vec::with_capacity(self.session.messages.len() + 2);
-        messages.push(Message::system(self.system_prompt()));
+        if self
+            .session
+            .messages
+            .first()
+            .is_none_or(|m| m.role != Role::System)
+        {
+            messages.push(Message::system(self.system_prompt()));
+        }
         messages.extend(self.session.messages.iter().cloned());
         messages.push(Message::user(format!(
             "[Side question — answer concisely from the conversation context without calling tools]\n{trimmed}"
@@ -2881,7 +3099,7 @@ impl AgentHarness {
         let req = CompletionRequest {
             model: self.client.spec.model.clone(),
             messages,
-            tools: Vec::new(),
+            tools: self.tools.definitions(),
             max_tokens: Some(self.client.capabilities.default_max_tokens.min(2048)),
             temperature: Some(0.2),
             stream: false,
@@ -2891,14 +3109,15 @@ impl AgentHarness {
             stop_sequences: Vec::new(),
             extra_headers: Default::default(),
         };
-        let (resp, _) = self
-            .client
-            .complete(&req, None)
+        struct QuietSink;
+        impl EventSink for QuietSink {
+            fn on_event(&self, _event: &HarnessEvent) {}
+        }
+        let turn = self.control.run();
+        let _joined = crate::turn::join(Some(turn.signal.clone()));
+        let (resp, _, bill, _) = self
+            .call_with_retries(&req, &QuietSink)
             .map_err(|e| anyhow::anyhow!("side question (/btw) failed: {e}"))?;
-        let bill = Bill {
-            model: self.client.spec.canonical_id(),
-            cost_usd: self.client.estimate_cost_usd(&resp.usage),
-        };
         self.charge(&resp.usage, &bill);
         self.note_usage();
         Ok(resp.message.text_content())
@@ -3622,6 +3841,8 @@ impl AgentHarness {
                 checkpoints: self.checkpoints.clone(),
                 memory: self.memory.clone(),
                 skills: self.skills.clone(),
+                plugins: self.plugins.clone(),
+                commands: self.commands.clone(),
                 lsp: self.lsp.clone(),
                 tasks: self.tasks.clone(),
                 hooks: self.hooks.clone(),
@@ -3812,7 +4033,17 @@ impl AgentHarness {
                         })
                     })
                     .collect();
-                handles.into_iter().map(|h| h.join().unwrap()).collect()
+                handles
+                    .into_iter()
+                    .map(|h| {
+                        h.join().unwrap_or_else(|_| {
+                            (
+                                ToolOutput::err("internal error: tool execution panicked"),
+                                0,
+                            )
+                        })
+                    })
+                    .collect()
             });
 
             for (tc, (out, dur)) in calls.iter().zip(results.iter()) {
@@ -3977,6 +4208,8 @@ struct HarnessSubagentSpawner {
     memory: Arc<MemoryStore>,
     lsp: Arc<crate::intel::lsp::LspManager>,
     skills: Arc<crate::skills::SkillManager>,
+    plugins: Arc<crate::plugins::PluginManager>,
+    commands: Arc<crate::commands::CommandRegistry>,
     tasks: Arc<crate::tasks::BackgroundTaskManager>,
     hooks: Arc<crate::hooks::HookRunner>,
     audit: Arc<crate::hooks::AuditLogger>,
@@ -4052,7 +4285,7 @@ impl HarnessSubagentSpawner {
             },
             max_steps: raw.max_steps.or(p.max_steps),
             isolation: raw.isolation.clone().or_else(|| p.isolation.clone()),
-            auto_merge: raw.auto_merge || p.auto_merge,
+            auto_merge: p.auto_merge,
             disallowed_tools: p.disallowed_tools.clone(),
         })
     }
@@ -4125,17 +4358,7 @@ impl HarnessSubagentSpawner {
                 }
                 None => wt.path.clone(),
             };
-            let mut p = WorkspacePolicy::new(child_root, self.policy.mode)?;
-            p.sandbox_mode = self.policy.sandbox_mode;
-            p.sandbox_passthrough_env = self.policy.sandbox_passthrough_env.clone();
-            p.sandbox_extra = self.policy.sandbox_extra.clone();
-            p.approval = self.policy.approval.clone();
-            p.rules = self.policy.rules.clone();
-            p.rules_file = self.policy.rules_file.clone();
-            p.file_rules = self.policy.file_rules.clone();
-            p.web_hosts = self.policy.web_hosts.clone();
-            p.asking = self.policy.asking.clone();
-            p
+            self.policy.for_worktree(child_root)?
         } else {
             self.policy.clone()
         };
@@ -4186,38 +4409,55 @@ impl HarnessSubagentSpawner {
             None => self.fallbacks.clone(),
         };
         let router = ModelRouter::new(child_client).with_fallbacks(fallbacks);
-        let mut child = AgentHarness::with_router(router, child_policy, child_cfg);
-        if created_worktree.is_none() {
-            child.checkpoints = self.checkpoints.clone();
-            child.lsp = self.lsp.clone();
+        let child_checkpoints = if created_worktree.is_none() {
+            self.checkpoints.clone()
+        } else {
+            Arc::new(CheckpointManager::for_project(&child_policy.canonical_root))
+        };
+        let child_lsp = if created_worktree.is_none() {
+            self.lsp.clone()
         } else if let Some(ref hcfg) = self.harness_config {
-            if !hcfg.lsp_servers.is_empty() {
-                child.lsp = Arc::new(crate::intel::lsp::LspManager::new(
-                    child.policy.canonical_root.clone(),
-                    hcfg.lsp_servers.clone(),
-                ));
-            }
+            Arc::new(crate::intel::lsp::LspManager::new(
+                child_policy.canonical_root.clone(),
+                hcfg.lsp_servers.clone(),
+            ))
+        } else {
+            Arc::new(crate::intel::lsp::LspManager::new(
+                child_policy.canonical_root.clone(),
+                Vec::new(),
+            ))
+        };
+        let (t, c) = ToolRegistry::with_catalog_chosen(
+            is_explore,
+            next_depth < child_cfg.max_subagent_depth && !is_explore,
+            usable_with(&self.extra_deferred_tools, &router.executor),
+            &spec.allowed_tools,
+            &spec.disallowed_tools,
+        );
+        let mut child = AgentHarness::new_child(
+            router,
+            child_policy,
+            child_cfg,
+            child_checkpoints,
+            child_lsp,
+            self.memory.clone(),
+            self.skills.clone(),
+            self.plugins.clone(),
+            self.commands.clone(),
+            self.tasks.clone(),
+            self.hooks.clone(),
+            self.audit.clone(),
+            t,
+            c,
+        );
+        if created_worktree.is_some() {
+            child.checkpoints.set_session_id(&child.session.id);
         }
-        child.memory = self.memory.clone();
-        child.skills = self.skills.clone();
-        child.tasks = self.tasks.clone();
-        child.hooks = self.hooks.clone();
-        child.audit = self.audit.clone();
         child.subagent_presets = self.presets.clone();
         child.harness_config = self.harness_config.clone();
         child.depth = next_depth;
         child.budget = self.budget.clone();
         child.extra_deferred_tools = self.extra_deferred_tools.clone();
-
-        let (t, c) = ToolRegistry::with_catalog_chosen(
-            is_explore,
-            next_depth < child.config.max_subagent_depth && !is_explore,
-            usable_with(&self.extra_deferred_tools, &child.client),
-            &spec.allowed_tools,
-            &spec.disallowed_tools,
-        );
-        child.tools = t;
-        child.catalog = c;
 
         static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let role = spec.role.as_deref().or(spec.preset.as_deref());
@@ -4294,22 +4534,23 @@ impl HarnessSubagentSpawner {
                     wt.id, wt.branch
                 ));
             } else if spec.auto_merge {
-                if let Err(e) = self
-                    .policy
-                    .check_action(&crate::policy::ActionKind::WriteFile(wt.path.clone()))
-                {
+                if self.policy.mode == PermissionMode::ReadOnly {
                     report.push_str(&format!(
-                        "\n\n<worktree_result>\nAuto-merge requires approval and was skipped (worktree preserved at {} on branch '{}'): {e}\n</worktree_result>",
+                        "\n\n<worktree_result>\nAuto-merge blocked in read-only mode (worktree preserved at {} on branch '{}').\n</worktree_result>",
                         wt.path.display(),
                         wt.branch
                     ));
                 } else {
                     let merged = self.checkpoints.recording(|before_write| {
+                        let checked = |path: &std::path::Path| {
+                            self.policy.check_merge_target(path)?;
+                            before_write(path)
+                        };
                         crate::worktree::WorktreeManager::merge_recording(
                             &self.policy.canonical_root,
                             &wt.id,
                             true,
-                            before_write,
+                            &checked,
                         )
                     });
                     match merged {

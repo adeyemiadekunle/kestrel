@@ -330,6 +330,28 @@ impl Server {
                 let steered = !message.trim().is_empty() && session.control.steer(message);
                 Ok(json!({ "steered": steered }))
             }
+            "_kestrel/trust_workspace" => {
+                let session = self.session(params)?;
+                let mut slot = session.harness.lock().unwrap();
+                let harness = slot.as_mut().ok_or_else(busy)?;
+                let root = harness.policy.canonical_root.clone();
+                let store = crate::plugins::TrustedPluginsStore::new(
+                    crate::plugins::TrustedPluginsStore::default_path(),
+                );
+                let digest = crate::trust::workspace_digest(&root);
+                store
+                    .trust_workspace(&root, &digest)
+                    .map_err(|e| (INTERNAL, format!("failed trusting workspace: {e:#}")))?;
+                let trust = crate::trust::WorkspaceTrust::Store(store);
+                let refreshed = crate::config::HarnessConfig::load_with_trust(None, &root, &trust)
+                    .map_err(|e| (INTERNAL, format!("failed reloading config: {e:#}")))?;
+                harness.policy.trust = trust;
+                harness.apply_settings(&refreshed);
+                Ok(json!({
+                    "trusted": true,
+                    "untrustedSettings": refreshed.ignored_workspace_settings,
+                }))
+            }
             "session/close" => {
                 let id = text(params, "sessionId")?;
                 if let Some(session) = self.sessions.lock().unwrap().remove(id) {
@@ -439,10 +461,25 @@ impl Server {
         if !params["sessionId"].is_string() {
             reply["sessionId"] = json!(id);
         }
-        // The protocol has no suggestions, so this is for the extension of Kestrel.
+        // The protocol has no suggestions or workspace trust metadata, so this is for Kestrel editors.
         let suggestions = harness.suggestions();
+        let mut kestrel_meta = serde_json::Map::new();
         if let Some(model) = &suggestions.model {
-            reply["_meta"] = json!({ "kestrel": { "suggestionModel": model } });
+            kestrel_meta.insert("suggestionModel".into(), json!(model));
+        }
+        if !config.ignored_workspace_settings.is_empty() {
+            kestrel_meta.insert(
+                "untrustedSettings".into(),
+                json!(config.ignored_workspace_settings),
+            );
+        }
+        let mut notes = harness.notes.clone();
+        notes.extend(harness.policy.notes.iter().cloned());
+        if !notes.is_empty() {
+            kestrel_meta.insert("notes".into(), json!(notes));
+        }
+        if !kestrel_meta.is_empty() {
+            reply["_meta"] = json!({ "kestrel": Value::Object(kestrel_meta) });
         }
         let session = Opened {
             control: harness.control.clone(),
@@ -568,7 +605,7 @@ impl Server {
         Ok(json!({ "sessions": sessions.take(LISTED).collect::<Vec<_>>() }))
     }
 
-    /// Changes the mode or the model. Not during a turn, which has already begun with the old one.
+    /// Changes the mode or the model. Mode switches during a running turn apply on the next step.
     fn set(
         &self,
         params: &Value,
@@ -577,6 +614,29 @@ impl Server {
     ) -> std::result::Result<Arc<Opened>, (i64, String)> {
         let session = self.session(params)?;
         let mut slot = session.harness.lock().unwrap();
+        if option == "mode" && slot.is_none() {
+            let all = [
+                PermissionMode::ReadOnly,
+                PermissionMode::Interactive,
+                PermissionMode::WorkspaceWrite,
+            ];
+            let mode = all
+                .into_iter()
+                .find(|mode| mode.as_str() == value)
+                .ok_or_else(|| (INVALID_PARAMS, format!("there is no mode called `{value}`")))?;
+            let rules = crate::managed::rules();
+            if rules.mode(mode) != mode {
+                return Err((INVALID_PARAMS, rules.refuse(&format!("the mode {value}"))));
+            }
+            session.control.set_mode(mode);
+            let id = session.view.id();
+            self.wire.update(
+                &id,
+                json!({ "sessionUpdate": "current_mode_update", "currentModeId": mode.as_str() }),
+            );
+            drop(slot);
+            return Ok(session);
+        }
         let harness = slot.as_mut().ok_or_else(busy)?;
         let _project = turn::join(Some(turn::StopSignal::for_project(Some(
             &session.view.root,
@@ -792,6 +852,9 @@ impl Server {
             _ => harness.run_prompt(&line, images, &sink),
         };
         let stopped = harness.was_stopped;
+        // Drop any late steering messages that arrived right as the turn ended/stopped so they
+        // never leak into a later unrelated turn.
+        let _ = harness.control.take_unsent();
         view.show_usage(&harness.usage());
         if let Err(e) = harness.session.save() {
             eprintln!("warning: this session could not be saved: {e:#}");

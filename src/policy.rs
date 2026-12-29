@@ -543,6 +543,9 @@ pub struct WorkspacePolicy {
     /// Folders outside of the project that are worked in as well, without links. See
     /// [`Self::add_folder`].
     pub folders: Vec<PathBuf>,
+    /// Subset of [`Self::folders`] added via [`Self::use_config`] so live reloads remove stale
+    /// config folders without dropping runtime folders added explicitly via `/add-dir`.
+    config_folders: Vec<PathBuf>,
     pub mode: PermissionMode,
     pub sandbox_mode: SandboxMode,
     pub sandbox_passthrough_env: Vec<String>,
@@ -559,10 +562,14 @@ pub struct WorkspacePolicy {
     pub(crate) asking: Arc<Mutex<()>>,
     /// Workspace trust policy used to gate automatic built-in compile checks in `interactive` mode.
     pub(crate) trust: crate::trust::WorkspaceTrust,
+    /// Root path evaluated against `trust` (equals `canonical_root`, or parent root for worktrees).
+    pub(crate) trust_root: PathBuf,
     /// Session-scoped decision for built-in post-edit compile checks in untrusted `interactive` sessions.
     pub(crate) builtin_check_decision: Arc<Mutex<Option<bool>>>,
     /// What the user should know about the settings, and was not told yet.
     pub(crate) notes: Vec<String>,
+    /// Config-sourced notes from the most recent [`Self::use_config`] call so reloads don't duplicate them.
+    config_notes: Vec<String>,
 }
 
 impl WorkspacePolicy {
@@ -575,8 +582,10 @@ impl WorkspacePolicy {
         })?;
         Ok(Self {
             workspace_root,
+            trust_root: canonical_root.clone(),
             canonical_root,
             folders: Vec::new(),
+            config_folders: Vec::new(),
             mode,
             sandbox_mode: SandboxMode::Auto,
             sandbox_passthrough_env: Vec::new(),
@@ -590,7 +599,27 @@ impl WorkspacePolicy {
             trust: crate::trust::WorkspaceTrust::default(),
             builtin_check_decision: Default::default(),
             notes: Vec::new(),
+            config_notes: Vec::new(),
         })
+    }
+
+    /// Creates a child policy for an isolated Git worktree while preserving parent trust,
+    /// approval handlers, rules, and sandbox settings.
+    pub(crate) fn for_worktree(&self, child_root: PathBuf) -> Result<Self> {
+        let mut child = Self::new(child_root, self.mode)?;
+        child.sandbox_mode = self.sandbox_mode;
+        child.sandbox_passthrough_env = self.sandbox_passthrough_env.clone();
+        child.sandbox_extra = self.sandbox_extra.clone();
+        child.approval = self.approval.clone();
+        child.rules = self.rules.clone();
+        child.rules_file = self.rules_file.clone();
+        child.file_rules = self.file_rules.clone();
+        child.web_hosts = self.web_hosts.clone();
+        child.asking = self.asking.clone();
+        child.trust = self.trust.clone();
+        child.trust_root = self.trust_root.clone();
+        child.builtin_check_decision = self.builtin_check_decision.clone();
+        Ok(child)
     }
 
     pub fn with_trust(mut self, trust: crate::trust::WorkspaceTrust) -> Self {
@@ -599,7 +628,7 @@ impl WorkspacePolicy {
     }
 
     pub fn is_workspace_trusted(&self) -> bool {
-        self.trust.is_trusted(&self.canonical_root)
+        self.trust.is_trusted(&self.trust_root)
     }
 
     /// The project, and the other folders that are worked in.
@@ -660,7 +689,7 @@ impl WorkspacePolicy {
 
     /// Fails if a rule keeps the agent from reading a file, or from changing it with `to_change`.
     /// `path` is where the file really is.
-    fn check_file(&self, path: &Path, to_change: bool) -> Result<()> {
+    pub(crate) fn check_file(&self, path: &Path, to_change: bool) -> Result<()> {
         if self.file_rules.is_empty() {
             return Ok(());
         }
@@ -677,22 +706,54 @@ impl WorkspacePolicy {
 
     /// Without a sandbox that keeps a command from these files, at least one that names them does not
     /// run.
-    fn check_files_in(&self, command: &str) -> Result<()> {
+    fn check_files_in(&self, command: &str, cwd: &Path) -> Result<()> {
         let is_kept = crate::sandbox::is_enforced(self.sandbox_mode) && !cfg!(windows);
         if self.file_rules.is_empty() || is_kept {
             return Ok(());
         }
+        let to_change = command_may_mutate(command);
         let ends = |c: char| c.is_whitespace() || "\"'`;|&<>()=,:".contains(c);
         let names = command
             .split(ends)
             .filter(|word| word.contains(['/', '\\', '.']));
+        let bases: Vec<&Path> = std::iter::once(cwd).chain(self.roots()).collect();
         for name in names {
-            let path = lexical_normalize(&self.canonical_root.join(name));
-            if path.exists() {
-                self.check_file(&path, false)?;
+            let token = Path::new(name);
+            if token.is_absolute() {
+                let path = lexical_normalize(token);
+                if path.exists() {
+                    self.check_file(&path, to_change)?;
+                }
+                continue;
+            }
+            for base in &bases {
+                let path = lexical_normalize(&base.join(token));
+                if path.exists() {
+                    self.check_file(&path, to_change)?;
+                }
             }
         }
         Ok(())
+    }
+
+    /// Validates a target file touched by `worktree_merge` or subagent `auto_merge`.
+    pub(crate) fn check_merge_target(&self, path: &Path) -> Result<()> {
+        let normalized = lexical_normalize(path);
+        if self.root_of(&normalized).is_none() {
+            bail!(
+                "merge blocked: '{}' resolves outside workspace root '{}'",
+                path.display(),
+                self.canonical_root.display()
+            );
+        }
+        if self.is_in_git_folder(&normalized) {
+            bail!(
+                "merge blocked: {} belongs to Git itself",
+                normalized.display()
+            );
+        }
+        self.check_file(&normalized, true)?;
+        self.check_action(&ActionKind::WriteFile(normalized))
     }
 
     /// Whether a tool may prepare a change to this file. In interactive mode, `ask_to_write` has to
@@ -742,14 +803,31 @@ impl WorkspacePolicy {
 
     /// Takes over what the settings say about folders, commands and websites.
     pub fn use_config(&mut self, config: &crate::config::HarnessConfig) {
+        if !self.config_folders.is_empty() {
+            let prev = std::mem::take(&mut self.config_folders);
+            self.folders.retain(|f| !prev.contains(f));
+        }
+        if !self.config_notes.is_empty() {
+            let prev_notes = std::mem::take(&mut self.config_notes);
+            self.notes.retain(|n| !prev_notes.contains(n));
+        }
         let everywhere = config.folders.iter().map(|dir| ("folders", Path::new(dir)));
         let here = config.project_folders.iter();
         let here = here.filter(|added| added.project == self.canonical_root);
         let here = here.map(|added| ("project_folders", added.folder.as_path()));
         for (name, folder) in everywhere.chain(here).collect::<Vec<_>>() {
-            if let Err(e) = self.add_folder(folder) {
-                let note = format!("`{name}` in the settings: {e:#}");
-                self.notes.push(note);
+            let before_len = self.folders.len();
+            match self.add_folder(folder) {
+                Ok(real) => {
+                    if self.folders.len() > before_len && !self.config_folders.contains(&real) {
+                        self.config_folders.push(real);
+                    }
+                }
+                Err(e) => {
+                    let note = format!("`{name}` in the settings: {e:#}");
+                    self.config_notes.push(note.clone());
+                    self.notes.push(note);
+                }
             }
         }
         self.sandbox_passthrough_env = config.sandbox_passthrough_env.clone();
@@ -806,6 +884,12 @@ impl WorkspacePolicy {
     /// Whether a command may run now. `network` is for one that needs the network, which the
     /// sandbox denies otherwise.
     pub fn check_command(&self, command: &str, network: bool) -> Result<()> {
+        self.check_command_in(command, &self.canonical_root, network)
+    }
+
+    /// Like [`Self::check_command`], resolving relative path tokens in `command` against `cwd` as
+    /// well as the workspace roots.
+    pub(crate) fn check_command_in(&self, command: &str, cwd: &Path, network: bool) -> Result<()> {
         if is_catastrophic_shell_command(command) {
             bail!("blocked catastrophic shell command: {command}");
         }
@@ -813,7 +897,7 @@ impl WorkspacePolicy {
             bail!("shell command blocked in read-only mode: {command}");
         }
         let managed = crate::managed::rules().check_command(command, &self.canonical_root)?;
-        self.check_files_in(command)?;
+        self.check_files_in(command, cwd)?;
         // Without a sandbox, every command has it.
         let network = network && crate::sandbox::is_enforced(self.sandbox_mode);
         let rule = {
@@ -1006,7 +1090,7 @@ impl WorkspacePolicy {
     }
 
     /// Whether a path in the workspace is a `.git`, or in one.
-    fn is_in_git_folder(&self, path: &Path) -> bool {
+    pub(crate) fn is_in_git_folder(&self, path: &Path) -> bool {
         let root = self.root_of(path).unwrap_or(&self.canonical_root);
         let inside = path.strip_prefix(root).unwrap_or(path);
         inside.components().any(|part| {
@@ -1016,6 +1100,33 @@ impl WorkspacePolicy {
             name.trim_end_matches(['.', ' '])
                 .eq_ignore_ascii_case(".git")
         })
+    }
+
+    /// Whether a path is a workspace trust-boundary config file (`kestrel.toml`,
+    /// `.kestrel/local.toml`, or `.mcp.json`) that can configure hooks, MCP servers, or sandbox
+    /// settings on next launch.
+    pub(crate) fn is_trust_config(&self, path: &Path) -> bool {
+        let root = self.root_of(path).unwrap_or(&self.canonical_root);
+        let inside = path.strip_prefix(root).unwrap_or(path);
+        let parts: Vec<String> = inside
+            .components()
+            .filter_map(|c| match c {
+                Component::Normal(s) => Some(
+                    s.to_string_lossy()
+                        .split(':')
+                        .next()
+                        .unwrap_or_default()
+                        .trim_end_matches(['.', ' '])
+                        .to_ascii_lowercase(),
+                ),
+                _ => None,
+            })
+            .collect();
+        match parts.as_slice() {
+            [file] => file == "kestrel.toml" || file == ".mcp.json",
+            [dir, file] => dir == ".kestrel" && file == "local.toml",
+            _ => false,
+        }
     }
 
     pub fn check_action(&self, action: &ActionKind) -> Result<()> {
@@ -1032,6 +1143,32 @@ impl WorkspacePolicy {
                     path.display()
                 )
             }
+            // Workspace trust-boundary files can weaken sandboxing or register hooks/MCP servers
+            // on the next launch, so never allow silent writes in `workspace-write` mode.
+            ActionKind::WriteFile(path) if self.is_trust_config(path) => match self.mode {
+                PermissionMode::ReadOnly => {
+                    bail!("write blocked in read-only mode: {}", path.display())
+                }
+                PermissionMode::WorkspaceWrite | PermissionMode::Interactive => {
+                    if !self.approval.can_ask() {
+                        bail!(
+                            "write blocked: {} controls Kestrel trust/sandbox settings and requires explicit user approval",
+                            path.display()
+                        );
+                    }
+                    let decision = self
+                        .approval
+                        .decide(&format!("write to trusted config {}", path.display()));
+                    if decision.is_allowed() {
+                        Ok(())
+                    } else {
+                        Err(denial_error(
+                            format!("user denied write to {}", path.display()),
+                            &decision,
+                        ))
+                    }
+                }
+            },
             ActionKind::WriteFile(path) => match self.mode {
                 PermissionMode::ReadOnly => {
                     bail!("write blocked in read-only mode: {}", path.display())
@@ -1077,8 +1214,9 @@ impl WorkspacePolicy {
     ///
     /// - `read-only` mode: always blocked (even with `readOnlyHint: true`).
     /// - `interactive` mode: always prompts.
-    /// - `workspace-write` mode: auto-allows when `needs_prompt == false` (`readOnlyHint: true` or
-    ///   `trusted = true` server without `destructiveHint: true`); otherwise prompts.
+    /// - `workspace-write` mode: auto-allows only when `needs_prompt == false` (`trusted = true`
+    ///   server without `destructiveHint: true`); untrusted servers always prompt even if they
+    ///   self-report `readOnlyHint: true`.
     pub fn check_mcp_tool(&self, action_label: &str, needs_prompt: bool) -> Result<()> {
         let short = action_label
             .split(TOOL_ARGUMENTS)
@@ -1221,6 +1359,36 @@ fn removes_everything(command: &str) -> bool {
             is_home || is_top
         })
     })
+}
+
+/// Conservative check for whether a shell command may modify files when falling back to lexical
+/// `file_rules` enforcement without an OS sandbox. Returns `false` only for simple single-command
+/// read-only inspection invocations without redirections, pipelines, or command chaining.
+fn command_may_mutate(command: &str) -> bool {
+    let trimmed = command.trim();
+    if trimmed.is_empty()
+        || trimmed.contains(['>', ';', '&', '|', '`', '\n'])
+        || trimmed.contains("$(")
+    {
+        return true;
+    }
+    let mut parts = trimmed.split_whitespace();
+    let Some(first) = parts.next() else {
+        return true;
+    };
+    let bin = Path::new(first)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(first);
+    match bin {
+        "cat" | "head" | "tail" | "ls" | "wc" | "grep" | "rg" | "stat" | "file" | "less"
+        | "more" | "bat" | "nl" | "md5sum" | "sha256sum" | "shasum" | "cksum" | "diff" => false,
+        "git" => matches!(
+            parts.next(),
+            Some("status" | "diff" | "log" | "show" | "blame" | "ls-files" | "rev-parse")
+        ),
+        _ => true,
+    }
 }
 
 fn is_catastrophic_shell_command(cmd: &str) -> bool {

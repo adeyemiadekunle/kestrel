@@ -231,11 +231,6 @@ impl Tool for BashTool {
         let Some(cmd) = args.get("command").and_then(|v| v.as_str()) else {
             return ToolOutput::err("missing required argument: command");
         };
-        let network = args["network"] == true;
-        if let Err(e) = ctx.policy.check_command(cmd, network) {
-            return ToolOutput::err(e.to_string());
-        }
-
         let cwd = match args.get("working_dir").and_then(|v| v.as_str()) {
             Some(dir) => match ctx.policy.resolve_workspace_path(dir) {
                 Ok(p) => p,
@@ -243,6 +238,10 @@ impl Tool for BashTool {
             },
             None => ctx.policy.canonical_root.clone(),
         };
+        let network = args["network"] == true;
+        if let Err(e) = ctx.policy.check_command_in(cmd, &cwd, network) {
+            return ToolOutput::err(e.to_string());
+        }
         let timeout_secs = args
             .get("timeout_secs")
             .and_then(|v| v.as_u64())
@@ -262,7 +261,15 @@ impl Tool for BashTool {
                     let partial_out = strip_ansi_escapes(&running.stdout_so_far);
                     let partial_err = strip_ansi_escapes(&running.stderr_so_far);
                     let hook = ctx.gate.when_task_ends(&ctx.policy.canonical_root);
-                    match ctx.tasks.adopt_running(&ctx.policy, cmd, running, hook) {
+                    let adopted = ctx.tasks.adopt_running(&ctx.policy, cmd, running, hook);
+                    let changes =
+                        before.and_then(|b| ctx.checkpoints.mark_changed_since(&b, &ctx.policy));
+                    if changes.is_none() {
+                        ctx.checkpoints.mark_unwatched_command();
+                    }
+                    // The process is still alive and may continue modifying files after promotion.
+                    ctx.checkpoints.invalidate_state_cache();
+                    match adopted {
                         Ok(summary) => {
                             let mut combined = String::new();
                             if !partial_out.trim().is_empty() {

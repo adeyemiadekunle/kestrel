@@ -501,6 +501,10 @@ class KestrelClient {
     return (await this.rpc("session.fork", {})).copy;
   }
 
+  async btw(question) {
+    return (await this.rpc("session.btw", { question })).answer;
+  }
+
   async compact(focus) {
     return this.rpc("session.compact", { focus });
   }
@@ -561,8 +565,13 @@ class KestrelClient {
     return (await this.rpc("session.export", {})).markdown;
   }
 
-  async diff() {
-    return this.rpc("session.diff", {}).then((r) => r.diffs || []);
+  async diff(scope) {
+    const params = scope ? { scope } : {};
+    return this.rpc("session.diff", params).then((r) => r.diffs || []);
+  }
+
+  async undoFile(path) {
+    return this.rpc("session.undo_file", { path }).then((r) => r.restored || []);
   }
 
   async close() {
@@ -696,6 +705,10 @@ class KestrelHttpClient {
 
   stop() {
     return this._json("POST", "/v1/stop").then((r) => Boolean(r.stopped));
+  }
+
+  btw(question) {
+    return this._json("POST", "/v1/btw", { question }).then((r) => r.answer);
   }
 
   execCode(code, opts = {}) {

@@ -83,9 +83,37 @@ if [ -n "$INPUT_FILE" ]; then
 else
   printf '%s\n' "$INPUT_PROMPT" > "$input"
 fi
+effective_schema="${INPUT_SCHEMA:-}"
+if [ "${INPUT_REVIEW_COMMENTS:-false}" = true ] && [ -z "$effective_schema" ]; then
+  effective_schema="$work/review-schema.json"
+  cat > "$effective_schema" <<'EOF'
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["summary", "comments"],
+  "properties": {
+    "summary": { "type": "string", "description": "Concise overall review summary." },
+    "comments": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "line", "body"],
+        "properties": {
+          "path": { "type": "string", "description": "Repository-relative file path from the PR diff." },
+          "line": { "type": "integer", "minimum": 1, "description": "1-based line number on the new/right side of the PR diff hunk." },
+          "body": { "type": "string", "description": "Actionable review comment for that line." }
+        }
+      }
+    }
+  }
+}
+EOF
+  printf '\nReturn JSON matching the required review schema with repo-relative `path`, 1-based new-file `line` numbers inside the PR diff hunks, and concise actionable `body` text.\n' >> "$input"
+fi
 cd "$INPUT_DIRECTORY"
 run=(run --json-events)
-[ -z "${INPUT_SCHEMA:-}" ] || run+=(--schema "$INPUT_SCHEMA")
+[ -z "$effective_schema" ] || run+=(--schema "$effective_schema")
 
 # One line for each thing that happens. What the model writes is cut to one line each.
 show='
@@ -122,7 +150,7 @@ printf '\n::%s::\n' "$pause"
 
 # --- What came of it ---
 answer_file="$work/answer.md"
-if [ -n "${INPUT_SCHEMA:-}" ]; then
+if [ -n "$effective_schema" ]; then
   answer_file="$work/answer.json"
   answer='[inputs | fromjson? // empty | select(.type == "turn_finished") | .answer | select(. != null)] | last // empty'
 fi
@@ -145,7 +173,7 @@ end="$(random)"
   printf 'answer<<%s\n%s\n%s\n' "$end" "$short" "$end"
 } >> "$GITHUB_OUTPUT"
 if [ "$INPUT_SUMMARY" = true ] && [ -n "$short" ]; then
-  [ -z "${INPUT_SCHEMA:-}" ] || short="$(printf '```json\n%s\n```' "$short")"
+  [ -z "$effective_schema" ] || short="$(printf '```json\n%s\n```' "$short")"
   printf '## Kestrel\n\n%s\n' "$short" >> "$GITHUB_STEP_SUMMARY"
 fi
 
@@ -153,23 +181,53 @@ fi
 if [ "${INPUT_REVIEW_COMMENTS:-false}" = true ] && [ -n "${GITHUB_EVENT_PATH:-}" ] && [ -f "${GITHUB_EVENT_PATH:-}" ] && command -v gh >/dev/null; then
   pr_number="$(jq -r '.pull_request.number // .number // empty' "$GITHUB_EVENT_PATH" 2>/dev/null || true)"
   if [ -n "$pr_number" ] && [ -n "${GITHUB_REPOSITORY:-}" ]; then
-    payload="$(jq -nc --rawfile raw "$answer_file" '
+    # Build a JSON map of valid right-side diff lines {"path:line": true} so out-of-hunk lines
+    # never cause GitHub's POST /pulls/{n}/reviews endpoint to fail the whole review with HTTP 422.
+    valid_lines_json='null'
+    diff_raw="$(gh pr diff "$pr_number" --repo "$GITHUB_REPOSITORY" 2>/dev/null || true)"
+    if [ -n "$diff_raw" ]; then
+      valid_lines_json="$(printf '%s\n' "$diff_raw" | awk '
+        /^\+\+\+ b\// { file = substr($0, 7); next }
+        /^@@ / {
+          if (match($0, /\+[0-9]+/)) {
+            line = substr($0, RSTART + 1, RLENGTH - 1) + 0
+          }
+          next
+        }
+        file != "" && /^\+/ && !/^\+\+\+/ { print file ":" line; line++; next }
+        file != "" && /^ / { print file ":" line; line++; next }
+      ' | jq -Rsc 'split("\n") | map(select(length > 0)) | reduce .[] as $k ({}; .[$k] = true)' 2>/dev/null || echo 'null')"
+    fi
+    payload="$(jq -nc --rawfile raw "$answer_file" --argjson valid "$valid_lines_json" '
+      def norm_path: tostring | sub("^\\./"; "") | sub("^/"; "");
+      def extract($summary; $list):
+        ($list | map(
+          select(.path and .line and .body)
+          | { path: (.path | norm_path), line: ((.line | tonumber?) // 0), body: (.body | tostring) }
+          | select(.path != "" and .line >= 1 and .body != "")
+        )) as $all
+        | (if $valid == null then { in_hunk: $all, outside: [] }
+           else {
+             in_hunk: ($all | map(select($valid["\(.path):\(.line)"] == true))),
+             outside: ($all | map(select($valid["\(.path):\(.line)"] != true)))
+           } end) as $split
+        | ($summary + (
+            if ($split.outside | length) > 0 then
+              "\n\n### Additional notes (outside diff hunks)\n"
+              + ($split.outside | map("- `\(.path):\(.line)` — \(.body)") | join("\n"))
+            else "" end
+          )) as $final_body
+        | { event: "COMMENT", body: $final_body, comments: $split.in_hunk };
       ($raw | try fromjson catch null) as $parsed
       | if ($parsed | type) == "object" and ($parsed.comments | type) == "array" then
-          {
-            event: "COMMENT",
-            body: ($parsed.summary // "Kestrel code review"),
-            comments: ($parsed.comments | map(select(.path and .line and .body) | {path, line: (.line | tonumber), body}))
-          }
+          extract(($parsed.summary // "Kestrel code review"); $parsed.comments)
         elif ($parsed | type) == "array" then
-          {
-            event: "COMMENT",
-            body: "Kestrel code review",
-            comments: ($parsed | map(select(.path and .line and .body) | {path, line: (.line | tonumber), body}))
-          }
+          extract("Kestrel code review"; $parsed)
         else empty end
     ' 2>/dev/null || true)"
-    if [ -n "$payload" ] && [ "$(printf '%s' "$payload" | jq '.comments | length')" -gt 0 ]; then
+    if [ -z "$payload" ]; then
+      echo "::warning title=Kestrel::review-comments is enabled, but the model answer was not valid review JSON; skipping PR review."
+    elif [ "$(printf '%s' "$payload" | jq '.comments | length')" -gt 0 ] || [ -n "$(printf '%s' "$payload" | jq -r '.body // empty')" ]; then
       printf '%s' "$payload" | gh api "repos/${GITHUB_REPOSITORY}/pulls/${pr_number}/reviews" --method POST --input - || \
         echo "::warning title=Kestrel::Could not post inline PR review comments; see workflow summary."
     fi

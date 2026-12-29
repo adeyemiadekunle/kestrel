@@ -815,6 +815,11 @@ class KestrelClient:
         """Saves the conversation as it is now as another session, and returns the ID of that."""
         return str(self.rpc("session.fork", {})["copy"])
 
+    def btw(self, question: str) -> str:
+        """Asks a quick ephemeral side question reusing the current conversation's cached prefix
+        with tools disabled, without adding the Q&A to session history."""
+        return str(self.rpc("session.btw", {"question": question})["answer"])
+
     def compact(self, focus: Optional[str] = None) -> Dict[str, int]:
         """Replaces the older messages by a summary, which `focus` says what to keep in. Returns the
         size of the context in tokens `before` and `after`."""
@@ -893,8 +898,12 @@ class KestrelClient:
         hides the keys that Kestrel knows."""
         return str(self.rpc("session.export", {})["markdown"])
 
-    def diff(self) -> List[str]:
-        return list(self.rpc("session.diff", {}).get("diffs", []))
+    def diff(self, scope: Optional[str] = None) -> List[str]:
+        params: Dict[str, Any] = {"scope": scope} if scope else {}
+        return list(self.rpc("session.diff", params).get("diffs", []))
+
+    def undo_file(self, path: str) -> List[str]:
+        return list(self.rpc("session.undo_file", {"path": path}).get("restored", []))
 
     def close(self) -> None:
         if self._closed:
@@ -1044,6 +1053,9 @@ class AsyncKestrelClient:
     async def fork(self) -> str:
         return await asyncio.to_thread(self._sync.fork)
 
+    async def btw(self, question: str) -> str:
+        return await asyncio.to_thread(self._sync.btw, question)
+
     async def compact(self, focus: Optional[str] = None) -> Dict[str, int]:
         return await asyncio.to_thread(self._sync.compact, focus)
 
@@ -1102,12 +1114,19 @@ class AsyncKestrelClient:
     async def export_markdown(self) -> str:
         return await asyncio.to_thread(self._sync.export_markdown)
 
+    async def diff(self, scope: Optional[str] = None) -> List[str]:
+        return await asyncio.to_thread(self._sync.diff, scope)
+
+    async def undo_file(self, path: str) -> List[str]:
+        return await asyncio.to_thread(self._sync.undo_file, path)
+
     async def stream_prompt(
         self,
         prompt_text: str,
         *,
         expand_commands: bool = True,
         schema: Optional[Dict[str, Any]] = None,
+        images: Optional[List[Dict[str, str]]] = None,
     ) -> AsyncIterator[Dict[str, Any]]:
         self._loop = loop = asyncio.get_running_loop()
         q: "asyncio.Queue[Tuple[str, Any]]" = asyncio.Queue()
@@ -1115,7 +1134,10 @@ class AsyncKestrelClient:
         def worker() -> None:
             try:
                 for item in self._sync.stream_prompt(
-                    prompt_text, expand_commands=expand_commands, schema=schema
+                    prompt_text,
+                    expand_commands=expand_commands,
+                    schema=schema,
+                    images=images,
                 ):
                     loop.call_soon_threadsafe(q.put_nowait, ("item", item))
                 loop.call_soon_threadsafe(q.put_nowait, ("end", None))
@@ -1272,6 +1294,10 @@ class KestrelHttpClient:
 
     def stop(self) -> bool:
         return bool(self._request("POST", "/v1/stop").get("stopped", False))
+
+    def btw(self, question: str, *, timeout: Optional[float] = None) -> str:
+        res = self._request("POST", "/v1/btw", {"question": question}, timeout=timeout)
+        return str(res.get("answer", ""))
 
     def exec_code(
         self,

@@ -340,8 +340,9 @@ impl Tool for WriteFileTool {
         ctx.opened(&path);
         ctx.checkpoints.mark_edited(&path, Some(content.as_bytes()));
         let line_count = content.lines().count();
+        let diag = ctx.lsp.post_edit_diagnostics(&path, 10).unwrap_or_default();
         ToolOutput::ok(format!(
-            "Wrote {} ({} bytes, {} lines).",
+            "Wrote {} ({} bytes, {} lines).{diag}",
             raw_path,
             content.len(),
             line_count
@@ -500,8 +501,9 @@ impl Tool for EditFileTool {
             }
             None => "",
         };
+        let diag = ctx.lsp.post_edit_diagnostics(&path, 10).unwrap_or_default();
         ToolOutput::ok(format!(
-            "Updated {raw_path} ({} replacement(s)).{note}",
+            "Updated {raw_path} ({} replacement(s)).{note}{diag}",
             if replace_all { count } else { 1 }
         ))
     }

@@ -1001,6 +1001,21 @@ fn answer_session_rpc(
                 }
             }
         }
+        "session.btw" => {
+            let question = text(&params, "question");
+            if question.trim().is_empty() {
+                return Err(RpcError::new(
+                    BAD_PARAMS,
+                    "missing required param: question",
+                ));
+            }
+            let answer = harness.ask_btw(question)?;
+            json!({
+                "answer": answer,
+                "usage": harness.session.total_usage,
+                "estimated_cost_usd": harness.session.total_cost_usd,
+            })
+        }
         "session.switch_model" => {
             let given = |name: &str| optional_text(&params, name).map(ToString::to_string);
             let (spec, base_url, api_key) =
@@ -1080,6 +1095,18 @@ fn answer_session_rpc(
         "session.set_execution_mode" => json!({}),
         "session.undo" => {
             let undone = harness.undo()?;
+            json!({
+                "restored": undone.restored,
+                "changed_during_commands": undone.during_commands,
+                "copies": undone.copies,
+            })
+        }
+        "session.undo_file" => {
+            let path = text(&params, "path");
+            if path.trim().is_empty() {
+                return Err(RpcError::new(BAD_PARAMS, "missing required param: path"));
+            }
+            let undone = harness.undo_file(path)?;
             json!({
                 "restored": undone.restored,
                 "changed_during_commands": undone.during_commands,
@@ -1195,6 +1222,7 @@ fn refused_now(method: &str) -> RpcError {
     let hint = match method {
         "session.prompt" | "session.switch_model" => " (pass \"queue\": true to run it afterwards)",
         "session.undo"
+        | "session.undo_file"
         | "session.redo"
         | "session.set_mode"
         | "session.set_max_cost"
@@ -1379,6 +1407,7 @@ pub fn serve_jsonrpc_stdio(harness: &mut AgentHarness) -> Result<()> {
             } else {
                 approval.clone()
             };
+            *shared_state.write().unwrap() = SharedRpcState::from_harness(harness);
             answer_session_rpc(harness, method, params, &sink, &in_flight)
         };
         let resp = answer(&req_id, result);
@@ -1414,29 +1443,9 @@ pub fn handle_http_daemon_request(
     body: &[u8],
 ) -> (u16, &'static str, String) {
     let (clean_path, query) = path.split_once('?').unwrap_or((path, ""));
-    let args = || serde_json::from_slice(body).unwrap_or_else(|_| json!({}));
-    // The requests that all servers share.
-    let shared = match (method, clean_path) {
-        ("GET", "/v1/skills") => Some(("skills.list", json!({}))),
-        ("GET", "/v1/plugins") => Some(("plugins.list", json!({}))),
-        ("GET", "/v1/subagents") => Some(("subagents.list", json!({}))),
-        ("GET", "/v1/commands") => Some(("commands.list", json!({}))),
-        ("POST", "/v1/commands/expand") => Some(("commands.expand", args())),
-        ("GET", "/v1/memory") => Some(("memory.list", json!({}))),
-        ("POST", "/v1/memory") => Some(("memory.save", args())),
-        ("GET", "/v1/usage") => {
-            let days = query.split('&').find_map(|kv| kv.strip_prefix("days="));
-            let days = days.map_or(json!(30), |days| json!(days.parse::<u64>().ok()));
-            let here = query.split('&').any(|kv| is_on(kv, "here"));
-            Some(("usage.report", json!({ "days": days, "here": here })))
-        }
-        ("POST", "/v1/suggest") => Some((SUGGEST, args())),
-        ("GET", "/v1/worktrees") => Some(("worktree.list", json!({}))),
-        ("POST", "/v1/repo-map") => Some(("intel.repo_map", args())),
-        ("GET", "/v1/models") if !query.split('&').any(|kv| is_on(kv, "live")) => {
-            Some(("models.list", json!({})))
-        }
-        _ => None,
+    let shared = match shared_http_route(method, clean_path, query, body) {
+        Ok(s) => s,
+        Err(err) => return err,
     };
     if let Some((method, params)) = shared {
         let state = SharedRpcState::from_harness(harness);
@@ -1447,9 +1456,14 @@ pub fn handle_http_daemon_request(
             Err(e) => http_error(400, &e.message),
         };
     }
+    let parse_args = || parse_json_body(body);
     let (status, result) = match (method, clean_path) {
         ("POST", "/v1/completions") => {
-            match suggest_as_openai(&SharedRpcState::from_harness(harness), &args()) {
+            let params = match parse_args() {
+                Ok(v) => v,
+                Err(err) => return err,
+            };
+            match suggest_as_openai(&SharedRpcState::from_harness(harness), &params) {
                 Ok(result) => (200, result),
                 Err(e) => return http_error(400, &e.message),
             }
@@ -1473,8 +1487,85 @@ pub fn handle_http_daemon_request(
             (200, json!({ "live": true, "models": models }))
         }
         ("POST", "/v1/stop") => (200, json!({ "stopped": harness.control.stop() })),
+        ("POST", "/v1/steer") => {
+            let params = match parse_args() {
+                Ok(v) => v,
+                Err(err) => return err,
+            };
+            let msg = params
+                .get("message")
+                .or_else(|| params.get("text"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if msg.trim().is_empty() {
+                return http_error(400, "missing required param: message");
+            }
+            (200, json!({ "accepted": harness.control.steer(msg) }))
+        }
+        ("GET", "/v1/diff") => {
+            let scope = query
+                .split('&')
+                .find_map(|kv| kv.strip_prefix("scope="))
+                .unwrap_or("turn");
+            let diffs = if scope.eq_ignore_ascii_case("session") {
+                harness.checkpoints.diff_session()
+            } else {
+                harness.checkpoints.diff_current_vs_last_turn()
+            };
+            (200, json!({ "diffs": diffs, "scope": scope }))
+        }
+        ("POST", "/v1/undo") => match harness.undo() {
+            Ok(undone) => (
+                200,
+                json!({
+                    "restored": undone.restored,
+                    "changed_during_commands": undone.during_commands,
+                    "copies": undone.copies,
+                }),
+            ),
+            Err(e) => return http_error(400, &format!("{e:#}")),
+        },
+        ("POST", "/v1/redo") => match harness.redo() {
+            Ok(restored) => (200, json!({ "restored": restored })),
+            Err(e) => return http_error(400, &format!("{e:#}")),
+        },
+        ("POST", "/v1/compact") => {
+            let params = match parse_args() {
+                Ok(v) => v,
+                Err(err) => return err,
+            };
+            match harness.compact(optional_text(&params, "focus")) {
+                Ok((before, after)) => (200, json!({ "before": before, "after": after })),
+                Err(e) => return http_error(500, &format!("{e:#}")),
+            }
+        }
+        ("POST", "/v1/btw") => {
+            let params = match parse_args() {
+                Ok(v) => v,
+                Err(err) => return err,
+            };
+            let question = text(&params, "question");
+            if question.trim().is_empty() {
+                return http_error(400, "missing required param: question");
+            }
+            match harness.ask_btw(question) {
+                Ok(answer) => (
+                    200,
+                    json!({
+                        "answer": answer,
+                        "usage": harness.session.total_usage,
+                        "estimated_cost_usd": harness.session.total_cost_usd,
+                    }),
+                ),
+                Err(e) => return http_error(500, &format!("{e:#}")),
+            }
+        }
         ("POST", "/v1/codemode") => {
-            let out = harness.execute_code(args());
+            let params = match parse_args() {
+                Ok(v) => v,
+                Err(err) => return err,
+            };
+            let out = harness.execute_code(params);
             let status = if out.is_error { 400 } else { 200 };
             (
                 status,
@@ -1482,15 +1573,19 @@ pub fn handle_http_daemon_request(
             )
         }
         ("POST", "/v1/prompt") => {
-            let (prompt, images) = match prompt_of(harness, &args()) {
+            let params = match parse_args() {
+                Ok(v) => v,
+                Err(err) => return err,
+            };
+            let (prompt, images) = match prompt_of(harness, &params) {
                 Ok(prompt) => prompt,
                 Err(e) => return http_error(400, &e.message),
             };
-            if let Err(e) = check_answer_schema(&args()) {
+            if let Err(e) = check_answer_schema(&params) {
                 return http_error(400, &e.message);
             }
             let sink = CollectingEventSink::default();
-            let result = match run(harness, &prompt, images, &args(), &sink) {
+            let result = match run(harness, &prompt, images, &params, &sink) {
                 Ok(reply) => turn_result(harness, reply),
                 Err(e) => return http_error(500, &format!("{e:#}")),
             };
@@ -1570,11 +1665,41 @@ pub fn authorize_http_request(
 }
 
 pub(crate) fn is_loopback_authority(authority: &str) -> bool {
-    let host = if let Some(rest) = authority.strip_prefix('[') {
-        rest.split(']').next().unwrap_or("")
+    let authority = authority.trim();
+    if authority.is_empty()
+        || authority.contains('@')
+        || authority.contains('/')
+        || authority.contains('?')
+        || authority.contains('#')
+        || authority.chars().any(char::is_whitespace)
+    {
+        return false;
+    }
+    let (host, port) = if let Some(rest) = authority.strip_prefix('[') {
+        let Some((host, after)) = rest.split_once(']') else {
+            return false;
+        };
+        let port = match after {
+            "" => None,
+            _ => match after.strip_prefix(':') {
+                Some(p) if !p.is_empty() => Some(p),
+                _ => return false,
+            },
+        };
+        (host, port)
+    } else if let Some((host, port)) = authority.rsplit_once(':') {
+        if host.contains(':') || port.is_empty() {
+            return false;
+        }
+        (host, Some(port))
     } else {
-        authority.split(':').next().unwrap_or("")
+        (authority, None)
     };
+    if let Some(p) = port {
+        if p.parse::<u16>().is_err() {
+            return false;
+        }
+    }
     host.eq_ignore_ascii_case("localhost")
         || host
             .parse::<std::net::IpAddr>()
@@ -1684,18 +1809,37 @@ pub fn serve_http(addr: &str, harness: &mut AgentHarness) -> Result<()> {
     let shared = RwLock::new(SharedRpcState::from_harness(harness));
     let harness_lock = Mutex::new(harness);
 
+    const MAX_HTTP_CONNS: usize = 64;
+    let active_conns = std::sync::atomic::AtomicUsize::new(0);
+    struct ConnGuard<'a>(&'a std::sync::atomic::AtomicUsize);
+    impl Drop for ConnGuard<'_> {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+        }
+    }
+
     std::thread::scope(|scope| {
-        for stream in listener.incoming().flatten() {
+        for mut stream in listener.incoming().flatten() {
+            if active_conns.fetch_add(1, std::sync::atomic::Ordering::AcqRel) >= MAX_HTTP_CONNS {
+                active_conns.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+                let _ = write_http_error(&mut stream, 503, "too many concurrent connections");
+                continue;
+            }
             let token = &token;
             let control = &control;
             let shared = &shared;
             let harness_lock = &harness_lock;
+            let active_conns = &active_conns;
             scope.spawn(move || {
-                // One misbehaving client must not take the daemon down.
-                if let Err(e) =
+                let _guard = ConnGuard(active_conns);
+                // One misbehaving client or panicking handler must not take the daemon down.
+                let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     serve_http_connection(stream, harness_lock, shared, control, token, loopback)
-                {
-                    eprintln!("kestrel HTTP: {e:#}");
+                }));
+                match outcome {
+                    Ok(Ok(())) => {}
+                    Ok(Err(e)) => eprintln!("kestrel HTTP: {e:#}"),
+                    Err(_) => eprintln!("kestrel HTTP: connection handler panicked"),
                 }
             });
         }
@@ -1703,35 +1847,45 @@ pub fn serve_http(addr: &str, harness: &mut AgentHarness) -> Result<()> {
     Ok(())
 }
 
+type HttpReply = (u16, &'static str, String);
+
+fn parse_json_body(body: &[u8]) -> std::result::Result<Value, HttpReply> {
+    if body.iter().all(u8::is_ascii_whitespace) {
+        return Ok(json!({}));
+    }
+    serde_json::from_slice(body).map_err(|e| http_error(400, &format!("invalid JSON body: {e}")))
+}
+
 fn shared_http_route(
     method: &str,
     clean_path: &str,
     query: &str,
     body: &[u8],
-) -> Option<(&'static str, Value)> {
-    let args = || serde_json::from_slice(body).unwrap_or_else(|_| json!({}));
-    match (method, clean_path) {
+) -> std::result::Result<Option<(&'static str, Value)>, HttpReply> {
+    let route = match (method, clean_path) {
         ("GET", "/v1/skills") => Some(("skills.list", json!({}))),
         ("GET", "/v1/plugins") => Some(("plugins.list", json!({}))),
         ("GET", "/v1/subagents") => Some(("subagents.list", json!({}))),
         ("GET", "/v1/commands") => Some(("commands.list", json!({}))),
-        ("POST", "/v1/commands/expand") => Some(("commands.expand", args())),
+        ("POST", "/v1/commands/expand") => Some(("commands.expand", parse_json_body(body)?)),
         ("GET", "/v1/memory") => Some(("memory.list", json!({}))),
-        ("POST", "/v1/memory") => Some(("memory.save", args())),
+        ("POST", "/v1/memory") => Some(("memory.save", parse_json_body(body)?)),
         ("GET", "/v1/usage") => {
             let days = query.split('&').find_map(|kv| kv.strip_prefix("days="));
             let days = days.map_or(json!(30), |days| json!(days.parse::<u64>().ok()));
             let here = query.split('&').any(|kv| is_on(kv, "here"));
             Some(("usage.report", json!({ "days": days, "here": here })))
         }
-        ("POST", "/v1/suggest") => Some((SUGGEST, args())),
+        ("POST", "/v1/suggest") => Some((SUGGEST, parse_json_body(body)?)),
         ("GET", "/v1/worktrees") => Some(("worktree.list", json!({}))),
-        ("POST", "/v1/repo-map") => Some(("intel.repo_map", args())),
+        ("GET", "/v1/tasks") => Some(("tasks.list", json!({}))),
+        ("POST", "/v1/repo-map") => Some(("intel.repo_map", parse_json_body(body)?)),
         ("GET", "/v1/models") if !query.split('&').any(|kv| is_on(kv, "live")) => {
             Some(("models.list", json!({})))
         }
         _ => None,
-    }
+    };
+    Ok(route)
 }
 
 fn serve_http_connection(
@@ -1779,16 +1933,39 @@ fn serve_http_connection(
         let resp = json!({ "stopped": control.stop() }).to_string();
         return write_http_response(&mut stream, 200, "application/json", &resp);
     }
+    if head.method == "POST" && clean_path == "/v1/steer" {
+        let params = match parse_json_body(&body) {
+            Ok(v) => v,
+            Err((status, ct, resp)) => return write_http_response(&mut stream, status, ct, &resp),
+        };
+        let msg = params
+            .get("message")
+            .or_else(|| params.get("text"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        if msg.trim().is_empty() {
+            return write_http_error(&mut stream, 400, "missing required param: message");
+        }
+        let resp = json!({ "accepted": control.steer(msg) }).to_string();
+        return write_http_response(&mut stream, 200, "application/json", &resp);
+    }
     if head.method == "POST" && clean_path == "/v1/completions" {
         let snap = shared.read().unwrap().clone();
-        let params: Value = serde_json::from_slice(&body).unwrap_or_else(|_| json!({}));
+        let params = match parse_json_body(&body) {
+            Ok(v) => v,
+            Err((status, ct, resp)) => return write_http_response(&mut stream, status, ct, &resp),
+        };
         let (status, ct, resp) = match suggest_as_openai(&snap, &params) {
             Ok(result) => (200, "application/json", result.to_string()),
             Err(e) => http_error(400, &e.message),
         };
         return write_http_response(&mut stream, status, ct, &resp);
     }
-    if let Some((rpc_method, params)) = shared_http_route(&head.method, clean_path, query, &body) {
+    let shared_route = match shared_http_route(&head.method, clean_path, query, &body) {
+        Ok(r) => r,
+        Err((status, ct, resp)) => return write_http_response(&mut stream, status, ct, &resp),
+    };
+    if let Some((rpc_method, params)) = shared_route {
         let snap = shared.read().unwrap().clone();
         let (status, ct, resp) = match answer_shared_rpc(&snap, rpc_method, &params) {
             Ok(result) => (200, "application/json", result.to_string()),
@@ -1801,7 +1978,10 @@ fn serve_http_connection(
 
     // Live streaming SSE for POST /v1/prompt (`2K`).
     if head.method == "POST" && clean_path == "/v1/prompt" && head.accept_sse {
-        let params: Value = serde_json::from_slice(&body).unwrap_or_else(|_| json!({}));
+        let params = match parse_json_body(&body) {
+            Ok(v) => v,
+            Err((status, ct, resp)) => return write_http_response(&mut stream, status, ct, &resp),
+        };
         let mut harness = harness_lock.lock().unwrap();
         let (prompt, images) = match prompt_of(&harness, &params) {
             Ok(prompt) => prompt,
@@ -1892,6 +2072,7 @@ fn write_http_response(
         404 => "Not Found",
         411 => "Length Required",
         413 => "Payload Too Large",
+        503 => "Service Unavailable",
         _ => "Internal Server Error",
     };
     write!(

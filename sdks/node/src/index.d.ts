@@ -400,6 +400,11 @@ export class KestrelClient {
   /** Saves the conversation as it is now as another session, and returns the ID of that one. */
   fork(): Promise<string>;
   /**
+   * Asks a quick ephemeral side question reusing the current conversation's cached prefix with
+   * tools disabled, without adding the Q&A to session history.
+   */
+  btw(question: string): Promise<string>;
+  /**
    * Replaces the older messages by a summary, which `focus` says what to keep in. Returns the size
    * of the context in tokens.
    */
@@ -442,7 +447,9 @@ export class KestrelClient {
    * keys that Kestrel knows.
    */
   exportMarkdown(): Promise<string>;
-  diff(): Promise<string[]>;
+  diff(scope?: "turn" | "session"): Promise<string[]>;
+  /** Reverts only the specified file from its most recent checkpoint. */
+  undoFile(path: string): Promise<string[]>;
   close(): Promise<void>;
 }
 

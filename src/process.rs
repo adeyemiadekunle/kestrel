@@ -60,6 +60,12 @@ impl CappedBuffer {
         self.dropped += excess;
     }
 
+    fn clear(&mut self) {
+        self.head.clear();
+        self.tail.clear();
+        self.dropped = 0;
+    }
+
     fn render(&self) -> String {
         let mut bytes = self.head.clone();
         if self.dropped > 0 {
@@ -313,6 +319,24 @@ pub enum CapturedOrRunning {
     Running(RunningProcess),
 }
 
+fn write_adopted_line(line: String, prefix: Option<&'static str>, adopted: &AdoptedLogSink) {
+    let formatted = match prefix {
+        Some(p) => format!("{p}{line}"),
+        None => line,
+    };
+    let (ring, log) = adopted;
+    {
+        let mut r = ring.lock().unwrap_or_else(|e| e.into_inner());
+        if r.len() >= 500 {
+            r.pop_front();
+        }
+        r.push_back(formatted.clone());
+    }
+    if let Ok(mut f) = log.lock() {
+        let _ = writeln!(f, "{formatted}");
+    }
+}
+
 fn spawn_handoff_reader<R: Read + Send + 'static>(
     pipe: Option<R>,
     done: mpsc::Sender<()>,
@@ -325,37 +349,29 @@ fn spawn_handoff_reader<R: Read + Send + 'static>(
         if let Some(mut pipe) = pipe {
             let mut chunk = [0u8; 16 * 1024];
             let mut pending = String::new();
-            let flush_line = |line: String, adopted: &AdoptedLogSink| {
-                let formatted = match prefix {
-                    Some(p) => format!("{p}{line}"),
-                    None => line,
-                };
-                let (ring, log) = adopted;
-                {
-                    let mut r = ring.lock().unwrap();
-                    if r.len() >= 500 {
-                        r.pop_front();
-                    }
-                    r.push_back(formatted.clone());
-                }
-                if let Ok(mut f) = log.lock() {
-                    let _ = writeln!(f, "{formatted}");
-                }
-            };
             loop {
                 match pipe.read(&mut chunk) {
                     Ok(0) => break,
                     Ok(n) => {
-                        let adopted = sink.lock().unwrap().clone();
+                        let adopted = {
+                            let guard = sink.lock().unwrap_or_else(|e| e.into_inner());
+                            if let Some(adopted) = guard.as_ref() {
+                                Some(adopted.clone())
+                            } else {
+                                buf_clone
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .push(&chunk[..n]);
+                                None
+                            }
+                        };
                         if let Some(adopted) = adopted {
                             pending.push_str(&String::from_utf8_lossy(&chunk[..n]));
                             while let Some(pos) = pending.find('\n') {
                                 let line = pending[..pos].trim_end_matches('\r').to_string();
                                 pending.drain(..=pos);
-                                flush_line(line, &adopted);
+                                write_adopted_line(line, prefix, &adopted);
                             }
-                        } else {
-                            buf_clone.lock().unwrap().push(&chunk[..n]);
                         }
                     }
                     Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
@@ -363,8 +379,8 @@ fn spawn_handoff_reader<R: Read + Send + 'static>(
                 }
             }
             if !pending.is_empty() {
-                if let Some(adopted) = sink.lock().unwrap().clone() {
-                    flush_line(pending, &adopted);
+                if let Some(adopted) = sink.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+                    write_adopted_line(pending, prefix, &adopted);
                 }
             }
         }
@@ -412,11 +428,49 @@ pub fn run_captured_or_keep(mut cmd: Command, timeout: Duration) -> io::Result<C
                 break child.wait().ok();
             }
             Ok(None) if Instant::now() >= deadline => {
-                let stdout_so_far = out_buf.lock().unwrap().render();
-                let stderr_so_far = err_buf.lock().unwrap().render();
+                let stdout_so_far = {
+                    let mut b = out_buf.lock().unwrap_or_else(|e| e.into_inner());
+                    let text = b.render();
+                    b.clear();
+                    text
+                };
+                let stderr_so_far = {
+                    let mut b = err_buf.lock().unwrap_or_else(|e| e.into_inner());
+                    let text = b.render();
+                    b.clear();
+                    text
+                };
                 let attach_sink = Box::new(
                     move |ring: Arc<Mutex<VecDeque<String>>>, log: Arc<Mutex<std::fs::File>>| {
-                        *shared_sink.lock().unwrap() = Some((ring, log));
+                        let adopted = (ring, log);
+                        let mut sink_guard = shared_sink.lock().unwrap_or_else(|e| e.into_inner());
+                        let out_gap = {
+                            let mut b = out_buf.lock().unwrap_or_else(|e| e.into_inner());
+                            let text = b.render();
+                            b.clear();
+                            text
+                        };
+                        let err_gap = {
+                            let mut b = err_buf.lock().unwrap_or_else(|e| e.into_inner());
+                            let text = b.render();
+                            b.clear();
+                            text
+                        };
+                        for line in out_gap.lines() {
+                            write_adopted_line(
+                                line.trim_end_matches('\r').to_string(),
+                                None,
+                                &adopted,
+                            );
+                        }
+                        for line in err_gap.lines() {
+                            write_adopted_line(
+                                line.trim_end_matches('\r').to_string(),
+                                Some("[stderr] "),
+                                &adopted,
+                            );
+                        }
+                        *sink_guard = Some(adopted);
                     },
                 );
                 return Ok(CapturedOrRunning::Running(RunningProcess {

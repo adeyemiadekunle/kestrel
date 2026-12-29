@@ -1279,6 +1279,39 @@ fn score_in(output: &str) -> Option<f64> {
     if let (Some(all), Some(passed)) = (node("tests "), node("pass ")) {
         return share(passed, all);
     }
+    // Rust (`cargo test`): "test result: ok. 5 passed; 1 failed; 0 ignored; ..."
+    let mut rust_passed = 0.0_f64;
+    let mut rust_failed = 0.0_f64;
+    let mut saw_rust = false;
+    for line in output.lines().map(str::trim) {
+        let Some(rest) = line.strip_prefix("test result:") else {
+            continue;
+        };
+        let Some((_, counts)) = rest.split_once('.') else {
+            continue;
+        };
+        let mut p = None;
+        let mut f = None;
+        for part in counts.split(';') {
+            let mut words = part.split_whitespace();
+            let Some(num) = words.next().and_then(|w| w.parse::<f64>().ok()) else {
+                continue;
+            };
+            match words.next() {
+                Some("passed") => p = Some(num),
+                Some("failed") => f = Some(num),
+                _ => {}
+            }
+        }
+        if let (Some(p), Some(f)) = (p, f) {
+            rust_passed += p;
+            rust_failed += f;
+            saw_rust = true;
+        }
+    }
+    if saw_rust {
+        return share(rust_passed, rust_passed + rust_failed);
+    }
     // Go with -v: "=== RUN   TestName" and "--- PASS: TestName (0.00s)". Parts have a slash.
     let go = |start: &str| {
         let lines = output.lines().filter_map(|line| line.strip_prefix(start));
@@ -1481,6 +1514,10 @@ mod tests {
             (
                 "=== RUN   TestA\n=== RUN   TestA/one\n--- PASS: TestA (0.00s)\n=== RUN   TestB\npanic: x",
                 Some(0.5),
+            ),
+            (
+                "test result: ok. 3 passed; 0 failed; 0 ignored;\ntest result: FAILED. 1 passed; 1 failed; 0 ignored;",
+                Some(0.8),
             ),
             ("syntax error", None),
             ("", None),
