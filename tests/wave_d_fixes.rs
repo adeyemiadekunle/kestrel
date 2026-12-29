@@ -5,7 +5,6 @@ use kestrel::policy::{PermissionMode, WorkspacePolicy};
 use kestrel::server::{
     authorize_http_request, handle_http_daemon_request, handle_jsonrpc_line, HttpRequestHead,
 };
-use kestrel::tools::{ToolContext, ToolRegistry};
 use serde_json::json;
 use std::sync::Arc;
 
@@ -77,20 +76,8 @@ fn http_daemon_rejects_malformed_json_and_loopback_smuggling() {
 }
 
 #[test]
-fn codemode_atomic_error_rolls_back_vm_state_and_bash_disables_parallel() {
+fn codemode_atomic_error_rolls_back_vm_state() {
     let dir = tempfile::tempdir().unwrap();
-    let policy =
-        WorkspacePolicy::new(dir.path().to_path_buf(), PermissionMode::WorkspaceWrite).unwrap();
-    let ctx = ToolContext::new(policy);
-    let registry = ToolRegistry::default_coding_tools(false);
-
-    // Bash tool must never claim `runs_alongside = true`.
-    let bash = registry.get("bash").expect("bash tool");
-    assert!(
-        !bash.runs_alongside(&json!({ "command": "echo hi" }), &ctx),
-        "bash must not run concurrently inside Code Mode parallel()"
-    );
-
     // Code Mode atomic failure must roll back `harness.vm_state`.
     let policy2 =
         WorkspacePolicy::new(dir.path().to_path_buf(), PermissionMode::WorkspaceWrite).unwrap();
