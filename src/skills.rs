@@ -175,6 +175,8 @@ impl SkillChoices {
 /// and symlink-confined bundled resource reading.
 #[derive(Debug, Clone, Default)]
 pub struct SkillManager {
+    /// Unfiltered discovered + remote skills so `chosen(&cfg)` can re-enable previously disabled skills.
+    all_skills: BTreeMap<String, SkillRecord>,
     skills: BTreeMap<String, SkillRecord>,
     catalog: PortableSkillCatalog,
     /// Fingerprints of the skills of MCP servers that the user allowed in this session.
@@ -252,11 +254,12 @@ impl SkillManager {
         let mut disabled: HashSet<String> = choices.disabled.into_iter().collect();
         let in_settings = cfg.disabled_skills.iter();
         disabled.extend(in_settings.map(|name| name.trim().to_ascii_lowercase()));
-        let mut skills = self.skills;
+        let mut skills = self.all_skills.clone();
         skills.retain(|name, skill| {
             !disabled.contains(name) && (cfg.builtin_skills || skill.source != SkillSource::Builtin)
         });
         Self {
+            all_skills: self.all_skills,
             allowed: self.allowed,
             ..Self::from_records(skills)
         }
@@ -264,12 +267,17 @@ impl SkillManager {
 
     /// Adds skills of MCP servers. They never replace another skill.
     pub fn with_remote(self, remote: impl IntoIterator<Item = SkillRecord>) -> Self {
+        let mut all_skills = self.all_skills;
         let mut skills = self.skills;
         for skill in remote {
             let name = skill.meta.name.to_ascii_lowercase();
+            all_skills
+                .entry(name.clone())
+                .or_insert_with(|| skill.clone());
             skills.entry(name).or_insert(skill);
         }
         Self {
+            all_skills,
             allowed: self.allowed,
             ..Self::from_records(skills)
         }
@@ -440,6 +448,7 @@ impl SkillManager {
         });
         let catalog = PortableSkillCatalog::from_summaries(summaries.collect());
         Self {
+            all_skills: skills.clone(),
             skills,
             catalog,
             allowed: Default::default(),

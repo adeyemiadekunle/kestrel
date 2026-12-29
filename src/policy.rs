@@ -543,6 +543,9 @@ pub struct WorkspacePolicy {
     /// Folders outside of the project that are worked in as well, without links. See
     /// [`Self::add_folder`].
     pub folders: Vec<PathBuf>,
+    /// Subset of [`Self::folders`] added via [`Self::use_config`] so live reloads remove stale
+    /// config folders without dropping runtime folders added explicitly via `/add-dir`.
+    config_folders: Vec<PathBuf>,
     pub mode: PermissionMode,
     pub sandbox_mode: SandboxMode,
     pub sandbox_passthrough_env: Vec<String>,
@@ -565,6 +568,8 @@ pub struct WorkspacePolicy {
     pub(crate) builtin_check_decision: Arc<Mutex<Option<bool>>>,
     /// What the user should know about the settings, and was not told yet.
     pub(crate) notes: Vec<String>,
+    /// Config-sourced notes from the most recent [`Self::use_config`] call so reloads don't duplicate them.
+    config_notes: Vec<String>,
 }
 
 impl WorkspacePolicy {
@@ -580,6 +585,7 @@ impl WorkspacePolicy {
             trust_root: canonical_root.clone(),
             canonical_root,
             folders: Vec::new(),
+            config_folders: Vec::new(),
             mode,
             sandbox_mode: SandboxMode::Auto,
             sandbox_passthrough_env: Vec::new(),
@@ -593,6 +599,7 @@ impl WorkspacePolicy {
             trust: crate::trust::WorkspaceTrust::default(),
             builtin_check_decision: Default::default(),
             notes: Vec::new(),
+            config_notes: Vec::new(),
         })
     }
 
@@ -796,14 +803,31 @@ impl WorkspacePolicy {
 
     /// Takes over what the settings say about folders, commands and websites.
     pub fn use_config(&mut self, config: &crate::config::HarnessConfig) {
+        if !self.config_folders.is_empty() {
+            let prev = std::mem::take(&mut self.config_folders);
+            self.folders.retain(|f| !prev.contains(f));
+        }
+        if !self.config_notes.is_empty() {
+            let prev_notes = std::mem::take(&mut self.config_notes);
+            self.notes.retain(|n| !prev_notes.contains(n));
+        }
         let everywhere = config.folders.iter().map(|dir| ("folders", Path::new(dir)));
         let here = config.project_folders.iter();
         let here = here.filter(|added| added.project == self.canonical_root);
         let here = here.map(|added| ("project_folders", added.folder.as_path()));
         for (name, folder) in everywhere.chain(here).collect::<Vec<_>>() {
-            if let Err(e) = self.add_folder(folder) {
-                let note = format!("`{name}` in the settings: {e:#}");
-                self.notes.push(note);
+            let before_len = self.folders.len();
+            match self.add_folder(folder) {
+                Ok(real) => {
+                    if self.folders.len() > before_len && !self.config_folders.contains(&real) {
+                        self.config_folders.push(real);
+                    }
+                }
+                Err(e) => {
+                    let note = format!("`{name}` in the settings: {e:#}");
+                    self.config_notes.push(note.clone());
+                    self.notes.push(note);
+                }
             }
         }
         self.sandbox_passthrough_env = config.sandbox_passthrough_env.clone();

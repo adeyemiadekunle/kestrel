@@ -1185,15 +1185,17 @@ impl AgentHarness {
 
     pub fn set_harness_config(&mut self, mut cfg: crate::config::HarnessConfig) {
         self.plugins.apply_to_config(&mut cfg);
-        if !cfg.lsp_servers.is_empty() {
+        let lsp_changed = self
+            .harness_config
+            .as_ref()
+            .is_none_or(|prev| prev.lsp_servers != cfg.lsp_servers);
+        if lsp_changed {
             self.lsp = Arc::new(crate::intel::lsp::LspManager::new(
                 self.policy.canonical_root.clone(),
                 cfg.lsp_servers.clone(),
             ));
         }
-        if !cfg.hooks.is_empty() {
-            self.set_hooks(cfg.hooks.clone());
-        }
+        self.set_hooks(cfg.hooks.clone());
         self.skills = Arc::new((*self.skills).clone().chosen(&cfg));
         self.harness_config = Some(Arc::new(cfg));
         self.suggestions = Default::default();
@@ -3899,7 +3901,17 @@ impl AgentHarness {
                         })
                     })
                     .collect();
-                handles.into_iter().map(|h| h.join().unwrap()).collect()
+                handles
+                    .into_iter()
+                    .map(|h| {
+                        h.join().unwrap_or_else(|_| {
+                            (
+                                ToolOutput::err("internal error: tool execution panicked"),
+                                0,
+                            )
+                        })
+                    })
+                    .collect()
             });
 
             for (tc, (out, dur)) in calls.iter().zip(results.iter()) {

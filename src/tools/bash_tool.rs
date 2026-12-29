@@ -261,7 +261,15 @@ impl Tool for BashTool {
                     let partial_out = strip_ansi_escapes(&running.stdout_so_far);
                     let partial_err = strip_ansi_escapes(&running.stderr_so_far);
                     let hook = ctx.gate.when_task_ends(&ctx.policy.canonical_root);
-                    match ctx.tasks.adopt_running(&ctx.policy, cmd, running, hook) {
+                    let adopted = ctx.tasks.adopt_running(&ctx.policy, cmd, running, hook);
+                    let changes =
+                        before.and_then(|b| ctx.checkpoints.mark_changed_since(&b, &ctx.policy));
+                    if changes.is_none() {
+                        ctx.checkpoints.mark_unwatched_command();
+                    }
+                    // The process is still alive and may continue modifying files after promotion.
+                    ctx.checkpoints.invalidate_state_cache();
+                    match adopted {
                         Ok(summary) => {
                             let mut combined = String::new();
                             if !partial_out.trim().is_empty() {
