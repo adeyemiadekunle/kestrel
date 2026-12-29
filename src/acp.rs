@@ -330,6 +330,28 @@ impl Server {
                 let steered = !message.trim().is_empty() && session.control.steer(message);
                 Ok(json!({ "steered": steered }))
             }
+            "_kestrel/trust_workspace" => {
+                let session = self.session(params)?;
+                let mut slot = session.harness.lock().unwrap();
+                let harness = slot.as_mut().ok_or_else(busy)?;
+                let root = harness.policy.canonical_root.clone();
+                let store = crate::plugins::TrustedPluginsStore::new(
+                    crate::plugins::TrustedPluginsStore::default_path(),
+                );
+                let digest = crate::trust::workspace_digest(&root);
+                store
+                    .trust_workspace(&root, &digest)
+                    .map_err(|e| (INTERNAL, format!("failed trusting workspace: {e:#}")))?;
+                let trust = crate::trust::WorkspaceTrust::Store(store);
+                let refreshed = crate::config::HarnessConfig::load_with_trust(None, &root, &trust)
+                    .map_err(|e| (INTERNAL, format!("failed reloading config: {e:#}")))?;
+                harness.policy.trust = trust;
+                harness.apply_settings(&refreshed);
+                Ok(json!({
+                    "trusted": true,
+                    "untrustedSettings": refreshed.ignored_workspace_settings,
+                }))
+            }
             "session/close" => {
                 let id = text(params, "sessionId")?;
                 if let Some(session) = self.sessions.lock().unwrap().remove(id) {
@@ -439,10 +461,25 @@ impl Server {
         if !params["sessionId"].is_string() {
             reply["sessionId"] = json!(id);
         }
-        // The protocol has no suggestions, so this is for the extension of Kestrel.
+        // The protocol has no suggestions or workspace trust metadata, so this is for Kestrel editors.
         let suggestions = harness.suggestions();
+        let mut kestrel_meta = serde_json::Map::new();
         if let Some(model) = &suggestions.model {
-            reply["_meta"] = json!({ "kestrel": { "suggestionModel": model } });
+            kestrel_meta.insert("suggestionModel".into(), json!(model));
+        }
+        if !config.ignored_workspace_settings.is_empty() {
+            kestrel_meta.insert(
+                "untrustedSettings".into(),
+                json!(config.ignored_workspace_settings),
+            );
+        }
+        let mut notes = harness.notes.clone();
+        notes.extend(harness.policy.notes.iter().cloned());
+        if !notes.is_empty() {
+            kestrel_meta.insert("notes".into(), json!(notes));
+        }
+        if !kestrel_meta.is_empty() {
+            reply["_meta"] = json!({ "kestrel": Value::Object(kestrel_meta) });
         }
         let session = Opened {
             control: harness.control.clone(),

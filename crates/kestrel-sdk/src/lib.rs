@@ -654,6 +654,20 @@ impl HeadlessHarness {
         self.inner.set_permission_mode(mode);
     }
 
+    /// Unified diff summaries for files modified in `"turn"` (default) or `"session"`.
+    pub fn diff(&self, scope: &str) -> Vec<String> {
+        if scope.eq_ignore_ascii_case("session") {
+            self.inner.checkpoints.diff_session()
+        } else {
+            self.inner.checkpoints.diff_current_vs_last_turn()
+        }
+    }
+
+    /// Reverts only the specified file from its most recent checkpoint in this session.
+    pub fn undo_file(&mut self, path: &str) -> Result<kestrel::checkpoint::Undone> {
+        self.inner.undo_file(path)
+    }
+
     pub fn add_tool(&mut self, tool: Arc<dyn Tool>) {
         self.inner.add_extra_tool(tool);
     }

@@ -2791,15 +2791,23 @@ fn run_tui_loop(
                 _ => crate::notify::seen(),
             }
             match event {
-                Event::Key(key) if key.kind == KeyEventKind::Press => {
+                Event::Key(key) if key.kind != KeyEventKind::Release => {
                     handle_key(&mut app, key, &mut harness_slot, &mut worker_rx, config);
                 }
                 Event::Mouse(mouse) => match mouse.kind {
                     MouseEventKind::ScrollUp => {
-                        app.scroll_chat(3);
+                        if app.pending_approval.is_some() {
+                            app.scroll_approval(-3);
+                        } else {
+                            app.scroll_chat(3);
+                        }
                     }
                     MouseEventKind::ScrollDown => {
-                        app.scroll_chat(-3);
+                        if app.pending_approval.is_some() {
+                            app.scroll_approval(3);
+                        } else {
+                            app.scroll_chat(-3);
+                        }
                     }
                     _ => {}
                 },
@@ -2812,6 +2820,28 @@ fn run_tui_loop(
                 Event::Paste(text) if app.pending_question.is_some() => {
                     if let Some(open) = app.pending_question.as_mut() {
                         open.write(&text);
+                    }
+                }
+                Event::Paste(text) if app.pending_approval.is_some() => {
+                    let clean = text.replace(['\r', '\n'], " ");
+                    app.approval_note.push_str(&clean);
+                }
+                Event::Paste(text) if app.show_model_picker => {
+                    app.model_filter.push_str(&text.replace(['\r', '\n'], ""));
+                    app.model_picker_idx = 0;
+                }
+                Event::Paste(text) if app.show_session_picker => {
+                    app.session_filter.push_str(&text.replace(['\r', '\n'], ""));
+                    app.session_picker_idx = 0;
+                }
+                Event::Paste(text) if app.show_command_palette => {
+                    app.command_filter.push_str(&text.replace(['\r', '\n'], ""));
+                    app.command_picker_idx = 0;
+                }
+                Event::Paste(text) if app.recall.is_some() => {
+                    if let Some(recall) = app.recall.as_mut() {
+                        recall.words.push_str(&text.replace(['\r', '\n'], " "));
+                        recall.row = 0;
                     }
                 }
                 Event::Paste(text) if app.accepts_text() => {
