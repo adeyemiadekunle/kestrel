@@ -6,11 +6,11 @@
 
 use crate::paths::PathExt;
 use crate::sandbox::is_secret_env_var;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use walkdir::WalkDir;
 
 /// Shown to the model in place of a credential.
@@ -201,6 +201,47 @@ fn env_files(root: &Path) -> Vec<PathBuf> {
     files
 }
 
+fn parsed_env_values(path: &Path) -> Vec<String> {
+    type EnvCache = HashMap<PathBuf, (Option<SystemTime>, u64, Vec<String>)>;
+    static CACHE: OnceLock<Mutex<EnvCache>> = OnceLock::new();
+    let Ok(meta) = std::fs::metadata(path) else {
+        return Vec::new();
+    };
+    if !meta.is_file() || meta.len() >= 256 * 1024 {
+        return Vec::new();
+    }
+    let mtime = meta.modified().ok();
+    let len = meta.len();
+    let cache = CACHE.get_or_init(Default::default);
+    if let Some((cached_mtime, cached_len, cached_vals)) =
+        cache.lock().unwrap_or_else(|e| e.into_inner()).get(path)
+    {
+        if *cached_mtime == mtime && *cached_len == len {
+            return cached_vals.clone();
+        }
+    }
+    let Ok(contents) = std::fs::read(path) else {
+        return Vec::new();
+    };
+    let contents = String::from_utf8_lossy(&contents);
+    let mut parsed = Vec::new();
+    for range in credentials_in(&contents) {
+        let value = contents[range].trim();
+        let value = match value.chars().next() {
+            Some('"' | '\'') => value.trim_matches(|c| c == '"' || c == '\''),
+            // An unquoted value may be followed by a comment.
+            _ => value.split(" #").next().unwrap_or(value).trim(),
+        };
+        parsed.extend(distinctive_parts(value).map(str::to_string));
+    }
+    let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+    if guard.len() >= 256 {
+        guard.clear();
+    }
+    guard.insert(path.to_path_buf(), (mtime, len, parsed.clone()));
+    parsed
+}
+
 /// Replaces every known credential value in tool output.
 pub fn redact(text: &str, workspace_root: &Path) -> Option<String> {
     let mut values: Vec<String> = known().lock().unwrap().iter().cloned().collect();
@@ -211,20 +252,7 @@ pub fn redact(text: &str, workspace_root: &Path) -> Option<String> {
         paths.push(root.join(".env"));
     }
     for path in paths {
-        let small = std::fs::metadata(&path).is_ok_and(|m| m.is_file() && m.len() < 256 * 1024);
-        let Some(contents) = small.then(|| std::fs::read(&path).ok()).flatten() else {
-            continue;
-        };
-        let contents = String::from_utf8_lossy(&contents);
-        for range in credentials_in(&contents) {
-            let value = contents[range].trim();
-            let value = match value.chars().next() {
-                Some('"' | '\'') => value.trim_matches(|c| c == '"' || c == '\''),
-                // An unquoted value may be followed by a comment.
-                _ => value.split(" #").next().unwrap_or(value).trim(),
-            };
-            values.extend(distinctive_parts(value).map(str::to_string));
-        }
+        values.extend(parsed_env_values(&path));
     }
     values.retain(|v| text.contains(v.as_str()));
     if values.is_empty() {
