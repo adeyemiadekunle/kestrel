@@ -3,7 +3,7 @@
 
 use super::ask::Inbox;
 use super::{read_jsonrpc_message, write_in_background, write_jsonrpc_message, NotJson};
-use crate::sandbox::is_secret_env_var;
+use crate::sandbox::is_secret_env;
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
@@ -62,7 +62,7 @@ impl Launch {
 
         cmd.env_clear();
         for (k, v) in std::env::vars() {
-            if !is_secret_env_var(&k) || self.passthrough_env.contains(&k) {
+            if !is_secret_env(&k, &v) || self.passthrough_env.contains(&k) {
                 cmd.env(k, v);
             }
         }

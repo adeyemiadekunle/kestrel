@@ -1001,7 +1001,26 @@ impl PluginManager {
                 ));
                 std::fs::create_dir_all(&tmp)?;
                 let guard = RemoveOnDrop(tmp.clone());
-                let mut args = vec!["clone", "--depth", "1"];
+                let no_hooks = if cfg!(windows) {
+                    "core.hooksPath=NUL"
+                } else {
+                    "core.hooksPath=/dev/null"
+                };
+                let mut args = vec![
+                    "-c",
+                    no_hooks,
+                    "-c",
+                    "core.symlinks=false",
+                    "-c",
+                    "core.fsmonitor=false",
+                    "-c",
+                    "filter.lfs.smudge=",
+                    "-c",
+                    "filter.lfs.process=",
+                    "clone",
+                    "--depth",
+                    "1",
+                ];
                 if let Some(ref r) = git_ref {
                     args.push("--branch");
                     args.push(r.as_str());
@@ -1013,6 +1032,8 @@ impl PluginManager {
 
                 let out = Command::new("git")
                     .args(&args)
+                    .env("GIT_TERMINAL_PROMPT", "0")
+                    .env("GIT_LFS_SKIP_SMUDGE", "1")
                     .output()
                     .with_context(|| format!("failed spawning git clone for '{repo_url}'"))?;
                 if !out.status.success() {

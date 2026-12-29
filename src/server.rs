@@ -1717,18 +1717,37 @@ pub fn serve_http(addr: &str, harness: &mut AgentHarness) -> Result<()> {
     let shared = RwLock::new(SharedRpcState::from_harness(harness));
     let harness_lock = Mutex::new(harness);
 
+    const MAX_HTTP_CONNS: usize = 64;
+    let active_conns = std::sync::atomic::AtomicUsize::new(0);
+    struct ConnGuard<'a>(&'a std::sync::atomic::AtomicUsize);
+    impl Drop for ConnGuard<'_> {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+        }
+    }
+
     std::thread::scope(|scope| {
-        for stream in listener.incoming().flatten() {
+        for mut stream in listener.incoming().flatten() {
+            if active_conns.fetch_add(1, std::sync::atomic::Ordering::AcqRel) >= MAX_HTTP_CONNS {
+                active_conns.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+                let _ = write_http_error(&mut stream, 503, "too many concurrent connections");
+                continue;
+            }
             let token = &token;
             let control = &control;
             let shared = &shared;
             let harness_lock = &harness_lock;
+            let active_conns = &active_conns;
             scope.spawn(move || {
-                // One misbehaving client must not take the daemon down.
-                if let Err(e) =
+                let _guard = ConnGuard(active_conns);
+                // One misbehaving client or panicking handler must not take the daemon down.
+                let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     serve_http_connection(stream, harness_lock, shared, control, token, loopback)
-                {
-                    eprintln!("kestrel HTTP: {e:#}");
+                }));
+                match outcome {
+                    Ok(Ok(())) => {}
+                    Ok(Err(e)) => eprintln!("kestrel HTTP: {e:#}"),
+                    Err(_) => eprintln!("kestrel HTTP: connection handler panicked"),
                 }
             });
         }
@@ -1925,6 +1944,7 @@ fn write_http_response(
         404 => "Not Found",
         411 => "Length Required",
         413 => "Payload Too Large",
+        503 => "Service Unavailable",
         _ => "Internal Server Error",
     };
     write!(

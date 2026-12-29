@@ -165,6 +165,18 @@ fn content_hash(bytes: &[u8]) -> u64 {
     hasher.finish()
 }
 
+impl Drop for CheckpointManager {
+    fn drop(&mut self) {
+        let sid = self.session_id.lock().unwrap_or_else(|e| e.into_inner());
+        if !sid.is_empty() {
+            active_session_edits()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .retain(|_, (owner, _)| owner != sid.as_str());
+        }
+    }
+}
+
 impl CheckpointManager {
     pub fn new() -> Self {
         Self::default()
@@ -172,10 +184,9 @@ impl CheckpointManager {
 
     /// The same, for a project in whose data folder copies can be kept.
     pub(crate) fn for_project(root: &Path) -> Self {
-        Self {
-            root: Mutex::new(Some(root.to_path_buf())),
-            ..Self::default()
-        }
+        let mgr = Self::default();
+        *mgr.root.lock().unwrap() = Some(root.to_path_buf());
+        mgr
     }
 
     /// Associates this checkpoint manager with a session ID so concurrent sessions in the same

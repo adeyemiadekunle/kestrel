@@ -118,7 +118,7 @@ pub fn is_secret_env_var(key: &str) -> bool {
 
 /// The same, and also looks for a password in an address, as in `redis://me:password@host`. A
 /// command could not use the network without the address of a proxy, so that one is left.
-fn is_secret_env(key: &str, value: &str) -> bool {
+pub(crate) fn is_secret_env(key: &str, value: &str) -> bool {
     let has_login = || {
         let (_, rest) = value.split_once("://")?;
         let (login, _) = rest.split(['/', '?', '#']).next()?.rsplit_once('@')?;

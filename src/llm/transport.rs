@@ -1056,9 +1056,33 @@ fn send_https_curl_inner(
                 LlmError::Transport(format!("failed writing temp request file: {e}"))
             })?;
         }
-        #[cfg(not(unix))]
+        #[cfg(windows)]
         {
-            std::fs::write(&path, b).map_err(|e| {
+            use std::os::windows::fs::OpenOptionsExt;
+            const FILE_ATTRIBUTE_HIDDEN: u32 = 0x0000_0002;
+            const FILE_ATTRIBUTE_TEMPORARY: u32 = 0x0000_0100;
+            let mut f = std::fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .attributes(FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_TEMPORARY)
+                .open(&path)
+                .map_err(|e| {
+                    LlmError::Transport(format!("failed creating temp request file: {e}"))
+                })?;
+            f.write_all(b).map_err(|e| {
+                LlmError::Transport(format!("failed writing temp request file: {e}"))
+            })?;
+        }
+        #[cfg(all(not(unix), not(windows)))]
+        {
+            let mut f = std::fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .open(&path)
+                .map_err(|e| {
+                    LlmError::Transport(format!("failed creating temp request file: {e}"))
+                })?;
+            f.write_all(b).map_err(|e| {
                 LlmError::Transport(format!("failed writing temp request file: {e}"))
             })?;
         }

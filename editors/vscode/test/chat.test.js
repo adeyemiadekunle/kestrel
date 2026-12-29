@@ -493,6 +493,20 @@ test("links lead to files of the project and nowhere else", () => {
   assert.deepEqual(readLink("src/a%20b.js:12"), { path: "src/a b.js", line: 12 });
   assert.deepEqual(readLink("src/a.js#L3-L9"), { path: "src/a.js", line: 3 });
   assert.deepEqual(readLink("100%.txt"), { path: "100%.txt", line: undefined });
+
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), "kestrel-place-out-"));
+  const inside = fs.mkdtempSync(path.join(os.tmpdir(), "kestrel-place-in-"));
+  try {
+    const secret = path.join(outside, "secret.txt");
+    fs.writeFileSync(secret, "top-secret");
+    fs.symlinkSync(secret, path.join(inside, "escape.txt"));
+    fs.writeFileSync(path.join(inside, "ok.txt"), "safe");
+    assert.equal(placeOf(inside, "escape.txt"), undefined, "symlink escaping workspace must be rejected");
+    assert.equal(placeOf(inside, "ok.txt")?.name, "ok.txt");
+  } finally {
+    fs.rmSync(inside, { recursive: true, force: true });
+    fs.rmSync(outside, { recursive: true, force: true });
+  }
 });
 
 test("a change is shown with the lines around it", () => {
