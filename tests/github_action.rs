@@ -97,7 +97,7 @@ fn action(dir: &Path, url: &str, inputs: &[(&str, &str)]) -> Run {
         .env("INPUT_MODEL", "openai/some-model")
         .env("INPUT_FILE", "")
         .env("INPUT_MODE", "read-only")
-        .env("INPUT_MAX_COST", "5")
+        .env("INPUT_MAX_COST", "")
         .env("INPUT_MAX_STEPS", "")
         .env("INPUT_SANDBOX", "os-enforced")
         .env("INPUT_DIRECTORY", at("project"))

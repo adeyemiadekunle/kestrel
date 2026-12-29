@@ -20,8 +20,8 @@ inputs:
     description: read-only, or workspace-write to let Kestrel change files and run commands
     default: read-only
   max-cost:
-    description: The most this may cost, in US dollars, as estimated from list prices. Empty for no limit.
-    default: '5'
+    description: Optional spending cap in US dollars, as estimated from list prices. Empty for no limit.
+    default: ''
   thinking:
     description: How much the model thinks (low, medium, high, xhigh or max). Without it, the settings count, or else its company decides.
     default: ''

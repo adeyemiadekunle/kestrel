@@ -164,7 +164,7 @@ To use [your company's cloud](../docs/#models-in-your-companys-cloud), sign in w
 | `model` | The model | The one in your settings |
 | `input-file` | A file whose text comes after the prompt, up to 1 MB | |
 | `mode` | `read-only`, or `workspace-write` to change files and run commands | `read-only` |
-| `max-cost` | The most it may cost, in US dollars by list prices. Empty for no limit | `5` |
+| `max-cost` | Optional spending cap in US dollars by list prices. Empty for no limit | |
 | `thinking` | How much the model thinks: `low`, `medium`, `high`, `xhigh` or `max` | What your settings say, or else the company behind the model |
 | `max-steps` | The most steps | 80, or what your settings say |
 | `sandbox` | With `os-enforced`, no command runs without a sandbox | `os-enforced` |
