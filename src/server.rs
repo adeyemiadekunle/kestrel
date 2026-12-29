@@ -1487,6 +1487,58 @@ pub fn handle_http_daemon_request(
             (200, json!({ "live": true, "models": models }))
         }
         ("POST", "/v1/stop") => (200, json!({ "stopped": harness.control.stop() })),
+        ("POST", "/v1/steer") => {
+            let params = match parse_args() {
+                Ok(v) => v,
+                Err(err) => return err,
+            };
+            let msg = params
+                .get("message")
+                .or_else(|| params.get("text"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if msg.trim().is_empty() {
+                return http_error(400, "missing required param: message");
+            }
+            (200, json!({ "accepted": harness.control.steer(msg) }))
+        }
+        ("GET", "/v1/diff") => {
+            let scope = query
+                .split('&')
+                .find_map(|kv| kv.strip_prefix("scope="))
+                .unwrap_or("turn");
+            let diffs = if scope.eq_ignore_ascii_case("session") {
+                harness.checkpoints.diff_session()
+            } else {
+                harness.checkpoints.diff_current_vs_last_turn()
+            };
+            (200, json!({ "diffs": diffs, "scope": scope }))
+        }
+        ("POST", "/v1/undo") => match harness.undo() {
+            Ok(undone) => (
+                200,
+                json!({
+                    "restored": undone.restored,
+                    "changed_during_commands": undone.during_commands,
+                    "copies": undone.copies,
+                }),
+            ),
+            Err(e) => return http_error(400, &format!("{e:#}")),
+        },
+        ("POST", "/v1/redo") => match harness.redo() {
+            Ok(restored) => (200, json!({ "restored": restored })),
+            Err(e) => return http_error(400, &format!("{e:#}")),
+        },
+        ("POST", "/v1/compact") => {
+            let params = match parse_args() {
+                Ok(v) => v,
+                Err(err) => return err,
+            };
+            match harness.compact(optional_text(&params, "focus")) {
+                Ok((before, after)) => (200, json!({ "before": before, "after": after })),
+                Err(e) => return http_error(500, &format!("{e:#}")),
+            }
+        }
         ("POST", "/v1/btw") => {
             let params = match parse_args() {
                 Ok(v) => v,
@@ -1826,6 +1878,7 @@ fn shared_http_route(
         }
         ("POST", "/v1/suggest") => Some((SUGGEST, parse_json_body(body)?)),
         ("GET", "/v1/worktrees") => Some(("worktree.list", json!({}))),
+        ("GET", "/v1/tasks") => Some(("tasks.list", json!({}))),
         ("POST", "/v1/repo-map") => Some(("intel.repo_map", parse_json_body(body)?)),
         ("GET", "/v1/models") if !query.split('&').any(|kv| is_on(kv, "live")) => {
             Some(("models.list", json!({})))
@@ -1878,6 +1931,22 @@ fn serve_http_connection(
     }
     if head.method == "POST" && clean_path == "/v1/stop" {
         let resp = json!({ "stopped": control.stop() }).to_string();
+        return write_http_response(&mut stream, 200, "application/json", &resp);
+    }
+    if head.method == "POST" && clean_path == "/v1/steer" {
+        let params = match parse_json_body(&body) {
+            Ok(v) => v,
+            Err((status, ct, resp)) => return write_http_response(&mut stream, status, ct, &resp),
+        };
+        let msg = params
+            .get("message")
+            .or_else(|| params.get("text"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        if msg.trim().is_empty() {
+            return write_http_error(&mut stream, 400, "missing required param: message");
+        }
+        let resp = json!({ "accepted": control.steer(msg) }).to_string();
         return write_http_response(&mut stream, 200, "application/json", &resp);
     }
     if head.method == "POST" && clean_path == "/v1/completions" {

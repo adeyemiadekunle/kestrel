@@ -183,7 +183,13 @@ Every request needs the header `Authorization: Bearer <token>`, except `/health`
 | `GET /health` | Whether it runs (never blocks while a prompt runs) |
 | `POST /v1/prompt` | `session.prompt`. With the header `Accept: text/event-stream`, it streams each event live as it happens, followed by `done` with the result |
 | `POST /v1/stop` | `session.stop`. Stops an active prompt immediately |
+| `POST /v1/steer` | `session.steer`. Steers an active prompt without waiting for it to finish |
 | `POST /v1/btw` | `session.btw`. Ephemeral side question without changing session history |
+| `GET /v1/diff` | `session.diff` (optional `?scope=session` or `?scope=turn`) |
+| `POST /v1/undo` | `session.undo` |
+| `POST /v1/redo` | `session.redo` |
+| `POST /v1/compact` | `session.compact` |
+| `GET /v1/tasks` | `tasks.list` (runs concurrently without waiting for a prompt) |
 | `POST /v1/codemode` | `codemode.exec` |
 | `GET /v1/models` | `models.list`. With `?live=true`, it asks the providers that you have keys for |
 | `GET /v1/usage` | `usage.report`, such as `?days=7&here=true` |

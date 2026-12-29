@@ -545,6 +545,11 @@ impl McpClient {
         self.trusted.load(Ordering::Relaxed)
     }
 
+    /// Sets the workspace roots served to this MCP server on `roots/list`.
+    pub fn set_roots(&self, roots: Vec<std::path::PathBuf>) {
+        self.inbox.set_roots(roots);
+    }
+
     /// What the server says between its answers.
     fn hear(&self, message: &Value) {
         let method = message["method"].as_str().unwrap_or_default();

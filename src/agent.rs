@@ -1742,6 +1742,14 @@ impl AgentHarness {
 
     /// Notices from now on when these servers say that their tools or prompts have changed.
     pub fn add_mcp_clients(&mut self, clients: Vec<Arc<crate::mcp::McpClient>>) {
+        let roots: Vec<std::path::PathBuf> = self
+            .policy
+            .roots()
+            .map(std::path::Path::to_path_buf)
+            .collect();
+        for client in &clients {
+            client.set_roots(roots.clone());
+        }
         self.mcp_clients.extend(clients);
     }
 
