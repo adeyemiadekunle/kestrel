@@ -130,14 +130,7 @@ impl Tool for WorktreeMergeTool {
         else {
             return ToolOutput::err("missing required argument: id");
         };
-        let target_path = WorktreeManager::resolve(&ctx.policy.canonical_root, id)
-            .map(|wt| wt.path)
-            .unwrap_or_else(|_| {
-                WorktreeManager::worktrees_dir(&ctx.policy.canonical_root).join(id)
-            });
-        if let Err(e) = ctx.policy.check_action(&ActionKind::WriteFile(target_path)) {
-            return ToolOutput::err(format!("worktree_merge denied: {e}"));
-        }
+        let resolved_wt = WorktreeManager::resolve(&ctx.policy.canonical_root, id);
         let cleanup = args
             .get("cleanup")
             .and_then(|v| v.as_bool())
@@ -146,9 +139,28 @@ impl Tool for WorktreeMergeTool {
             .get("commit")
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
+        if ctx.policy.mode == crate::policy::PermissionMode::ReadOnly {
+            return ToolOutput::err("worktree_merge denied: write blocked in read-only mode");
+        }
+        if commit {
+            let branch = resolved_wt
+                .as_ref()
+                .map(|wt| wt.branch.as_str())
+                .unwrap_or(id);
+            if let Err(e) = ctx
+                .policy
+                .check_command(&format!("git merge --no-ff --no-edit {branch}"), false)
+            {
+                return ToolOutput::err(format!("worktree_merge denied: {e}"));
+            }
+        }
         let root = &ctx.policy.canonical_root;
         match ctx.checkpoints.recording(|before_write| {
-            WorktreeManager::merge_with_options(root, id, cleanup, commit, before_write)
+            let checked = |path: &std::path::Path| {
+                ctx.policy.check_merge_target(path)?;
+                before_write(path)
+            };
+            WorktreeManager::merge_with_options(root, id, cleanup, commit, &checked)
         }) {
             Ok(outcome) => {
                 let text = serde_json::to_string_pretty(&outcome)

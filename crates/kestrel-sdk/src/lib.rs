@@ -825,6 +825,12 @@ impl HeadlessHarness {
         self.inner.fork()
     }
 
+    /// Asks a quick ephemeral side question reusing the current conversation's cached prefix
+    /// with tools disabled, without adding the Q&A to session history.
+    pub fn btw(&mut self, question: &str) -> Result<String> {
+        self.inner.ask_btw(question)
+    }
+
     /// Replaces the older messages by a summary, which `focus` says what to keep in. Returns the size
     /// of the context before and after, in tokens.
     pub fn compact(&mut self, focus: Option<&str>) -> Result<(usize, usize)> {

@@ -376,7 +376,9 @@ pub fn first_run_setup(config_path: &std::path::Path) -> Result<Option<String>> 
     let local = providers.len() + 1;
     println!("  {local}. Ollama (local)       — run models on this computer, no API key needed");
     let provider = loop {
-        let answer = ask("\nChoose 1–9 (or press Enter to run the isolated offline demo): ")?;
+        let prompt =
+            format!("\nChoose 1–{local} (or press Enter to run the isolated offline demo): ");
+        let answer = ask(&prompt)?;
         if answer.is_empty() {
             return Ok(None);
         }
@@ -399,6 +401,30 @@ pub fn first_run_setup(config_path: &std::path::Path) -> Result<Option<String>> 
     let base_url = effective_base_url(provider, None);
     let live = if key_source(provider, &base_url).is_some() {
         Vec::new()
+    } else if provider == ProviderKind::OpenAi {
+        println!("\nHow would you like to connect OpenAI?");
+        println!("  1. Sign in with ChatGPT (browser OAuth)");
+        println!("  2. Sign in with ChatGPT (device code — SSH / headless)");
+        println!("  3. Paste an OpenAI API key (https://platform.openai.com/api-keys)");
+        let method = ask("Choose 1–3 [1]: ")?;
+        match method.trim() {
+            "" | "1" => {
+                let cfg = crate::openai_oauth::OpenAiOAuthConfig::default();
+                let saved = crate::openai_oauth::login_pkce(&base_url, &cfg)?;
+                println!("Signed in with ChatGPT (saved in {}).", saved.location);
+                Vec::new()
+            }
+            "2" => {
+                let cfg = crate::openai_oauth::OpenAiOAuthConfig::default();
+                let saved = crate::openai_oauth::login_device_code(&base_url, &cfg)?;
+                println!("Signed in with ChatGPT (saved in {}).", saved.location);
+                Vec::new()
+            }
+            _ => match prompt_until_saved(provider, &base_url)? {
+                Some(models) => models,
+                None => return Ok(None),
+            },
+        }
     } else {
         let (label, url) = provider_onboarding_info(provider);
         if !url.is_empty() {

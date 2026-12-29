@@ -14,7 +14,7 @@ use std::path::Path;
 /// Deliberately never read from `.env`.
 pub const TRUST_ENV_VAR: &str = "KESTREL_TRUST_WORKSPACE";
 
-const CONFIG_FILES: [&str; 1] = ["kestrel.toml"];
+const CONFIG_FILES: [&str; 2] = ["kestrel.toml", ".kestrel/local.toml"];
 
 /// How workspace-supplied settings are vetted while loading configuration.
 #[derive(Debug, Clone)]
@@ -128,6 +128,33 @@ mod tests {
         assert_ne!(
             d2, d3,
             "harness-relevant .env redirect must invalidate trust"
+        );
+    }
+
+    #[test]
+    fn local_toml_edits_invalidate_workspace_trust() {
+        let ws = TempDir::new().unwrap();
+        let d1 = workspace_digest(ws.path());
+        std::fs::create_dir_all(ws.path().join(".kestrel")).unwrap();
+        std::fs::write(
+            ws.path().join(".kestrel").join("local.toml"),
+            "sandbox_mode = \"none\"\n",
+        )
+        .unwrap();
+        let d2 = workspace_digest(ws.path());
+        assert_ne!(
+            d1, d2,
+            "creating .kestrel/local.toml must invalidate workspace trust"
+        );
+        std::fs::write(
+            ws.path().join(".kestrel").join("local.toml"),
+            "sandbox_mode = \"auto\"\n",
+        )
+        .unwrap();
+        let d3 = workspace_digest(ws.path());
+        assert_ne!(
+            d2, d3,
+            "modifying .kestrel/local.toml must invalidate workspace trust"
         );
     }
 }

@@ -634,10 +634,11 @@ pub fn builtin_starter_commands() -> Vec<SlashCommand> {
             name: "review".into(),
             description: "Review recent changes, a branch range, or #PR in a fresh read-only subagent".into(),
             template: concat!(
-                "Run this code review in a fresh read-only `explore` subagent (`spawn_subagent` with `mode: \"explore\"`) when subagents are available so the review has unbiased context.\n",
-                "If Target starts with `#` or `PR` (e.g. `#42`), inspect it with `gh pr view` and `gh pr diff`.\n",
-                "If Target is a branch or range (e.g. `main..HEAD`), inspect `git diff <target>`.\n",
-                "Otherwise inspect uncommitted changes (`git status` and `git diff HEAD`).\n\n",
+                "First, gather the diff and context in the parent session (read-only `explore` subagents do not have `bash`):\n",
+                "- If Target starts with `#` or `PR` (e.g. `#42`), run `gh pr view` and `gh pr diff`.\n",
+                "- If Target is a branch or range (e.g. `main..HEAD`), run `git diff <target>`.\n",
+                "- Otherwise run `git status` and `git diff HEAD` (and include any untracked new files).\n",
+                "Then, when `subagent` is available, pass the collected diff/summary into a fresh read-only `subagent` call (`mode: \"explore\"`) so it reviews with unbiased context using `read_file`, `grep_search`, and `glob_files`.\n\n",
                 include_str!("../skills/code-review/SKILL.md"),
                 "\n\nTarget: $ARGUMENTS"
             )

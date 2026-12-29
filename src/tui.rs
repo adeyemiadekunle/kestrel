@@ -335,6 +335,10 @@ const COMMANDS: &[(&str, &str)] = &[
     ("/undo", "Take back the file changes of the last turn"),
     ("/redo", "Bring back what was undone last"),
     (
+        "/btw",
+        "Ask a quick side question without changing the conversation",
+    ),
+    (
         "/compact",
         "Shorten the conversation for the model: /compact <what to keep>",
     ),

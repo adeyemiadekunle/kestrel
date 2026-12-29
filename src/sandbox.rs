@@ -908,6 +908,12 @@ fn seatbelt_profile(root: &Path, access: &Access) -> String {
     for path in left_alone.hidden.iter().chain(&left_alone.read_only) {
         fixed.insert(format!("(subpath {})", quoted(path)));
     }
+    // Protect workspace trust-boundary config files from silent sandbox modification.
+    for top in std::iter::once(root).chain(access.folders.iter().map(PathBuf::as_path)) {
+        for rel in ["kestrel.toml", ".kestrel/local.toml", ".mcp.json"] {
+            fixed.insert(format!("(subpath {})", quoted(&top.join(rel))));
+        }
+    }
     let protected = if fixed.is_empty() {
         String::new()
     } else {
@@ -1166,6 +1172,14 @@ fn bwrap_args(root: &Path, access: &Access, hidden: &[PathBuf]) -> Vec<std::ffi:
     }
     for path in &left_alone.read_only {
         add("--ro-bind", &[path, path]);
+    }
+    for top in std::iter::once(root).chain(access.folders.iter().map(PathBuf::as_path)) {
+        for rel in ["kestrel.toml", ".kestrel/local.toml", ".mcp.json"] {
+            let p = top.join(rel);
+            if p.exists() {
+                add("--ro-bind", &[&p, &p]);
+            }
+        }
     }
     for path in &left_alone.hidden {
         if path.is_dir() {

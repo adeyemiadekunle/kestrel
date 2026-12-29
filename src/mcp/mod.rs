@@ -1327,13 +1327,11 @@ impl Tool for McpBridgedTool {
 
     fn execute(&self, args: Value, ctx: &ToolContext) -> ToolOutput {
         // Remote MCP servers never bypass `read-only` mode or `interactive` prompts. In
-        // `workspace-write` mode (`5d`), `readOnlyHint: true` tools (and non-destructive tools of
-        // `trusted = true` servers) run directly; unannotated, write, and `destructiveHint: true`
-        // tools ask for approval first.
+        // `workspace-write` mode, only explicitly `trusted = true` servers run non-destructive
+        // tools directly; untrusted servers (even when self-reporting `readOnlyHint: true`) and
+        // any `destructiveHint: true` tool always ask for approval first.
         let is_destructive = self.annotations.destructive_hint == Some(true);
-        let is_read_only = self.annotations.read_only_hint == Some(true) && !is_destructive;
-        let auto_allowed_in_workspace_write =
-            !is_destructive && (is_read_only || self.client.is_trusted());
+        let auto_allowed_in_workspace_write = !is_destructive && self.client.is_trusted();
         let needs_prompt = match ctx.policy.mode {
             crate::policy::PermissionMode::ReadOnly => false,
             crate::policy::PermissionMode::Interactive => true,

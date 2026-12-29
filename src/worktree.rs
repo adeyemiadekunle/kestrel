@@ -673,6 +673,18 @@ impl WorktreeManager {
             );
         }
 
+        // Validate every target file touched by the merge before executing `git merge`.
+        let top = PathBuf::from(Self::git_ok(
+            &canon_root,
+            &["rev-parse", "--show-toplevel"],
+        )?);
+        let top = top.canonical().unwrap_or(top);
+        let changed = ["diff-tree", "-r", "--no-renames", "--name-only", "-z"];
+        let names = Self::git_ok(&top, &[&changed[..], &["HEAD", &wt.branch]].concat())?;
+        for name in names.split('\0').filter(|n| !n.is_empty()) {
+            before_write(&top.join(name))?;
+        }
+
         let (merge_ok, merge_stdout, merge_stderr) =
             Self::git_run(&canon_root, &["merge", "--no-ff", "--no-edit", &wt.branch])?;
 

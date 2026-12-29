@@ -231,11 +231,6 @@ impl Tool for BashTool {
         let Some(cmd) = args.get("command").and_then(|v| v.as_str()) else {
             return ToolOutput::err("missing required argument: command");
         };
-        let network = args["network"] == true;
-        if let Err(e) = ctx.policy.check_command(cmd, network) {
-            return ToolOutput::err(e.to_string());
-        }
-
         let cwd = match args.get("working_dir").and_then(|v| v.as_str()) {
             Some(dir) => match ctx.policy.resolve_workspace_path(dir) {
                 Ok(p) => p,
@@ -243,6 +238,10 @@ impl Tool for BashTool {
             },
             None => ctx.policy.canonical_root.clone(),
         };
+        let network = args["network"] == true;
+        if let Err(e) = ctx.policy.check_command_in(cmd, &cwd, network) {
+            return ToolOutput::err(e.to_string());
+        }
         let timeout_secs = args
             .get("timeout_secs")
             .and_then(|v| v.as_u64())

@@ -26,11 +26,16 @@ pub fn prepare_request(
 ) -> PreparedRequest {
     let mut prepared = req.clone();
 
-    let using_xml_tools = !prepared.tools.is_empty()
-        && prepared.tool_choice != ToolChoice::None
-        && (force_xml_tools || caps.tool_call_mode == ToolCallMode::PromptXml);
+    let xml_mode = force_xml_tools || caps.tool_call_mode == ToolCallMode::PromptXml;
+    let using_xml_tools =
+        !prepared.tools.is_empty() && prepared.tool_choice != ToolChoice::None && xml_mode;
 
-    if caps.tool_call_mode == ToolCallMode::Disabled || prepared.tool_choice == ToolChoice::None {
+    // Keep `tools` intact when `ToolChoice::None` is used with native tool calling so providers
+    // preserve prompt-cache tool prefixes and accept conversations containing tool-call history
+    // (Anthropic rejects tool_use/tool_result blocks when `tools` is omitted).
+    if caps.tool_call_mode == ToolCallMode::Disabled
+        || (prepared.tool_choice == ToolChoice::None && xml_mode)
+    {
         prepared.tools.clear();
     }
 

@@ -336,7 +336,7 @@ impl CheckpointManager {
         written
             .into_inner()
             .iter()
-            .for_each(|p| self.note_left_as(p));
+            .for_each(|p| self.mark_edited(p, None));
         out
     }
 

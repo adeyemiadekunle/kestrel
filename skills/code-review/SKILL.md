@@ -5,7 +5,7 @@ tags: [review, diff, pull request, quality]
 ---
 # Code review
 
-1. **Get the change.** `git status` and `git diff HEAD` show uncommitted work. For a branch, find its base and use `git diff <base>...HEAD`. Include new files that git does not track yet.
+1. **Get the change.** If the diff was provided in your prompt (for example inside a read-only `explore` subagent without `bash`), start from that diff and inspect surrounding files with `read_file` and `grep_search`. Otherwise run `git status` and `git diff HEAD` for uncommitted work, or `git diff <base>...HEAD` for a branch, and include untracked new files.
 2. **Learn what it is for** from the request, the commit messages and the tests.
 3. **Read around the change, not only the diff.** For every function whose behavior, arguments or result changed, find its callers with `grep_search` and check that they still work.
 4. **Look for, in this order:**

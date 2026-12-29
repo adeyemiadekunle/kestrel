@@ -815,6 +815,11 @@ class KestrelClient:
         """Saves the conversation as it is now as another session, and returns the ID of that."""
         return str(self.rpc("session.fork", {})["copy"])
 
+    def btw(self, question: str) -> str:
+        """Asks a quick ephemeral side question reusing the current conversation's cached prefix
+        with tools disabled, without adding the Q&A to session history."""
+        return str(self.rpc("session.btw", {"question": question})["answer"])
+
     def compact(self, focus: Optional[str] = None) -> Dict[str, int]:
         """Replaces the older messages by a summary, which `focus` says what to keep in. Returns the
         size of the context in tokens `before` and `after`."""
@@ -1044,6 +1049,9 @@ class AsyncKestrelClient:
     async def fork(self) -> str:
         return await asyncio.to_thread(self._sync.fork)
 
+    async def btw(self, question: str) -> str:
+        return await asyncio.to_thread(self._sync.btw, question)
+
     async def compact(self, focus: Optional[str] = None) -> Dict[str, int]:
         return await asyncio.to_thread(self._sync.compact, focus)
 
@@ -1272,6 +1280,10 @@ class KestrelHttpClient:
 
     def stop(self) -> bool:
         return bool(self._request("POST", "/v1/stop").get("stopped", False))
+
+    def btw(self, question: str, *, timeout: Optional[float] = None) -> str:
+        res = self._request("POST", "/v1/btw", {"question": question}, timeout=timeout)
+        return str(res.get("answer", ""))
 
     def exec_code(
         self,
