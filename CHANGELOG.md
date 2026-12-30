@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Multi-language LSP & `repo_map` symbol extraction**: expanded built-in lazy LSP server registry to 17 languages (`src/intel/lsp.rs`) and added multi-language symbol extraction across backend, frontend, systems, JVM, mobile, and scripting languages in `src/intel/repo_map.rs`.
+- **Sequential multi-question `ask_user` interviews**: `ask_user` now accepts `questions: [{ question, options }]` (1–6 sequential prompts) and returns both the question text and user answer (`Question: ...` / `The user answered: ...`) across CLI, ACP, VS Code, and Desktop.
+
+### Changed
+- **Collapsed interleaved streaming across CLI, ACP (Zed / JetBrains), and VS Code**:
+  - **CLI (`TerminalEventSink`)**: interactive TTY sessions now collapse tool and subagent noise into quiet interleaved work summary lines (`Worked for 1m 5s · 2/4 steps · 2 files changed`) between assistant summaries while keeping immediate `[err]` alerts and preserving verbose `[tool]` logs for non-TTY/CI runs.
+  - **ACP (`src/acp.rs` for Zed, JetBrains IDEs, and VS Code)**: hides bulky raw read/search tool dumps (`read_file`, `list_dir`, `glob_files`, `grep_search`, `repo_map`) on success while preserving native edit diffs and clickable locations; skips duplicate `task_plan` tool cards in favor of native ACP `plan` updates; emits per-question `tool_call_update` Q&A summaries for multi-question flows and strips `(Recommended) ` prefixes from returned choices; and attaches `_meta.kestrel.durationMs` on tool completion updates.
+  - **VS Code Chat UI (`editors/vscode`)**: upgraded the webview with collapsed `Worked for … ›` work groups interleaved with assistant summaries, inline `N/M steps` plan toggles, animated Kestrel bird working indicators, collapsed per-turn `N files changed +A -R` cards with pill-rounded **Review** diff triggers, numbered `ChoicePromptCard` prompts with `(Recommended)` pills and `1`–`9` keyboard shortcuts, collapsible **Queued Messages** stack with send-now/edit/remove actions, clickable inline `file:line` references, and zero-dependency syntax highlighting.
+
+### Fixed
+- **Windows hidden child console windows (`CREATE_NO_WINDOW`)**: suppressed visible console window flashes on Windows when spawning child processes across `process.rs`, `llm/transport.rs`, `git.rs`, `windows_sandbox.rs`, `plugins.rs`, `clipboard.rs`, and `images.rs`.
+
 ## [0.13.0] - 2026-12-29
 
 ### Security
