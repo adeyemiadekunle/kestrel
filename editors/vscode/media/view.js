@@ -1,10 +1,11 @@
+import { formatDuration, groupTurns, splitChoiceLabel } from "./format.js";
 import { codeBlock, make, markdown } from "./markdown.js";
 
 const editor = acquireVsCodeApi();
 const send = (type, more = {}) => editor.postMessage({ type, ...more });
 const at = (id) => document.getElementById(id);
-const [log, plan, queue, form, input, attached, options, suggestions, action, notice, working, down, place] = [
-  "log", "plan", "queue", "form", "input", "attached", "options", "suggestions", "action", "notice", "working", "down", "scroll",
+const [log, queue, form, input, attached, options, suggestions, action, notice, working, down, place] = [
+  "log", "queue", "form", "input", "attached", "options", "suggestions", "action", "notice", "working", "down", "scroll",
 ].map(at);
 const [context, room, gauge, dock, stopTurn] = ["context", "room", "gauge", "question", "stop-turn"].map(at);
 
@@ -17,26 +18,35 @@ const ICONS = {
   cancelled: "M4 8h8",
   add: "M8 3v10M3 8h10",
   send: "M8 13V3.5M3.8 7.5L8 3.3l4.2 4.2",
+  steer: "M3.5 8h9M8.5 4l4 4-4 4",
+  edit: "M11.2 2.8l2 2-7.4 7.4-2.6.6.6-2.6z",
   stop: "M5 5h6v6H5z",
   down: "M8 3v9.5M3.8 8.5L8 12.7l4.2-4.2",
   more: "M6.5 4.5L10 8l-3.5 3.5",
+  chevronDown: "M4.5 6.5L8 10l3.5-3.5",
   remove: "M5 5l6 6m0-6l-6 6",
+  copy: "M5.5 5.5h7v8h-7zM3.5 10.5V3.5h7",
+  diff: "M3.5 3.5h9v9h-9zM8 5.5v3M6.5 7h3M6.5 10.5h3",
+  steps: "M8 3a5 5 0 1 0 5 5M8 3v5l3.2 2",
 };
 const STATUS = {
   asking: "Waits for your answer", pending: "Waiting", in_progress: "Running", completed: "Done", failed: "Failed", cancelled: "Stopped",
 };
 const HISTORY = 50;
-/** From here on, the space that is left stands out. */
 const LITTLE = 0.15;
 const short = new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 });
 
 let state = { items: 0, hasFolder: true, commands: [], queue: [], options: [], plan: [], attached: [], isBusy: false };
-/** What Kestrel asks, by the number of the step that it is about. */
+let items = [];
 const questions = new Map();
+const expandedWork = new Set();
+const expandedPlan = new Set();
+const expandedChanges = new Set();
+const expandedSteps = new Set();
+let queueExpanded = true;
+
 const saved = editor.getState() ?? {};
-/** Earlier messages, for the arrow keys. */
 const said = saved.said ?? [];
-/** The same of other chats, and of the terminal. */
 let earlier = [];
 let recalled = said.length;
 let chosen = 0;
@@ -51,92 +61,399 @@ function icon(name) {
   svg.append(path);
   return svg;
 }
-const removeButton = (title, onclick) =>
-  make("button", { type: "button", class: "icon", title, "aria-label": title, onclick }, icon("remove"));
 
-/* The conversation */
-
-function element(item, number) {
-  switch (item.kind) {
-    case "user": {
-      const files = item.attached.map(({ name }) => make("span", { class: "chip" }, name));
-      return make(
-        "div", { class: "user" },
-        make("div", { class: "text" }, item.text),
-        files.length > 0 && make("div", { class: "chips" }, ...files),
-      );
-    }
-    case "agent": {
-      let timer;
-      const copy = (event) => {
-        const btn = event.currentTarget;
-        navigator.clipboard?.writeText(item.text);
-        btn.textContent = "Copied";
-        clearTimeout(timer);
-        timer = setTimeout(() => { btn.textContent = "Copy"; }, 1500);
-      };
-      return make(
-        "div", { class: "reply" },
-        markdown(item.text, open),
-        make("button", { type: "button", class: "reply-copy", title: "Copy reply", onclick: copy }, "Copy"),
-      );
-    }
-    case "thought":
-      return make(
-        "details", { class: "thought" },
-        make("summary", {}, make("span", { class: "mark" }, icon("more")), "Thoughts"),
-        markdown(item.text, open),
-      );
-    case "tool":
-      return toolCall(item, number);
-    case "error":
-      return make(
-        "div", { class: "error", role: "alert" },
-        make("div", { class: "text" }, item.text),
-        ...(item.actions ?? []).map(({ name, does }) =>
-          make("button", { onclick: () => send(does) }, name),
-        ),
-      );
-    default:
-      return make("div", { class: "note" }, item.text);
+function birdIcon(live = false) {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("class", live ? "bird live" : "bird");
+  svg.setAttribute("viewBox", "0 0 16 12");
+  svg.setAttribute("aria-hidden", "true");
+  for (const [cls, d] of [
+    ["left", "M1 2l7 3v3.5L6 8z"],
+    ["right", "M15 2L8 5v3.5L10 8z"],
+    ["", "M6 8l2-3 2 3-2 4z"],
+  ]) {
+    const p = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    if (cls) p.setAttribute("class", cls);
+    p.setAttribute("d", d);
+    svg.append(p);
   }
+  return svg;
 }
 
-function toolCall(item, number) {
-  const { title, path, text, lines, answered } = item;
+const iconButton = (iconName, title, onclick, extraClass = "") =>
+  make("button", { type: "button", class: `icon ${extraClass}`.trim(), title, "aria-label": title, onclick }, icon(iconName));
+
+/* Conversation rendering */
+
+function renderLog() {
+  const turns = groupTurns(items);
+  const lastTurnIndex = turns.length - 1;
+  const nodes = [];
+
+  for (const turn of turns) {
+    const isLastTurn = turn.index === lastTurnIndex;
+
+    if (turn.user) {
+      const { item } = turn.user;
+      const files = (item.attached ?? []).map(({ name }) => make("span", { class: "chip" }, name));
+      nodes.push(
+        make(
+          "div",
+          { class: "item user" },
+          make("div", { class: "text" }, item.text),
+          files.length > 0 && make("div", { class: "chips" }, ...files),
+        ),
+      );
+    }
+
+    const showInlinePlanHere = isLastTurn && state.plan.length > 0;
+    if (showInlinePlanHere && turn.lastWorkIndex === -1) {
+      nodes.push(renderStandalonePlan(`plan-${turn.key}`));
+    }
+
+    turn.blocks.forEach((block, blockIdx) => {
+      if (block.kind === "work") {
+        const attachPlan = showInlinePlanHere && blockIdx === turn.lastWorkIndex;
+        nodes.push(renderWorkGroup(block, attachPlan ? state.plan : null));
+      } else if (block.kind === "agent") {
+        nodes.push(make("div", { class: "item reply" }, markdown(block.item.text, open)));
+      } else if (block.kind === "error") {
+        nodes.push(
+          make(
+            "div",
+            { class: "item error", role: "alert" },
+            make("div", { class: "text" }, block.item.text),
+            ...(block.item.actions ?? []).map(({ name, does }) =>
+              make("button", { type: "button", onclick: () => send(does) }, name),
+            ),
+          ),
+        );
+      } else {
+        nodes.push(make("div", { class: "item note" }, block.item.text));
+      }
+    });
+
+    if (turn.changes.length > 0) {
+      nodes.push(renderChangesCard(turn));
+    }
+
+    const turnDone = !(isLastTurn && state.isBusy);
+    if (turnDone && turn.replyText.trim()) {
+      nodes.push(renderTurnFooter(turn));
+    }
+  }
+
+  log.replaceChildren(...nodes);
+}
+
+function renderPlanChecklist(steps) {
+  return make(
+    "ol",
+    { class: "plan-list" },
+    ...steps.map(({ text, status }) =>
+      make(
+        "li",
+        { class: `plan-step ${status}` },
+        make("span", { class: `mark ${status}`, title: STATUS[status] ?? status }, icon(status in ICONS ? status : "pending")),
+        make("span", { class: "plan-text" }, text),
+      ),
+    ),
+  );
+}
+
+function renderPlanPill(planKey, steps) {
+  const done = steps.filter(({ status }) => status === "completed").length;
+  const openPlan = expandedPlan.has(planKey);
+  return make(
+    "button",
+    {
+      type: "button",
+      class: `plan-pill${openPlan ? " open" : ""}`,
+      "aria-expanded": String(openPlan),
+      onclick: () => {
+        if (expandedPlan.has(planKey)) expandedPlan.delete(planKey);
+        else expandedPlan.add(planKey);
+        renderLog();
+      },
+    },
+    icon("steps"),
+    make("span", {}, `${done}/${steps.length} steps`),
+  );
+}
+
+function renderStandalonePlan(planKey) {
+  const openPlan = expandedPlan.has(planKey);
+  return make(
+    "div",
+    { class: "item work-group" },
+    make("div", { class: "work-row" }, renderPlanPill(planKey, state.plan)),
+    openPlan && renderPlanChecklist(state.plan),
+  );
+}
+
+function renderWorkGroup(work, planSteps) {
+  const isOpen = expandedWork.has(work.key);
+  const planKey = `plan-${work.key}`;
+  const isPlanOpen = Boolean(planSteps && expandedPlan.has(planKey));
+
+  let labelText;
+  if (work.running) {
+    labelText = work.onlyThought ? "Thinking…" : "Working…";
+  } else if (work.onlyThought) {
+    labelText = "Thought";
+  } else {
+    const dur = formatDuration(work.durationMs);
+    labelText = dur ? `Worked for ${dur}` : "Worked";
+  }
+
+  const toggle = make(
+    "button",
+    {
+      type: "button",
+      class: `work-toggle${isOpen ? " open" : ""}${work.running ? " live" : ""}`,
+      "aria-expanded": String(isOpen),
+      onclick: () => {
+        if (expandedWork.has(work.key)) expandedWork.delete(work.key);
+        else expandedWork.add(work.key);
+        renderLog();
+      },
+    },
+    work.running && birdIcon(true),
+    make("span", { class: "work-label" }, labelText),
+    work.failed > 0 && make("span", { class: "work-err" }, `· ${work.failed} failed`),
+    make("span", { class: "chev" }, icon("more")),
+  );
+
+  const row = make(
+    "div",
+    { class: "work-row" },
+    toggle,
+    planSteps && renderPlanPill(planKey, planSteps),
+  );
+
+  const body = isOpen
+    ? make(
+        "div",
+        { class: "work-trail" },
+        ...work.entries.map(({ item, number }) =>
+          item.kind === "thought" ? renderThoughtStep(item, number) : renderToolStep(item, number),
+        ),
+      )
+    : undefined;
+
+  const answeredRows = !isOpen && work.answered.length > 0
+    ? make(
+        "div",
+        { class: "answered-list" },
+        ...work.answered.map(({ title, answer }) =>
+          make(
+            "div",
+            { class: "answered-row" },
+            title && make("span", { class: "answered-q" }, title),
+            make("span", { class: "answered-a" }, answer),
+          ),
+        ),
+      )
+    : undefined;
+
+  return make(
+    "div",
+    { class: "item work-group" },
+    row,
+    isPlanOpen && renderPlanChecklist(planSteps),
+    body,
+    answeredRows,
+  );
+}
+
+function renderThoughtStep(item, number) {
+  const key = `step-${number}`;
+  const details = make(
+    "details",
+    {
+      class: "thought",
+      open: expandedSteps.has(key),
+      ontoggle: (event) => {
+        if (event.currentTarget.open) expandedSteps.add(key);
+        else expandedSteps.delete(key);
+      },
+    },
+    make("summary", {}, make("span", { class: "mark" }, icon("more")), "Thought"),
+    markdown(item.text, open),
+  );
+  return details;
+}
+
+function renderToolStep(item, number) {
+  const key = `step-${number}`;
+  const { title, path, text, lines, answered, durationMs } = item;
   const status = item.question ? "asking" : item.status;
+  const dur = formatDuration(durationMs);
   const head = [
-    make("span", { class: `mark ${status}`, title: STATUS[status] }, icon(status)),
-    make("span", { class: "title" }, title),
+    make("span", { class: `mark ${status}`, title: STATUS[status] ?? status }, icon(status in ICONS ? status : "pending")),
+    make("span", { class: "title" }, title || "Tool"),
+    dur && make("span", { class: "step-dur" }, dur),
   ];
+
   const inside = [];
-  const file = path && make("button", { class: "link", title: path, onclick: () => open(path) }, item.name ?? path);
+  const file = path && make("button", { type: "button", class: "link", title: path, onclick: () => open(path) }, item.name ?? path);
   if (lines) {
     const compare = () => send("compare", { number });
     inside.push(
       make(
-        "div", { class: "change" },
+        "div",
+        { class: "change" },
         make(
-          "div", { class: "change-head" },
+          "div",
+          { class: "change-head" },
           file,
           make("span", { class: "count" }, make("ins", {}, `+${lines.added}`), " ", make("del", {}, `−${lines.removed}`)),
-          make("button", { class: "link", onclick: compare }, "Compare"),
+          make("button", { type: "button", class: "link", onclick: compare }, "Compare"),
         ),
         codeBlock(lines.lines.map(([sign, line]) => `${sign}${line}`).join("\n"), "diff"),
-        !lines.isAll && make("div", { class: "note" }, "Compare them to see the rest"),
+        !lines.isAll && make("div", { class: "note" }, "Compare to see the rest"),
       ),
     );
   } else if (file) {
     inside.push(file);
   }
   if (text) inside.push(markdown(text, open));
-  const call = make("details", { class: "tool", open: Boolean(lines) }, make("summary", {}, ...head));
-  call.append(...inside);
-  if (!inside.length) call.classList.add("empty");
+
+  const call = make(
+    "details",
+    {
+      class: `tool${inside.length ? "" : " empty"}`,
+      open: expandedSteps.has(key),
+      ontoggle: (event) => {
+        if (event.currentTarget.open) expandedSteps.add(key);
+        else expandedSteps.delete(key);
+      },
+    },
+    make("summary", {}, ...head),
+    ...inside,
+  );
   return answered ? make("div", {}, call, make("div", { class: "answered" }, answered)) : call;
 }
 
-/** Shows the first open question in the message box, where the user answers it. */
+function splitPathDisplay(name) {
+  const clean = String(name ?? "").replace(/\\/g, "/");
+  const idx = clean.lastIndexOf("/");
+  if (idx < 0) return { base: clean, dir: "" };
+  return { base: clean.slice(idx + 1), dir: clean.slice(0, idx) };
+}
+
+function renderChangesCard(turn) {
+  const isOpen = expandedChanges.has(turn.key);
+  const totalAdded = turn.changes.reduce((sum, c) => sum + c.added, 0);
+  const totalRemoved = turn.changes.reduce((sum, c) => sum + c.removed, 0);
+  const n = turn.changes.length;
+  const label = `${n} ${n === 1 ? "file" : "files"} changed`;
+
+  const toggle = make(
+    "button",
+    {
+      type: "button",
+      class: `changes-toggle${isOpen ? " open" : ""}`,
+      "aria-expanded": String(isOpen),
+      onclick: () => {
+        if (expandedChanges.has(turn.key)) expandedChanges.delete(turn.key);
+        else expandedChanges.add(turn.key);
+        renderLog();
+      },
+    },
+    make("span", { class: "changes-label" }, label),
+    make("span", { class: "count" }, make("ins", {}, `+${totalAdded}`), " ", make("del", {}, `−${totalRemoved}`)),
+    make("span", { class: "chev" }, icon("more")),
+  );
+
+  const review = make(
+    "button",
+    {
+      type: "button",
+      class: "review-pill",
+      onclick: () => send("compareMany", { number: turn.changes.map((c) => c.number) }),
+    },
+    icon("diff"),
+    make("span", {}, "Review"),
+  );
+
+  const list = isOpen
+    ? make(
+        "div",
+        { class: "changes-list" },
+        ...turn.changes.map((change) => {
+          const { base, dir } = splitPathDisplay(change.name);
+          return make(
+            "button",
+            {
+              type: "button",
+              class: "changes-file",
+              title: change.path,
+              onclick: () => send("compare", { number: change.number }),
+            },
+            make("span", { class: "changes-base" }, base),
+            dir && make("span", { class: "changes-dir" }, dir),
+            make(
+              "span",
+              { class: "count" },
+              make("ins", {}, `+${change.added}`),
+              " ",
+              make("del", {}, `−${change.removed}`),
+            ),
+          );
+        }),
+      )
+    : undefined;
+
+  return make(
+    "div",
+    { class: "item changes-card" },
+    make("div", { class: "changes-head" }, toggle, review),
+    list,
+  );
+}
+
+function renderTurnFooter(turn) {
+  let timer;
+  const copyBtn = make(
+    "button",
+    {
+      type: "button",
+      class: "icon footer-btn",
+      title: "Copy reply",
+      "aria-label": "Copy reply",
+      onclick: (event) => {
+        const btn = event.currentTarget;
+        navigator.clipboard?.writeText(turn.replyText);
+        btn.replaceChildren(icon("completed"));
+        btn.classList.add("copied");
+        clearTimeout(timer);
+        timer = setTimeout(() => {
+          btn.replaceChildren(icon("copy"));
+          btn.classList.remove("copied");
+        }, 1400);
+      },
+    },
+    icon("copy"),
+  );
+  const dur = formatDuration(turn.durationMs);
+  return make(
+    "div",
+    { class: "turn-footer" },
+    copyBtn,
+    dur && make("span", { class: "footer-meta" }, dur),
+  );
+}
+
+/* Choice / Question card docked above queued messages & composer */
+
+function rebuildQuestions() {
+  questions.clear();
+  items.forEach((item, number) => {
+    if (item?.question) questions.set(number, item.question);
+  });
+}
+
 function showQuestion() {
   const [number, question] = [...questions].sort(([a], [b]) => a - b)[0] ?? [];
   const now = JSON.stringify([number, question]);
@@ -144,10 +461,10 @@ function showQuestion() {
   dock.dataset.shown = now;
   const hadFocus = dock.contains(document.activeElement);
   dock.hidden = !question;
-  dock.replaceChildren(...(question ? ask(question, number) : []));
+  dock.replaceChildren(...(question ? [askCard(question, number)] : []));
   dock.setAttribute("aria-label", question?.title ?? "");
   input.placeholder = question?.takesOwnWords
-    ? (question.isPermission ? "Or say no and what to do instead" : "Or answer in your own words")
+    ? (question.isPermission ? "Or say no and what to do instead…" : "Or type your own answer…")
     : "Ask Kestrel…";
   if (hadFocus) input.focus();
   showAction();
@@ -155,64 +472,128 @@ function showQuestion() {
 
 const takesAnswer = () => dock.querySelector("[data-takes-words]") !== null;
 
-function ask({ heading, code, more, isPermission, takesOwnWords, choices }, number) {
+function askCard({ heading, code, more, isPermission, takesOwnWords, choices }, number) {
   const answer = (choice) => () => send("answer", { number, choice });
-  // Names in it, such as of files, are written `so`. A server can ask too, so nothing else counts.
   const words = (text) => text.split(/`([^`\n]+)`/).map((part, n) => (n % 2 ? make("code", {}, part) : part));
-  const button = (look) => ({ id, name }) =>
-    make("button", { type: "button", class: look, onclick: answer(id) }, ...(isPermission ? [name] : words(name)));
   const is = (...kinds) => choices.filter(({ kind }) => kinds.includes(kind));
+
   const about = make(
-    "div", { class: "about", tabindex: -1 },
+    "div",
+    { class: "choice-head", tabindex: -1 },
     make(
       "div",
-      { class: isPermission ? "heading" : "heading heading-question" },
-      make("span", { class: "signal-dot", "aria-hidden": "true" }),
-      make("span", { class: "text" }, ...(isPermission ? [heading] : words(heading))),
+      { class: isPermission ? "choice-title permission" : "choice-title" },
+      ...(isPermission ? [heading] : words(heading)),
     ),
-    code && make("pre", {}, make("code", {}, code)),
+    code && make("pre", { class: "choice-code" }, make("code", {}, code)),
     more && make("div", { class: "text note" }, more),
   );
-  // Yes and no are next to each other. What lasts longer than this once is below them.
-  const buttons = isPermission
-    ? [
-        make("div", { class: "answers" }, ...is("allow_once").map(button("")), ...is("reject_once").map(button("second"))),
-        ...is("allow_always", "reject_always").map(button("link")),
-      ]
-    : [...is("allow_once").map(button("choice")), ...is("reject_once").map(button("link"))];
-  return [about, make("div", { class: "choices", "data-takes-words": takesOwnWords }, ...buttons)];
-}
 
-function show(item, number) {
-  const old = log.children[number];
-  const now = element(item, number);
-  now.classList.add("item");
-  if (item.question) questions.set(number, item.question);
-  else questions.delete(number);
-  if (item.kind === "tool" || item.kind === "thought") now.classList.add("step");
-  if (old) {
-    // What the user has opened or closed stays that way.
-    const [before, after] = [old, now].map((e) => (e.matches("details") ? e : e.querySelector(":scope > details")));
-    if (before && after && before.dataset.touched) {
-      after.open = before.open;
-      after.dataset.touched = "yes";
-    }
-    old.replaceWith(now);
-  } else {
-    log.append(now);
+  if (isPermission) {
+    const primary = is("allow_once").map(({ id, name }) =>
+      make("button", { type: "button", class: "choice-btn primary", onclick: answer(id) }, name),
+    );
+    const secondary = is("reject_once").map(({ id, name }) =>
+      make("button", { type: "button", class: "choice-btn second", onclick: answer(id) }, name),
+    );
+    const always = is("allow_always", "reject_always").map(({ id, name }) =>
+      make("button", { type: "button", class: "link", onclick: answer(id) }, name),
+    );
+    return make(
+      "div",
+      { class: "choice-card", "data-takes-words": takesOwnWords || undefined },
+      about,
+      make("div", { class: "choice-actions" }, ...primary, ...secondary),
+      always.length > 0 && make("div", { class: "choice-always" }, ...always),
+    );
   }
+
+  const pickable = is("allow_once");
+  const skip = is("reject_once")[0];
+  const rows = pickable.map(({ id, name }, idx) => {
+    const { label, recommended } = splitChoiceLabel(name);
+    return make(
+      "button",
+      { type: "button", class: "choice-row", "data-index": String(idx + 1), onclick: answer(id) },
+      make("span", { class: "choice-num" }, String(idx + 1)),
+      make("span", { class: "choice-label" }, ...words(label)),
+      recommended && make("span", { class: "choice-rec" }, "Recommended"),
+    );
+  });
+
+  const foot = skip
+    ? make(
+        "div",
+        { class: "choice-foot" },
+        make("button", { type: "button", class: "choice-skip", onclick: answer(skip.id) }, "Skip"),
+      )
+    : undefined;
+
+  return make(
+    "div",
+    { class: "choice-card", "data-takes-words": takesOwnWords || undefined },
+    about,
+    make("div", { class: "choice-list" }, ...rows),
+    foot,
+  );
 }
 
-log.addEventListener("click", (event) => {
-  const summary = event.target.closest("summary");
-  if (summary) summary.parentElement.dataset.touched = "yes";
-});
+/* Collapsible Queued Messages stack */
+
+function renderQueue() {
+  const count = state.queue.length;
+  queue.hidden = count === 0;
+  if (!count) {
+    queue.replaceChildren();
+    return;
+  }
+
+  const header = make(
+    "button",
+    {
+      type: "button",
+      class: `queue-head${queueExpanded ? " open" : ""}`,
+      "aria-expanded": String(queueExpanded),
+      onclick: () => {
+        queueExpanded = !queueExpanded;
+        renderQueue();
+      },
+    },
+    make("span", { class: "queue-title" }, "Queued Messages"),
+    make("span", { class: "queue-badge" }, String(count)),
+    make("span", { class: "chev" }, icon("chevronDown")),
+  );
+
+  const list = queueExpanded
+    ? make(
+        "div",
+        { class: "queue-list" },
+        ...state.queue.map((text, number) =>
+          make(
+            "div",
+            { class: "queue-row" },
+            make("span", { class: "queue-text", title: text }, text),
+            make(
+              "div",
+              { class: "queue-actions" },
+              iconButton("steer", "Send now", () => send("steerQueued", { number })),
+              iconButton("edit", "Edit", () => send("editQueued", { number })),
+              iconButton("remove", "Remove", () => send("drop", { number })),
+            ),
+          ),
+        ),
+      )
+    : undefined;
+
+  queue.replaceChildren(make("div", { class: "queue-card" }, header, list));
+}
+
+/* Scroll & working state */
 
 const isAtEnd = () => place.scrollHeight - place.scrollTop - place.clientHeight < 40;
 const showDown = () => { down.hidden = isAtEnd(); };
 const toEnd = () => { place.scrollTop = place.scrollHeight; };
 
-/** Shows the end as long as the user has not scrolled away from it. */
 function following(change) {
   const follows = isAtEnd();
   change();
@@ -222,12 +603,10 @@ function following(change) {
   showDown();
 }
 
-/** Says that something happens. A question says for itself that Kestrel waits. */
 function showWorking() {
-  working.hidden = !state.isBusy || questions.size > 0;
+  const hasLiveWork = items.some((it) => it?.kind === "tool" && (it.status === "pending" || it.status === "in_progress"));
+  working.hidden = !state.isBusy || questions.size > 0 || hasLiveWork;
 }
-
-/* What is around it */
 
 function showState() {
   document.body.classList.toggle("busy", state.isBusy);
@@ -235,39 +614,25 @@ function showState() {
   const noFolder = state.hasFolder === false;
   at("no-folder").hidden = !noFolder;
   at("notice-ideas").hidden = noFolder;
-  at("notice-tip").hidden = noFolder;
-  at("notice-copy").hidden = noFolder;
   input.disabled = noFolder;
-  input.placeholder = noFolder
-    ? "Open a folder to chat with Kestrel…"
-    : state.isBusy
-      ? "Enter to steer · Tab to queue…"
-      : "Ask Kestrel…";
-  const steps = state.plan.map(({ text, status }) =>
-    make("li", {}, make("span", { class: `mark ${status}`, title: STATUS[status] }, icon(status)), make("span", {}, text)),
-  );
-  const done = state.plan.filter(({ status }) => status === "completed").length;
-  plan.hidden = !steps.length;
-  at("plan-title").textContent = `Plan, ${done} of ${steps.length} done`;
-  at("plan-steps").replaceChildren(...steps);
-  queue.replaceChildren(
-    ...state.queue.map((text, number) =>
-      make(
-        "div", { class: "waiting" },
-        make("span", { class: "title" }, `Next: ${text}`),
-        removeButton("Do not send this", () => send("drop", { number })),
-      ),
-    ),
-  );
+  if (!questions.size) {
+    input.placeholder = noFolder
+      ? "Open a folder to chat with Kestrel…"
+      : state.isBusy
+        ? "Enter to steer · Tab to queue…"
+        : "Ask Kestrel…";
+  }
+  renderQueue();
   attached.replaceChildren(
     ...state.attached.map((name, number) =>
       make(
-        "span", { class: "chip" }, name,
-        removeButton(`Remove ${name}`, () => send("detach", { number })),
+        "span",
+        { class: "chip" },
+        name,
+        iconButton("remove", `Remove ${name}`, () => send("detach", { number })),
       ),
     ),
   );
-  // What Kestrel may do belongs to the message. The rest is about what answers it.
   const isMode = ({ id }) => id === "mode";
   at("mode").replaceChildren(...state.options.filter(isMode).map(option));
   options.replaceChildren(...state.options.filter((one) => !isMode(one)).map(option));
@@ -275,7 +640,6 @@ function showState() {
   showAction();
 }
 
-/** Shows how much still fits before older messages become a summary, and what is in there. */
 function showContext() {
   room.hidden = gauge.hidden = !state.context;
   if (!state.context) {
@@ -300,7 +664,8 @@ function showContext() {
       const bar = make("div", {});
       bar.style.width = `${(tokens / largest) * 100}%`;
       return make(
-        "tr", {},
+        "tr",
+        {},
         make("th", { scope: "row" }, name[0].toUpperCase() + name.slice(1)),
         make("td", { class: "bar-of", "aria-hidden": "true" }, bar),
         make("td", {}, short.format(tokens)),
@@ -319,12 +684,11 @@ function openContext(opens) {
 
 function option({ id, name, value, choices }) {
   const change = (event) => send("option", { id, value: event.target.value });
-  // Models have names such as anthropic/claude-sonnet-5-6, and are listed by their company.
   const groups = new Map();
   const all = [];
   for (const { value: own, name: full, description } of choices) {
-    const [, company, short] = /^([^/\s]+)\/(\S+)$/.exec(full) ?? [];
-    const choice = make("option", { value: own, title: description }, short ?? full);
+    const [, company, shortName] = /^([^/\s]+)\/(\S+)$/.exec(full) ?? [];
+    const choice = make("option", { value: own, title: description }, shortName ?? full);
     if (!company) {
       all.push(choice);
       continue;
@@ -332,7 +696,6 @@ function option({ id, name, value, choices }) {
     if (!groups.has(company)) all.push(groups.set(company, make("optgroup", { label: company })).get(company));
     groups.get(company).append(choice);
   }
-  // During a turn, it has already begun with the old one.
   const select = make("select", { class: id, title: name, "aria-label": name, disabled: state.isBusy, onchange: change }, ...all);
   select.value = value;
   if (select.selectedOptions[0]) select.title = `${name}: ${choices.find((choice) => choice.value === value)?.name}`;
@@ -359,7 +722,7 @@ function showAction() {
   }
 }
 
-/* The input */
+/* Composer & shortcuts */
 
 function fit() {
   input.style.height = "auto";
@@ -401,10 +764,15 @@ function suggest() {
       make(
         "div",
         {
-          role: "option", class: "suggestion", "aria-selected": String(number === chosen), "data-name": name,
+          role: "option",
+          class: "suggestion",
+          "aria-selected": String(number === chosen),
+          "data-name": name,
           onmousedown: (event) => { event.preventDefault(); complete(name); },
         },
-        make("b", {}, `/${name} `), make("span", {}, hint), make("div", {}, description),
+        make("b", {}, `/${name} `),
+        make("span", {}, hint),
+        make("div", {}, description),
       ),
     ),
   );
@@ -428,7 +796,6 @@ function recall(step) {
   fit();
 }
 
-/** Whether the arrows have nowhere to go in the text, so that the next one is meant. */
 const isOneLineOfBefore = () => input.value === recalledText() && !input.value.includes("\n");
 
 room.addEventListener("click", () => openContext(context.hidden));
@@ -438,7 +805,6 @@ at("compact").addEventListener("click", () => {
   input.focus();
 });
 at("keep").addEventListener("click", () => {
-  // What is already there says what to keep.
   input.value = `/compact ${input.value.trim()}`;
   openContext(false);
   input.focus();
@@ -459,7 +825,6 @@ stopTurn?.addEventListener("click", () => send("stop"));
 input.addEventListener("input", () => { chosen = 0; fit(); });
 input.addEventListener("blur", () => { suggestions.hidden = true; });
 input.addEventListener("keydown", (event) => {
-  // Enter may only end a word in Japanese or Chinese.
   if (event.isComposing) return;
   const has = (key) => event.key === key && !event.shiftKey && !event.altKey;
   const handled = () => event.preventDefault();
@@ -478,6 +843,14 @@ input.addEventListener("keydown", (event) => {
       return;
     }
   }
+  if (!dock.hidden && !input.value && /^[1-9]$/.test(event.key) && !event.ctrlKey && !event.metaKey && !event.altKey) {
+    const btn = dock.querySelector(`.choice-row[data-index="${event.key}"]`);
+    if (btn) {
+      handled();
+      btn.click();
+      return;
+    }
+  }
   if (has("Enter")) {
     handled();
     submit(false);
@@ -491,9 +864,8 @@ input.addEventListener("keydown", (event) => {
       send("answer", { number: firstNumber });
     } else if (state.isBusy) send("stop");
   } else if (has("ArrowUp") && !input.value && !dock.hidden) {
-    // Up to the question
     handled();
-    [...dock.querySelectorAll("button")].at(-1).focus();
+    [...dock.querySelectorAll("button")].at(-1)?.focus();
   } else if (has("ArrowUp") && ((input.selectionStart === 0 && input.selectionEnd === 0) || isOneLineOfBefore())) {
     handled();
     recall(-1);
@@ -503,6 +875,14 @@ input.addEventListener("keydown", (event) => {
   }
 });
 dock.addEventListener("keydown", (event) => {
+  if (/^[1-9]$/.test(event.key) && !event.ctrlKey && !event.metaKey && !event.altKey) {
+    const btn = dock.querySelector(`.choice-row[data-index="${event.key}"]`);
+    if (btn) {
+      event.preventDefault();
+      btn.click();
+      return;
+    }
+  }
   const step = { ArrowUp: -1, ArrowLeft: -1, ArrowDown: 1, ArrowRight: 1 }[event.key];
   const buttons = [...dock.querySelectorAll("button")];
   const now = buttons.indexOf(document.activeElement);
@@ -529,7 +909,6 @@ addEventListener("resize", showDown);
 at("box").addEventListener("click", ({ target }) => {
   if (target.matches("#box, .bar, #mode")) input.focus();
 });
-// The words go into the message, where the user can change them first.
 for (const button of document.querySelectorAll(".start")) {
   button.addEventListener("click", () => {
     input.value = button.dataset.prompt ?? button.textContent;
@@ -542,9 +921,9 @@ window.addEventListener("message", ({ data }) => {
   switch (data.type) {
     case "all":
       state = data.state;
-      log.replaceChildren();
-      questions.clear();
-      data.items.forEach(show);
+      items = [...data.items];
+      rebuildQuestions();
+      renderLog();
       showQuestion();
       showState();
       showWorking();
@@ -553,8 +932,10 @@ window.addEventListener("message", ({ data }) => {
       break;
     case "change":
       following(() => {
-        for (const [number, item] of data.items) show(item, number);
-        state = data.state ?? state;
+        for (const [number, item] of data.items) items[number] = item;
+        if (data.state) state = data.state;
+        rebuildQuestions();
+        renderLog();
         if (data.state) showState();
       });
       break;

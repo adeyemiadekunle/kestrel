@@ -90,6 +90,18 @@ class ChatView {
       case "drop":
         this.chat?.dropQueued(number);
         break;
+      case "editQueued": {
+        const item = this.chat?.editQueued(number);
+        if (item) {
+          if (item.attached?.length) this.attached.push(...item.attached);
+          this.post({ type: "restore", text: item.text });
+          this.showSoon();
+        }
+        break;
+      }
+      case "steerQueued":
+        await this.chat?.steerQueued(number);
+        break;
       case "image":
         this.attach({ image, type: media });
         break;
@@ -102,6 +114,11 @@ class ChatView {
         break;
       case "compare":
         await this.compare(number);
+        break;
+      case "compareMany":
+        for (const n of Array.isArray(number) ? number : [number]) {
+          await this.compare(n);
+        }
         break;
       case "open":
         await this.openTarget(target);
@@ -586,10 +603,8 @@ function page(source, style, script) {
     <div id="notice" hidden>
       <div class="notice-head">
         <div class="notice-emblem">${BIRD}</div>
-        <span class="notice-pill">MIT Open Source</span>
       </div>
       <h2>What should Kestrel do?</h2>
-      <p id="notice-copy">Kestrel reads your code, edits files, and runs sandboxed commands in your workspace. Switch to Ask first below to approve every edit and command.</p>
       <div id="no-folder" hidden>
         <p>Open a workspace folder to start chatting with Kestrel.</p>
         <button id="open-folder" type="button">Open Folder…</button>
@@ -608,14 +623,15 @@ function page(source, style, script) {
           <span class="start-hint">Check uncommitted diffs</span>
         </button>
       </div>
-      <p id="notice-tip" class="notice-tip">Type <kbd>/</kbd> for commands, or select code and choose “Add the Selection to the Chat”.</p>
     </div>
     <div id="log" role="log" aria-label="Chat"></div>
-    <div id="working" role="status" hidden>${BIRD}<span>Working</span></div>
+    <div id="working" role="status" hidden>${BIRD}<span>Thinking…</span></div>
   </main>
   <div id="edge"><button id="down" type="button" class="icon" title="Go to the end" aria-label="Go to the end" hidden></button></div>
-  <details id="plan" hidden><summary id="plan-title"></summary><ol id="plan-steps"></ol></details>
-  <div id="queue"></div>
+  <div id="stack">
+    <div id="question" role="group" aria-live="polite" hidden></div>
+    <div id="queue" hidden></div>
+  </div>
   <form id="form">
     <div id="suggestions" class="over" role="listbox" aria-label="Commands" hidden></div>
     <section id="context" class="over" aria-label="What fills the context" hidden>
@@ -627,7 +643,6 @@ function page(source, style, script) {
       </div>
     </section>
     <div id="box">
-      <div id="question" role="group" aria-live="polite" hidden></div>
       <div id="attached"></div>
       <textarea id="input" rows="1" placeholder="Ask Kestrel…" aria-label="Message"></textarea>
       <div class="bar">

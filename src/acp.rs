@@ -973,7 +973,7 @@ impl View {
         self.update(update);
     }
 
-    fn call_ended(&self, key: &str, is_error: bool, preview: &str) {
+    fn call_ended(&self, key: &str, is_error: bool, preview: &str, duration_ms: u64) {
         let mut state = self.state.lock().unwrap();
         let Some(at) = state.running.iter().position(|(k, _, _)| k == key) else {
             return;
@@ -984,6 +984,7 @@ impl View {
             "sessionUpdate": "tool_call_update",
             "toolCallId": id,
             "status": if is_error { "failed" } else { "completed" },
+            "_meta": { "kestrel": { "durationMs": duration_ms } },
         });
         // Keep edits showing their native diff, and hide bulky read/search dumps unless errored.
         let hide_output = matches!(
@@ -1076,9 +1077,10 @@ impl EventSink for Sink<'_> {
                 id,
                 is_error,
                 preview,
+                duration_ms,
                 ..
             } => {
-                view.call_ended(id, *is_error, preview);
+                view.call_ended(id, *is_error, preview, *duration_ms);
                 let plan = self.plan.lock().unwrap().clone();
                 let mut state = view.state.lock().unwrap();
                 if state.plan != plan {
@@ -1105,8 +1107,9 @@ impl EventSink for Sink<'_> {
                     id: call_id,
                     is_error,
                     preview,
+                    duration_ms,
                     ..
-                } => view.call_ended(&format!("{id}/{call_id}"), *is_error, preview),
+                } => view.call_ended(&format!("{id}/{call_id}"), *is_error, preview, *duration_ms),
                 _ => {}
             },
             _ => {}

@@ -186,6 +186,21 @@ class Chat extends EventEmitter {
     this.emit("state");
   }
 
+  /** Removes a queued message and returns it so the UI can put it back in the composer. */
+  editQueued(number) {
+    const [removed] = this.queue.splice(number, 1);
+    this.emit("state");
+    return removed;
+  }
+
+  /** Pulls a queued message out of the queue and sends/steers it immediately. */
+  async steerQueued(number) {
+    const [item] = this.queue.splice(number, 1);
+    this.emit("state");
+    if (!item) return;
+    await this.send(item.text, item.attached, { queue: false });
+  }
+
   /** Changes the mode, the model or how much it thinks. */
   async setOption(configId, value) {
     try {
@@ -324,10 +339,17 @@ class Chat extends EventEmitter {
     this.emit("item", number);
   }
 
-  _changeCall({ toolCallId, title, kind, status, locations, content }) {
+  _changeCall({ toolCallId, title, kind, status, locations, content, _meta }) {
     let number = this._calls.get(toolCallId);
     if (number === undefined) {
-      number = this._add({ kind: "tool", title: "", tool: "other", status: "pending", text: "" });
+      number = this._add({
+        kind: "tool",
+        title: "",
+        tool: "other",
+        status: "pending",
+        text: "",
+        startedAt: Date.now(),
+      });
       this._calls.set(toolCallId, number);
     }
     const changes = {};
@@ -335,6 +357,13 @@ class Chat extends EventEmitter {
     if (kind) changes.tool = kind;
     if (status) changes.status = status;
     if (locations?.[0]) changes.path = locations[0].path;
+    const reportedMs = _meta?.kestrel?.durationMs;
+    if (typeof reportedMs === "number" && Number.isFinite(reportedMs)) {
+      changes.durationMs = reportedMs;
+    } else if (status && ENDED.has(status) && this.items[number]?.durationMs === undefined) {
+      const startedAt = this.items[number]?.startedAt;
+      if (typeof startedAt === "number") changes.durationMs = Math.max(0, Date.now() - startedAt);
+    }
     for (const part of content ?? []) {
       if (part.type === "diff") {
         const { path, oldText, newText } = part;

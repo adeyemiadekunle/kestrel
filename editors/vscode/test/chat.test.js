@@ -534,3 +534,86 @@ test("what comes together with the id of a new chat is not lost", async () => {
   await chat.start();
   assert.deepEqual(chat.commands.map(({ name }) => name), ["review"]);
 });
+
+test("queued messages can be edited or steered immediately and tool durations are captured", async () => {
+  const steered = [];
+  const connection = new EventEmitter();
+  connection.request = async (method, params) => {
+    if (method === "_kestrel/steer") {
+      steered.push(params.text);
+      return { steered: true };
+    }
+    return {};
+  };
+  const chat = new Chat(connection, "/project");
+  chat.id = "sess-q";
+  chat.isBusy = true;
+  await chat.send("first queued", [], { queue: true });
+  await chat.send("second queued", [], { queue: true });
+  assert.deepEqual(chat.queue.map(({ text }) => text), ["first queued", "second queued"]);
+
+  const edited = chat.editQueued(0);
+  assert.equal(edited.text, "first queued");
+  assert.deepEqual(chat.queue.map(({ text }) => text), ["second queued"]);
+
+  await chat.steerQueued(0);
+  assert.deepEqual(chat.queue, []);
+  assert.deepEqual(steered, ["second queued"]);
+
+  chat._update({ sessionUpdate: "tool_call", toolCallId: "c1", title: "Read a.rs", status: "in_progress" });
+  chat._update({
+    sessionUpdate: "tool_call_update",
+    toolCallId: "c1",
+    status: "completed",
+    _meta: { kestrel: { durationMs: 1450 } },
+  });
+  const tool = chat.items.find(({ kind }) => kind === "tool");
+  assert.equal(tool.durationMs, 1450);
+});
+
+test("VS Code UI helpers group interleaved work, aggregate edits, and tokenize code", async () => {
+  const { formatDuration, groupTurns, highlightLines, isFileRef, splitChoiceLabel } = await import("../media/format.js");
+
+  assert.equal(formatDuration(50), "");
+  assert.equal(formatDuration(450), "450ms");
+  assert.equal(formatDuration(1400), "1s");
+  assert.equal(formatDuration(65000), "1m 5s");
+
+  assert.deepEqual(splitChoiceLabel("(Recommended) Use SQLite"), { label: "Use SQLite", recommended: true });
+  assert.deepEqual(splitChoiceLabel("Use Postgres"), { label: "Use Postgres", recommended: false });
+
+  assert.equal(isFileRef("src/acp.rs:42"), true);
+  assert.equal(isFileRef("apps/desktop/src/App.tsx#L10-L20"), true);
+  assert.equal(isFileRef("https://example.com/a.rs"), false);
+  assert.equal(isFileRef("just_a_symbol"), false);
+
+  const turns = groupTurns([
+    { kind: "user", text: "Fix it", attached: [] },
+    { kind: "thought", text: "checking" },
+    { kind: "tool", title: "Read a.rs", status: "completed", durationMs: 400 },
+    { kind: "agent", text: "Found the issue." },
+    {
+      kind: "tool",
+      title: "Edit a.rs",
+      status: "completed",
+      durationMs: 1200,
+      path: "/p/src/a.rs",
+      name: "src/a.rs",
+      lines: { added: 3, removed: 1, lines: [] },
+    },
+    { kind: "agent", text: "All fixed." },
+  ]);
+
+  assert.equal(turns.length, 1);
+  assert.deepEqual(turns[0].blocks.map((b) => b.kind), ["work", "agent", "work", "agent"]);
+  assert.equal(turns[0].blocks[0].durationMs, 400);
+  assert.equal(turns[0].blocks[2].durationMs, 1200);
+  assert.equal(turns[0].durationMs, 1600);
+  assert.equal(turns[0].changes.length, 1);
+  assert.deepEqual(turns[0].changes[0], { number: 4, path: "/p/src/a.rs", name: "src/a.rs", added: 3, removed: 1 });
+
+  const tokens = highlightLines('const answer = 42; // hi', "ts")[0];
+  assert.ok(tokens.some((t) => t.kind === "kw" && t.text === "const"));
+  assert.ok(tokens.some((t) => t.kind === "num" && t.text === "42"));
+  assert.ok(tokens.some((t) => t.kind === "com" && t.text.includes("// hi")));
+});

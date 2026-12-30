@@ -1,5 +1,7 @@
 // Markdown of a model as elements of a page. All of its text stays text: nothing in it becomes HTML.
 
+import { highlightLines, isFileRef } from "./format.js";
+
 const INLINE =
   /(`+)([^`]|[^`][\s\S]*?[^`])\1(?!`)|\*\*(\S(?:[\s\S]*?\S)?)\*\*|(?<![\w*])\*(\S(?:[^*]*?\S)?)\*(?![\w*])|(?<![\w_])_(\S(?:[^_]*?\S)?)_(?![\w_])|\[([^\]\n]+)\]\(([^()\s]+(?:\([^()\s]*\)[^()\s]*)*)\)|(https?:\/\/[^\s<>"'`]*[^\s<>"'`.,;:!?)\]])/;
 const FENCE = /^( {0,3})(`{3,}|~{3,})\s*([^\s`]*)[^`]*$/;
@@ -162,14 +164,22 @@ function cells(line) {
 
 export function codeBlock(text, language = "") {
   const code = make("code");
-  if (language === "diff") {
+  const lang = String(language ?? "").trim();
+  if (lang.toLowerCase() === "diff") {
     for (const line of text.split("\n")) {
       const sign = /^(\+\+\+|---)/.test(line) ? "" : line[0];
       const kind = { "+": "added", "-": "removed" }[sign];
       code.append(make("span", { class: kind }, `${line}\n`));
     }
   } else {
-    code.append(text);
+    const lines = highlightLines(text, lang);
+    lines.forEach((tokens, idx) => {
+      for (const tok of tokens) {
+        if (tok.kind === "plain") code.append(tok.text);
+        else code.append(make("span", { class: `tok-${tok.kind}` }, tok.text));
+      }
+      if (idx < lines.length - 1) code.append("\n");
+    });
   }
   let reset;
   const copy = (event) => {
@@ -179,8 +189,9 @@ export function codeBlock(text, language = "") {
     clearTimeout(reset);
     reset = setTimeout(() => { btn.textContent = "Copy"; }, 1500);
   };
-  const button = make("button", { class: "copy", title: "Copy this code", onclick: copy }, "Copy");
-  return make("div", { class: "code" }, button, make("pre", {}, code));
+  const button = make("button", { type: "button", class: "copy", title: "Copy this code", onclick: copy }, "Copy");
+  const langBadge = lang && lang.toLowerCase() !== "diff" ? make("span", { class: "code-lang" }, lang) : undefined;
+  return make("div", { class: "code" }, langBadge, button, make("pre", {}, code));
 }
 
 function inline(text, open) {
@@ -191,8 +202,20 @@ function inline(text, open) {
     if (!found) break;
     const [all, ticks, code, bold, star, line, label, target, address] = found;
     if (found.index) parts.push(...plain(rest.slice(0, found.index)));
-    if (ticks) parts.push(make("code", {}, code.replace(/^ (.*\S.*) $/s, "$1")));
-    else if (bold) parts.push(make("strong", {}, ...inline(bold, open)));
+    if (ticks) {
+      const cleanCode = code.replace(/^ (.*\S.*) $/s, "$1");
+      if (open && isFileRef(cleanCode)) {
+        parts.push(
+          make(
+            "button",
+            { type: "button", class: "file-ref", title: cleanCode, onclick: () => open(cleanCode) },
+            cleanCode,
+          ),
+        );
+      } else {
+        parts.push(make("code", {}, cleanCode));
+      }
+    } else if (bold) parts.push(make("strong", {}, ...inline(bold, open)));
     else if (star || line) parts.push(make("em", {}, ...inline(star || line, open)));
     else parts.push(link(label ?? address, target ?? address, open));
     rest = rest.slice(found.index + all.length);
