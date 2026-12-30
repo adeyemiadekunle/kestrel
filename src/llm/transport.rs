@@ -1106,7 +1106,9 @@ fn send_https_curl_inner(
     } else {
         &["--max-time", &timeout_secs]
     };
-    let mut curl = Command::new("curl")
+    let mut cmd = Command::new("curl");
+    crate::process::hide_console(&mut cmd);
+    let mut curl = cmd
         .args([
             "--silent",
             // Brackets in an address are a part of it.

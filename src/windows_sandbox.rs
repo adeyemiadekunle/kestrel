@@ -625,6 +625,7 @@ fn is_ready() -> Result<()> {
     ensure!(own_level()? >= MEDIUM, "Kestrel is in a sandbox itself");
     ensure!(git_home().is_some(), "Git for Windows is not installed");
     let mut cmd = Command::new(helper);
+    crate::process::hide_console(&mut cmd);
     let temp = temp_dir()?;
     cmd.args([OsStr::new(ASKED), OsStr::new("4096"), OsStr::new("0")]);
     cmd.arg("")
@@ -799,6 +800,7 @@ pub(crate) fn confined(
     let shell = shell_for(level)?.join("usr").join("bin");
     let helper = HELPER.get().context("there is no helper")?;
     let mut cmd = Command::new(helper);
+    crate::process::hide_console(&mut cmd);
     cmd.arg(ASKED).arg(level.to_string());
     cmd.arg(if access.network { "1" } else { "0" });
     cmd.arg(&shell).arg(temp_dir()?);
@@ -856,7 +858,9 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<i32> {
     let program = next()?;
     ensure!(level < MEDIUM, "this level is no sandbox");
     if own_level()? <= level {
-        let status = Command::new(&program).args(args).status();
+        let mut cmd = Command::new(&program);
+        crate::process::hide_console(&mut cmd);
+        let status = cmd.args(args).status();
         let status = status.with_context(|| program.to_string_lossy().into_owned())?;
         return Ok(status.code().unwrap_or(1));
     }

@@ -108,6 +108,7 @@ fn spawn_reader<R: Read + Send + 'static>(
 pub(crate) fn spawn_lasting(mut cmd: Command) -> io::Result<Child> {
     type Order = (Command, mpsc::Sender<io::Result<Child>>);
     static STARTER: Mutex<Option<mpsc::Sender<Order>>> = Mutex::new(None);
+    hide_console(&mut cmd);
     if !cfg!(target_os = "linux") {
         return cmd.spawn();
     }
@@ -133,6 +134,19 @@ pub(crate) fn spawn_lasting(mut cmd: Command) -> io::Result<Child> {
     started.recv().map_err(gone)?
 }
 
+/// Prevents Windows GUI hosts (such as Kestrel Desktop) from flashing a console window when
+/// spawning non-interactive child executables (`curl`, `git`, shells, MCP/LSP servers, etc.).
+pub fn hide_console(cmd: &mut Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(windows))]
+    let _ = cmd;
+}
+
 /// Puts the command in its own process group so the whole tree can be signalled together.
 pub fn isolate_process_group(cmd: &mut Command) {
     #[cfg(unix)]
@@ -140,8 +154,7 @@ pub fn isolate_process_group(cmd: &mut Command) {
         use std::os::unix::process::CommandExt;
         cmd.process_group(0);
     }
-    #[cfg(not(unix))]
-    let _ = cmd;
+    hide_console(cmd);
 }
 
 pub(crate) fn kill_tree(child: &mut Child) {
@@ -163,7 +176,9 @@ pub(crate) fn kill_descendants(pid: u32) {
         return;
     }
     // Misses programs whose parent has ended, as happens within the shell of Git.
-    let _ = Command::new("taskkill")
+    let mut cmd = Command::new("taskkill");
+    hide_console(&mut cmd);
+    let _ = cmd
         .args(["/T", "/F", "/PID", &pid.to_string()])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -288,7 +303,11 @@ pub fn shell() -> io::Result<Command> {
             on_path.chain(with_git).find(|file| file.is_file())
         });
         match found {
-            Some(program) => Ok(Command::new(program)),
+            Some(program) => {
+                let mut cmd = Command::new(program);
+                hide_console(&mut cmd);
+                Ok(cmd)
+            }
             None => Err(io::Error::new(
                 io::ErrorKind::NotFound,
                 "there is no shell to run commands with: install Git for Windows \

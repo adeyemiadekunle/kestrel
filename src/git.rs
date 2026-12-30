@@ -30,6 +30,7 @@ const NEVER: [&str; 10] = [
 
 fn base(dir: &Path) -> Command {
     let mut cmd = Command::new("git");
+    crate::process::hide_console(&mut cmd);
     cmd.args(NEVER).current_dir(dir);
     quiet_env(&mut cmd);
     cmd

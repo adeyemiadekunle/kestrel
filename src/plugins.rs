@@ -905,7 +905,9 @@ impl PluginManager {
                 let tmp_str = tmp.to_string_lossy().to_string();
                 args.push(tmp_str.as_str());
 
-                let out = Command::new("git")
+                let mut clone_cmd = Command::new("git");
+                crate::process::hide_console(&mut clone_cmd);
+                let out = clone_cmd
                     .args(&args)
                     .env("GIT_TERMINAL_PROMPT", "0")
                     .env("GIT_LFS_SKIP_SMUDGE", "1")
@@ -917,7 +919,9 @@ impl PluginManager {
                         String::from_utf8_lossy(&out.stderr).trim()
                     );
                 }
-                let sha_out = Command::new("git")
+                let mut sha_cmd = Command::new("git");
+                crate::process::hide_console(&mut sha_cmd);
+                let sha_out = sha_cmd
                     .args(["rev-parse", "HEAD"])
                     .current_dir(&tmp)
                     .output()?;

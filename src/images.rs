@@ -34,7 +34,9 @@ pub fn from_base64(data: &str) -> Result<ContentPart, String> {
 /// The image in the user's clipboard, if there is one.
 pub fn from_clipboard() -> Result<ContentPart, String> {
     let output = |program: &str, args: &[&str]| {
-        let run = std::process::Command::new(program)
+        let mut cmd = std::process::Command::new(program);
+        crate::process::hide_console(&mut cmd);
+        let run = cmd
             .args(args)
             .stdin(std::process::Stdio::null())
             .output();
