@@ -217,17 +217,7 @@ fn command_is_available(cmd: &str) -> bool {
         return false;
     };
     std::env::split_paths(&path_var).any(|dir| {
-        let candidate = dir.join(cmd);
-        if candidate.is_file() {
-            return true;
-        }
-        #[cfg(windows)]
-        {
-            if dir.join(format!("{cmd}.exe")).is_file() {
-                return true;
-            }
-        }
-        false
+        dir.join(cmd).is_file() || (cfg!(windows) && dir.join(format!("{cmd}.exe")).is_file())
     })
 }
 
