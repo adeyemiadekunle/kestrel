@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <!-- Scripts only from this page, and connections only to it and OpenRouter: a key is in here. -->
-    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https://openrouter.ai; base-uri 'none'; form-action 'none'" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self' https://openrouter.ai; base-uri 'none'; form-action 'none'" />
     <meta name="color-scheme" content="dark light" />
     <title>Kestrel: the open-source coding agent for any model</title>
     <meta name="description" content="A free, MIT open-source coding agent that works with any AI model. It reads your code, changes it, runs your tests and checks its work, on your computer. Try it in your browser." />
@@ -45,8 +45,11 @@
         ]
       }
     </script>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
     <!-- In the page itself, because some browsers do not load it from a file. -->
-    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0.5 1.5 15 15'%3E%3Cpath fill='%23e07a42' d='M1 4l7 3 7-3-5 6-2 4-2-4z'/%3E%3C/svg%3E" type="image/svg+xml" />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0.5 1.5 15 15'%3E%3Cpath fill='%23c8541e' d='M1 4l7 3 7-3-5 6-2 4-2-4z'/%3E%3C/svg%3E" type="image/svg+xml" />
     <link rel="icon" href="/favicon.ico" sizes="96x96" />
     <link rel="icon" href="/favicon.png" type="image/png" sizes="96x96" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
@@ -55,12 +58,11 @@
   </head>
   <body>
     <header class="site-header">
-      <span class="logo">
+      <a class="logo" href="./">
         <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1 4l7 3 7-3-5 6-2 4-2-4z" /></svg>
         Kestrel
-      </span>
-      <span class="oss-pill">MIT</span>
-      <nav aria-label="Site">
+      </a>
+      <nav id="site-nav" aria-label="Site">
         <a href="./docs/">Docs</a>
         <a href="./mcp/">MCP</a>
         <a href="./code/">Code</a>
@@ -68,74 +70,98 @@
         <a href="https://github.com/kunemi-group/kestrel">GitHub</a>
       </nav>
       <div class="header-actions">
-        <button id="theme-toggle" type="button" aria-label="Switch theme">
-          <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" /></svg>
-          <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="4" /><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" /></svg>
-        </button>
         <a class="action" href="#install">Install</a>
+        <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="site-nav" aria-label="Open menu">
+          <svg class="icon-menu" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16" /></svg>
+          <svg class="icon-close" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6l-12 12" /></svg>
+        </button>
       </div>
     </header>
 
     <main class="home">
-      <section class="opening">
-        <a class="hero-badge" href="./changelog/">
-          <span class="dot" aria-hidden="true"></span>
-          MIT Open Source · v0.13.0 · Zero Telemetry
-        </a>
-        <div class="bird-stage" aria-hidden="true">
-          <!-- bird -->
-        </div>
-        <h1>The open-source coding agent for any model</h1>
-        <p class="lead">
-          Kestrel reads your code, edits files, runs tests, and verifies its own work—locally in Rust.
-          Bring any model, keep full permission control, and inspect every line of source.
-        </p>
+      <section class="opening" aria-labelledby="hero-heading">
+        <div class="opening-copy">
+          <a class="hero-kicker" href="./changelog/">
+            <strong>v0.13.0</strong>
+            <span aria-hidden="true">·</span>
+            <span>MIT Open Source</span>
+            <span aria-hidden="true">·</span>
+            <span>Zero Telemetry</span>
+          </a>
+          <h1 id="hero-heading">The open-source coding agent for any model</h1>
+          <p class="lead">
+            Kestrel reads your repository, edits files, runs your test suite, and verifies its own
+            changes locally in Rust. Bring any AI model, enforce OS-level sandboxing, and inspect every line of source.
+          </p>
 
-        <div class="ticker" aria-label="Supported models and surfaces">
-          <div class="ticker-track">
-            <span class="ticker-chip">Anthropic Claude</span>
-            <span class="ticker-chip">OpenAI + ChatGPT OAuth</span>
-            <span class="ticker-chip">Google Gemini</span>
-            <span class="ticker-chip">DeepSeek</span>
-            <span class="ticker-chip">xAI Grok</span>
-            <span class="ticker-chip">NVIDIA NIM</span>
-            <span class="ticker-chip">OpenRouter</span>
-            <span class="ticker-chip">Local Ollama</span>
-            <span class="ticker-chip">Terminal TUI</span>
-            <span class="ticker-chip">Kestrel Desktop</span>
-            <span class="ticker-chip">VS Code &amp; ACP</span>
-            <span class="ticker-chip">Rust / Node / Python / WASM</span>
-            <!-- Duplicate track for seamless CSS loop -->
-            <span class="ticker-chip" aria-hidden="true">Anthropic Claude</span>
-            <span class="ticker-chip" aria-hidden="true">OpenAI + ChatGPT OAuth</span>
-            <span class="ticker-chip" aria-hidden="true">Google Gemini</span>
-            <span class="ticker-chip" aria-hidden="true">DeepSeek</span>
-            <span class="ticker-chip" aria-hidden="true">xAI Grok</span>
-            <span class="ticker-chip" aria-hidden="true">NVIDIA NIM</span>
-            <span class="ticker-chip" aria-hidden="true">OpenRouter</span>
-            <span class="ticker-chip" aria-hidden="true">Local Ollama</span>
-            <span class="ticker-chip" aria-hidden="true">Terminal TUI</span>
-            <span class="ticker-chip" aria-hidden="true">Kestrel Desktop</span>
-            <span class="ticker-chip" aria-hidden="true">VS Code &amp; ACP</span>
-            <span class="ticker-chip" aria-hidden="true">Rust / Node / Python / WASM</span>
+          <div class="hero-install">
+            <div class="install-switcher" role="tablist" aria-label="Quick install method">
+              <button type="button" role="tab" aria-selected="true" data-install-cmd="curl -fsSL https://raw.githubusercontent.com/kunemi-group/kestrel/main/scripts/install.sh | sh" data-install-note="Installs the single verified binary on macOS and Linux.">macOS / Linux</button>
+              <button type="button" role="tab" aria-selected="false" data-install-cmd="brew tap kunemi-group/kestrel https://github.com/kunemi-group/kestrel && brew install kunemi-group/kestrel/kestrel" data-install-note="Track updates through Homebrew on macOS and Linux.">Homebrew</button>
+              <button type="button" role="tab" aria-selected="false" data-install-cmd="cargo install kestrel-code --locked" data-install-note="Build directly from crates.io on macOS, Linux, or Windows.">Cargo</button>
+              <button type="button" role="tab" aria-selected="false" data-install-cmd="winget install Git.Git; cargo install kestrel-code --locked" data-install-note="Or download the native Kestrel Desktop (.exe / .msi) installer below.">Windows</button>
+            </div>
+            <div class="command">
+              <code id="hero-install-code"><span class="tok-k">curl</span> <span class="tok-flag">-fsSL</span> <span class="tok-s">https://raw.githubusercontent.com/<wbr>kunemi-group/<wbr>kestrel/<wbr>main/<wbr>scripts/<wbr>install.sh</span> <span class="tok-c">|</span> <span class="tok-k">sh</span></code>
+              <button type="button" class="copy">Copy</button>
+            </div>
+            <p class="aside" id="hero-install-note">Installs the single verified binary on macOS and Linux. See <a href="#install">all install options</a>.</p>
+          </div>
+
+          <div class="hero-cta-row">
+            <a class="action primary" href="#studio" id="hero-desktop-jump">Download Desktop App</a>
+            <a class="action secondary" href="https://github.com/kunemi-group/kestrel">View on GitHub</a>
           </div>
         </div>
 
-        <div class="hero-install">
-          <div class="command">
-            <code>curl -fsSL https://raw.githubusercontent.com/<wbr>kunemi-group/<wbr>kestrel/<wbr>main/<wbr>scripts/<wbr>install.sh | sh</code>
-            <button type="button" class="copy">Copy</button>
+        <div class="hero-visual">
+          <div class="hero-preview" aria-label="Example Kestrel terminal session">
+            <div class="hero-preview-bar">
+              <span class="dots" aria-hidden="true"><span></span><span></span><span></span></span>
+              <span class="hero-preview-title">kestrel · workspace-write</span>
+              <span class="hero-preview-branch" id="hero-preview-branch">fix-checkout</span>
+            </div>
+            <pre class="hero-preview-code" id="hero-preview-code"><code><div class="preview-line"><span class="tok-k">$ </span><span class="tok-f">kestrel</span> <span class="tok-flag">--worktree</span> fix-checkout <span class="tok-flag">--max-cost</span> <span class="tok-n">2</span></div><div class="preview-line"><span class="tok-k">› </span><span class="tok-c">Fix rounding bug in checkout total &amp; run tests</span></div><div class="preview-line preview-gap"><span class="tok-add">✓</span> <span class="tok-t">edit_file</span> src/checkout.ts <span class="tok-c">line 42</span></div><div class="preview-line preview-diff-del"><span class="tok-del">- return items.reduce((s, i) =&gt; s + i.price, 0);</span></div><div class="preview-line preview-diff-add"><span class="tok-add">+ return Math.round(sumCents(items)) / 100;</span></div><div class="preview-line preview-gap"><span class="tok-add">✓</span> <span class="tok-t">bash</span> <span class="tok-s">npm test -- checkout.test.ts</span></div><div class="preview-line"><span class="tok-add">✓ </span><span class="tok-n">4 passed</span> <span class="tok-c">(118 ms · net off · $0.014)</span></div></code></pre>
           </div>
-          <p class="aside">For macOS and Linux. Also available for <a href="#install">Windows, Homebrew, Cargo, and Desktop</a>.</p>
-        </div>
-
-        <div class="hero-cta-row">
-          <a class="action" href="#studio" id="hero-desktop-jump">Download Desktop App</a>
-          <a class="action secondary" href="https://github.com/kunemi-group/kestrel">Star on GitHub</a>
+          <div class="hero-specs" aria-label="Binary characteristics">
+            <div class="hero-spec">
+              <strong>Rust Core</strong>
+              <span>Native + WASM32</span>
+            </div>
+            <div class="hero-spec">
+              <strong>OS Sandbox</strong>
+              <span>Network off default</span>
+            </div>
+            <div class="hero-spec">
+              <strong>Any Model</strong>
+              <span>Cloud or Ollama</span>
+            </div>
+          </div>
         </div>
       </section>
 
-      <!-- macOS-Framed Tabbed Studio Showcase -->
+      <div class="provider-strip" aria-label="Supported models and surfaces">
+        <span class="provider-strip-label">Works with</span>
+        <div class="provider-strip-list">
+          <span>Anthropic Claude</span>
+          <span aria-hidden="true">·</span>
+          <span>OpenAI &amp; ChatGPT OAuth</span>
+          <span aria-hidden="true">·</span>
+          <span>Google Gemini</span>
+          <span aria-hidden="true">·</span>
+          <span>DeepSeek</span>
+          <span aria-hidden="true">·</span>
+          <span>xAI Grok</span>
+          <span aria-hidden="true">·</span>
+          <span>NVIDIA NIM</span>
+          <span aria-hidden="true">·</span>
+          <span>OpenRouter</span>
+          <span aria-hidden="true">·</span>
+          <span>Local Ollama</span>
+        </div>
+      </div>
+
+      <!-- Tabbed Interactive Studio Showcase -->
       <section id="studio" class="studio-section" aria-label="Interactive Kestrel Studio">
         <div class="studio-window">
           <div class="studio-chrome">
@@ -145,29 +171,50 @@
               <button class="studio-tab" type="button" role="tab" id="tab-desktop" aria-controls="panel-desktop" aria-selected="false">Kestrel Desktop</button>
               <button class="studio-tab" type="button" role="tab" id="tab-editor" aria-controls="panel-editor" aria-selected="false">VS Code &amp; ACP</button>
             </div>
-            <span class="studio-meta">rust + wasm32</span>
+            <div class="studio-chrome-right">
+              <span class="studio-meta">rust + wasm32</span>
+              <button type="button" class="studio-theme-btn" data-theme-trigger aria-label="Switch color theme">
+                <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" /></svg>
+                <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="4" /><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" /></svg>
+              </button>
+            </div>
           </div>
 
           <div id="panel-browser" class="studio-panel" role="tabpanel" aria-labelledby="tab-browser">
-            <section id="terminal" aria-label="Try Kestrel">
-              <div class="bar">
-                <h2 id="bar-title">Try it here</h2>
-                <select id="model-select" aria-label="Model" hidden></select>
-                <button id="open-key" type="button">Use your key</button>
-                <button id="expand" type="button" aria-pressed="false">Expand</button>
-              </div>
-              <div id="screen">
-                <noscript>This part needs JavaScript.</noscript>
-                <div id="log" role="log" aria-label="Conversation"></div>
-                <div id="suggestions"></div>
-                <form id="form">
-                  <label for="input" class="mark" aria-hidden="true">›</label>
-                  <textarea id="input" rows="1" aria-label="Message" autocomplete="off" autocapitalize="off" spellcheck="false" disabled></textarea>
-                </form>
-                <p id="hints" aria-live="polite"></p>
+            <div class="studio-browser-grid" id="browser-grid">
+              <section id="terminal" aria-label="Try Kestrel">
+                <div class="bar">
+                  <h2 id="bar-title">Try it here</h2>
+                  <select id="model-select" aria-label="Model" hidden></select>
+                  <button id="toggle-files" type="button" aria-pressed="false" aria-controls="workspace-pane">Files</button>
+                  <button id="open-key" type="button">Use your key</button>
+                  <button id="expand" type="button" aria-pressed="false">Expand</button>
+                </div>
+                <div id="screen">
+                  <noscript>This part needs JavaScript.</noscript>
+                  <div id="log" role="log" aria-label="Conversation"></div>
+                  <div id="suggestions"></div>
+                  <form id="form">
+                    <label for="input" class="mark" aria-hidden="true">›</label>
+                    <textarea id="input" rows="1" aria-label="Message" autocomplete="off" autocapitalize="off" spellcheck="false" disabled></textarea>
+                  </form>
+                  <p id="hints" aria-live="polite"></p>
+                </div>
                 <p id="status">loading…</p>
-              </div>
-            </section>
+              </section>
+
+              <aside id="workspace-pane" class="workspace-pane" aria-label="In-memory sandbox workspace" hidden>
+                <div class="workspace-head">
+                  <div class="workspace-tabs" role="tablist" aria-label="Workspace view">
+                    <button type="button" role="tab" id="ws-tab-files" class="workspace-tab" aria-selected="true">Files</button>
+                    <button type="button" role="tab" id="ws-tab-diff" class="workspace-tab" aria-selected="false">Diff</button>
+                  </div>
+                  <button type="button" id="ws-run-tests" class="workspace-run-btn">Run ./test.sh</button>
+                </div>
+                <div id="ws-files" class="workspace-files" aria-label="Virtual project files"></div>
+                <div id="ws-viewer" class="workspace-viewer" aria-live="polite"></div>
+              </aside>
+            </div>
           </div>
 
           <div id="panel-desktop" class="studio-panel" role="tabpanel" aria-labelledby="tab-desktop" hidden>
@@ -176,25 +223,33 @@
                 <div>
                   <h2>Kestrel Desktop</h2>
                   <p>
-                    The same Rust agent as a native app for macOS, Windows, and Linux. Run parallel
+                    The same Rust agent packaged as a native app for macOS, Windows, and Linux. Run parallel
                     sessions in isolated Git worktrees, inspect whole-session diffs beside the chat,
-                    sign in with ChatGPT OAuth or your own keys, and resume the same sessions in the terminal.
+                    sign in with ChatGPT OAuth or your own keys, and resume the same sessions in your terminal.
                   </p>
                 </div>
                 <div class="showcase-actions">
-                  <div id="download"><a class="action" href="https://github.com/kunemi-group/kestrel-desktop/releases/latest">Download the app</a></div>
+                  <div id="download"><a class="action primary" href="https://github.com/kunemi-group/kestrel-desktop/releases/latest">Download Kestrel Desktop</a></div>
                   <p class="links">
-                    <a href="./docs/#desktop-app">Open it the first time</a>
-                    <a id="other-files" href="https://github.com/kunemi-group/kestrel-desktop/releases/latest" hidden>Other computers</a>
+                    <a href="./docs/#desktop-app">First-run instructions</a>
+                    <a id="other-files" href="https://github.com/kunemi-group/kestrel-desktop/releases/latest" hidden>Other platforms</a>
                   </p>
                 </div>
               </div>
               <figure>
-                <picture>
-                  <source srcset="/desktop-dark.webp" media="(prefers-color-scheme: dark)" />
-                  <img src="/desktop-light.webp" width="2176" height="1280" loading="lazy" alt="Kestrel Desktop with the list of sessions, a conversation about the total in a shop's checkout, and the changed files. Kestrel asks whether it may run npm install." />
-                </picture>
-                <figcaption>Kestrel has fixed the total, and asks before it installs a package. The project is an example.</figcaption>
+                <div class="showcase-media-frame">
+                  <img
+                    src="/desktop-light.webp"
+                    data-light-src="/desktop-light.webp"
+                    data-dark-src="/desktop-dark.webp"
+                    referrerpolicy="no-referrer"
+                    width="2176"
+                    height="1280"
+                    loading="lazy"
+                    alt="Kestrel Desktop with the list of sessions, a conversation about the total in a shop's checkout, and the changed files. Kestrel asks whether it may run npm install."
+                  />
+                </div>
+                <figcaption>Kestrel fixes the checkout total and requests approval before running npm install.</figcaption>
               </figure>
             </div>
           </div>
@@ -211,117 +266,128 @@
                   </p>
                 </div>
                 <div class="showcase-actions">
-                  <a class="action" href="./docs/#in-your-editor">Set up your editor</a>
+                  <a class="action primary" href="./docs/#in-your-editor">Configure your editor</a>
                 </div>
               </div>
               <figure>
-                <picture>
-                  <source srcset="/vscode-dark.webp" media="(prefers-color-scheme: dark)" />
-                  <img src="/vscode-light.webp" width="1712" height="971" loading="lazy" alt="The chat beside the code. Kestrel has added a function, shown next to the file as it was before, and asks whether it may run the tests." />
-                </picture>
-                <figcaption>Kestrel shows its change, and asks before it runs the tests. This is Antigravity, an editor made from VS Code, with the chat of version 0.11.0.</figcaption>
+                <div class="showcase-media-frame">
+                  <img
+                    src="/vscode-light.webp"
+                    data-light-src="/vscode-light.webp"
+                    data-dark-src="/vscode-dark.webp"
+                    referrerpolicy="no-referrer"
+                    width="1712"
+                    height="971"
+                    loading="lazy"
+                    alt="The chat beside the code. Kestrel has added a function, shown next to the file as it was before, and asks whether it may run the tests."
+                  />
+                </div>
+                <figcaption>Side-by-side diff inspection inside the editor before approving the test run.</figcaption>
               </figure>
             </div>
           </div>
         </div>
-        <p class="studio-footnote">
-          The browser tab runs the real core of Kestrel in WebAssembly. Its files and shell stay in this
-          page's memory, so nothing touches your computer. <span id="loaded"></span>
-        </p>
+        <div class="studio-footnote">
+          <span>The browser tab runs Kestrel's real Rust core in WebAssembly with an in-memory shell—nothing touches your computer.</span>
+          <span id="loaded"></span>
+        </div>
       </section>
 
-      <!-- Creative Open-Source Bento Grid -->
+      <!-- Architectural Capabilities Bento Grid -->
       <section class="section-block" aria-labelledby="bento-heading">
         <div class="section-head">
-          <span class="eyebrow">You stay in charge</span>
-          <h2 id="bento-heading">Designed for real repositories, open down to the sandbox</h2>
-          <p>Every tool call, file edit, and spend cap is transparent, reversible, and inspectable in source.</p>
+          <div class="section-head-main">
+            <p class="section-meta">Capabilities · Full local control</p>
+            <h2 id="bento-heading">Engineered for real repositories, open down to the sandbox</h2>
+            <p>Every tool call, file edit, and spend ceiling is transparent, reversible, and inspectable in source.</p>
+          </div>
+          <a class="action secondary" href="./docs/">Read documentation</a>
         </div>
 
         <div class="bento">
-          <article class="card tint-sky span-7">
+          <article class="card span-7">
             <div>
-              <span class="card-kicker">/model · Zero vendor lock-in</span>
+              <span class="card-index">01. Model Independence</span>
               <h3>Any model, your credentials</h3>
               <p>
                 Switch between Claude, GPT (API key or ChatGPT OAuth sign-in), Gemini, DeepSeek, Grok,
-                NVIDIA, OpenRouter, cloud accounts, or local Ollama mid-session with one command.
+                NVIDIA, OpenRouter, enterprise cloud accounts, or local Ollama mid-session using <code>/model</code>.
               </p>
-              <a class="card-link" href="./docs/#choose-a-model">Choose a model →</a>
+              <a class="card-link" href="./docs/#choose-a-model">Configure providers →</a>
             </div>
-            <div class="chip-cloud" aria-label="Supported model providers">
-              <span class="chip">anthropic/*</span>
-              <span class="chip">openai/* + OAuth</span>
-              <span class="chip">gemini/*</span>
-              <span class="chip">deepseek/*</span>
-              <span class="chip">grok/*</span>
-              <span class="chip">nvidia/*</span>
-              <span class="chip">openrouter/*</span>
-              <span class="chip">ollama/* (local)</span>
+            <div class="provider-grid" aria-label="Supported model providers">
+              <div class="provider-row"><code>anthropic/*</code><span>API key · Bedrock · Vertex</span></div>
+              <div class="provider-row"><code>openai/*</code><span>API key · ChatGPT OAuth</span></div>
+              <div class="provider-row"><code>gemini/*</code><span>API key · Vertex AI</span></div>
+              <div class="provider-row"><code>deepseek/*</code><span>Direct API</span></div>
+              <div class="provider-row"><code>grok/* · nvidia/*</code><span>Direct API · NIM</span></div>
+              <div class="provider-row"><code>ollama/*</code><span>100% local on-device</span></div>
             </div>
           </article>
 
-          <article class="card tint-sage span-5">
+          <article class="card span-5">
             <div>
-              <span class="card-kicker">--mode interactive · OS Sandbox</span>
+              <span class="card-index">02. OS-Enforced Sandbox</span>
               <h3>Safe approvals &amp; masked secrets</h3>
               <p>
-                Commands run confined to your project with <code>~/.ssh</code> and <code>.env</code> masked.
-                Decline any prompt and tell Kestrel what to do instead in one step.
+                Commands stay confined to your workspace with <code>~/.ssh</code> and <code>.env</code> masked.
+                Decline any prompt and steer Kestrel in one step.
               </p>
-              <a class="card-link" href="./docs/#what-kestrel-may-do">What it may do →</a>
+              <a class="card-link" href="./docs/#what-kestrel-may-do">Permission modes →</a>
             </div>
-            <div class="mini-ui" aria-hidden="true">
-              <div class="mini-title">Run <code>cargo test --workspace</code>?</div>
-              <div>Sandbox: workspace-write · Network: off</div>
-              <div class="mini-pills">
-                <span class="mini-pill good">Allow once</span>
-                <span class="mini-pill">Allow cargo test</span>
-                <span class="mini-pill accent">Deny + steer…</span>
+            <div class="sandbox-preview">
+              <div class="mode-tabs" role="tablist" aria-label="Preview permission mode">
+                <button type="button" role="tab" class="mode-tab" aria-selected="true" data-mode="interactive">Interactive</button>
+                <button type="button" role="tab" class="mode-tab" aria-selected="false" data-mode="workspace-write">Workspace write</button>
+                <button type="button" role="tab" class="mode-tab" aria-selected="false" data-mode="read-only">Read-only</button>
+              </div>
+              <div class="mode-rules" id="mode-rules" aria-live="polite">
+                <div class="mode-rule"><strong>File edits</strong><span class="state-ask">Ask before write</span></div>
+                <div class="mode-rule"><strong>Shell commands</strong><span class="state-ask">Ask + deny-steer</span></div>
+                <div class="mode-rule"><strong>Network &amp; .env</strong><span class="state-block">Blocked &amp; masked</span></div>
               </div>
             </div>
           </article>
 
-          <article class="card tint-peach span-5">
+          <article class="card span-5">
             <div>
-              <span class="card-kicker">--worktree · /diff all · /undo</span>
+              <span class="card-index">03. Parallel Sessions</span>
               <h3>Isolated worktrees &amp; durable undo</h3>
               <p>
-                Start parallel sessions in clean Git worktrees, inspect whole-session diffs, or roll
-                back turns with <code>/undo</code> and <code>/rewind</code> even after a restart.
+                Run concurrent tasks in clean Git worktrees, inspect whole-session diffs with <code>/diff all</code>,
+                or roll back turns with <code>/undo</code> and <code>/rewind</code> even after restarting.
               </p>
             </div>
-            <div class="mini-ui" aria-hidden="true">
-              <div class="mini-title">$ kestrel --worktree fix-auth</div>
-              <div>branch   .kestrel/worktrees/fix-auth</div>
-              <div>diff     +42 -11 across 3 files</div>
-              <div>undo     20 turns persisted locally</div>
+            <div class="spec-list">
+              <div class="spec-list-row"><span>Worktree</span><span>.kestrel/worktrees/fix-auth</span></div>
+              <div class="spec-list-row"><span>Session diff</span><span>/diff all · single-file undo</span></div>
+              <div class="spec-list-row"><span>Checkpoints</span><span>20 turns persisted locally</span></div>
             </div>
           </article>
 
-          <article class="card tint-lilac span-7">
+          <article class="card span-7">
             <div>
-              <span class="card-kicker">Rust binary · Zero telemetry</span>
+              <span class="card-index">04. Native Rust Architecture</span>
               <h3>Small, fast, and private by default</h3>
               <p>
                 The program is one file of <!-- size -->. It starts in <!-- start -->.
-                No account, no analytics, and no proxy—your code talks straight to the model you choose.
+                No account, no analytics, and no proxy—your code talks directly to the model you choose.
               </p>
-              <a class="card-link" href="./privacy/">What it sends and keeps →</a>
+              <a class="card-link" href="./privacy/">Inspect data &amp; privacy policy →</a>
             </div>
             <div class="metrics-row">
-              <div class="metric"><strong>MIT</strong><span>Open-source license</span></div>
-              <div class="metric"><strong>0</strong><span>Cookies &amp; trackers</span></div>
+              <div class="metric"><strong>MIT</strong><span>Permissive license</span></div>
+              <div class="metric"><strong>0</strong><span>Cookies or trackers</span></div>
               <div class="metric"><strong>100%</strong><span>Local session storage</span></div>
             </div>
           </article>
 
           <article class="card span-6">
             <div>
-              <span class="card-kicker">--max-cost · /review · /btw</span>
+              <span class="card-index">05. Cost &amp; Review Guardrails</span>
               <h3>Hard spending limits &amp; fast side-questions</h3>
               <p>
-                Cap spend per session, per day, or per month—subagents included. Run read-only
+                Cap spend per session, per day, or per month—subagents included. Launch read-only
                 <code>/review</code> subagents, inspect <code>/ci</code>, or ask cached <code>/btw</code>
                 questions without polluting your conversation history.
               </p>
@@ -330,12 +396,12 @@
 
           <article class="card span-6">
             <div>
-              <span class="card-kicker">kestrel mcp add · AGENTS.md</span>
+              <span class="card-index">06. Extensible Ecosystem</span>
               <h3>MCP services, real browser &amp; project skills</h3>
               <p>
                 Connect GitHub, Linear, and Notion through MCP with <code>readOnlyHint</code> approval
-                gates, test live web apps in Chrome, and version team instructions, skills, and plugins
-                right inside Git.
+                gates, test live web apps in an isolated Chrome profile, and version team instructions
+                and skills in Git.
               </p>
               <a class="card-link" href="./mcp/">Connect an MCP server →</a>
             </div>
@@ -346,9 +412,12 @@
       <!-- Interactive Multi-Surface Code Switcher -->
       <section id="surfaces" class="section-block" aria-labelledby="surfaces-heading">
         <div class="section-head">
-          <span class="eyebrow">Use it where you work</span>
-          <h2 id="surfaces-heading">One core engine across every surface</h2>
-          <p>Start in the terminal, embed in Node, Python, Rust, or the browser, or automate PR reviews in GitHub Actions.</p>
+          <div class="section-head-main">
+            <p class="section-meta">SDKs &amp; Automation · One core engine</p>
+            <h2 id="surfaces-heading">Embed Kestrel across every surface</h2>
+            <p>Start in the terminal, embed directly in Node, Python, Rust, or WebAssembly, or run read-only PR reviews in GitHub Actions.</p>
+          </div>
+          <a class="action secondary" href="./code/">Explore SDK guides</a>
         </div>
 
         <div class="surface-frame">
@@ -366,87 +435,86 @@
           </div>
 
           <div id="code-cli" class="surface-panel" role="tabpanel">
-            <pre><code># Start an isolated Git worktree session with a spending cap
-kestrel --worktree fix-checkout --max-cost 2
+            <pre><code><span class="tok-c"># Start an isolated Git worktree session with a spending cap</span>
+<span class="tok-k">kestrel</span> --worktree fix-checkout --max-cost <span class="tok-n">2</span>
 
-# Or run a one-shot task in scripts and CI
-kestrel run "Fix the failing tax calculation tests" --rollback-on-error</code></pre>
+<span class="tok-c"># Or run a one-shot task in scripts and CI</span>
+<span class="tok-k">kestrel</span> run <span class="tok-s">"Fix the failing tax calculation tests"</span> --rollback-on-error</code></pre>
             <p class="surface-note">Full-screen TUI with inline edit diffs, keyboard pickers, <code>/review</code>, <code>/btw</code>, and <code>/diff all</code>. <a href="./docs/#start">Read the CLI docs →</a></p>
           </div>
 
           <div id="code-node" class="surface-panel" role="tabpanel" hidden>
-            <pre><code>import { KestrelClient } from "@kestrel-code/sdk";
+            <pre><code><span class="tok-k">import</span> { <span class="tok-t">KestrelClient</span> } <span class="tok-k">from</span> <span class="tok-s">"@kestrel-code/sdk"</span>;
 
-await using kestrel = await KestrelClient.start({
-  model: "anthropic/claude-sonnet-5-6",
-  onApproval: (req) =&gt; ({ allow: false, note: "Run unit tests only" }),
+<span class="tok-k">await using</span> kestrel = <span class="tok-k">await</span> <span class="tok-t">KestrelClient</span>.start({
+  model: <span class="tok-s">"anthropic/claude-sonnet-5-6"</span>,
+  onApproval: (req) =&gt; ({ allow: <span class="tok-k">false</span>, note: <span class="tok-s">"Run unit tests only"</span> }),
 });
-const turn = await kestrel.prompt("Audit auth middleware for edge cases");</code></pre>
+<span class="tok-k">const</span> turn = <span class="tok-k">await</span> kestrel.prompt(<span class="tok-s">"Audit auth middleware for edge cases"</span>);</code></pre>
             <p class="surface-note">Typed Node.js &amp; TypeScript client with interactive approvals, streaming events, and custom host tools. <a href="./code/#nodejs-and-typescript">Node SDK guide →</a></p>
           </div>
 
           <div id="code-python" class="surface-panel" role="tabpanel" hidden>
-            <pre><code>from kestrel_sdk import KestrelClient
+            <pre><code><span class="tok-k">from</span> kestrel_sdk <span class="tok-k">import</span> <span class="tok-t">KestrelClient</span>
 
-with KestrelClient(model="openai/gpt-6.2-sol", keep_out=["secrets/"]) as kestrel:
-    turn = kestrel.prompt("Add retry backoff to the webhook worker")
-    print(kestrel.diff(scope="session"))</code></pre>
+<span class="tok-k">with</span> <span class="tok-t">KestrelClient</span>(model=<span class="tok-s">"openai/gpt-6.2-sol"</span>, keep_out=[<span class="tok-s">"secrets/"</span>]) <span class="tok-k">as</span> kestrel:
+    turn = kestrel.prompt(<span class="tok-s">"Add retry backoff to the webhook worker"</span>)
+    <span class="tok-k">print</span>(kestrel.diff(scope=<span class="tok-s">"session"</span>))</code></pre>
             <p class="surface-note">Zero-dependency Python SDK (sync &amp; async) with whole-session diffs, file rules, and task control. <a href="./code/#python">Python SDK guide →</a></p>
           </div>
 
           <div id="code-rust" class="surface-panel" role="tabpanel" hidden>
-            <pre><code>use kestrel_sdk::{HeadlessHarness, PermissionMode};
+            <pre><code><span class="tok-k">use</span> kestrel_sdk::{<span class="tok-t">HeadlessHarness</span>, <span class="tok-t">PermissionMode</span>};
 
-let mut kestrel = HeadlessHarness::builder(&amp;std::env::current_dir()?)
-    .model("gemini/gemini-3.5-flash-lite")
-    .permission_mode(PermissionMode::WorkspaceWrite)
-    .max_cost_usd(2.0)
+<span class="tok-k">let mut</span> kestrel = <span class="tok-t">HeadlessHarness</span>::builder(&amp;std::env::current_dir()?)
+    .model(<span class="tok-s">"gemini/gemini-3.5-flash-lite"</span>)
+    .permission_mode(<span class="tok-t">PermissionMode</span>::WorkspaceWrite)
+    .max_cost_usd(<span class="tok-n">2.0</span>)
     .build()?;
-let turn = kestrel.prompt("Fix the clippy warnings in src/")?;</code></pre>
+<span class="tok-k">let</span> turn = kestrel.prompt(<span class="tok-s">"Fix the clippy warnings in src/"</span>)?;</code></pre>
             <p class="surface-note">Embeds the entire Kestrel engine directly in your Rust binary with no external process required. <a href="./code/#rust">Rust SDK guide →</a></p>
           </div>
 
           <div id="code-wasm" class="surface-panel" role="tabpanel" hidden>
-            <pre><code>import { Kestrel } from "@kestrel-code/wasm";
+            <pre><code><span class="tok-k">import</span> { <span class="tok-t">Kestrel</span> } <span class="tok-k">from</span> <span class="tok-s">"@kestrel-code/wasm"</span>;
 
-const kestrel = await Kestrel.create();
+<span class="tok-k">const</span> kestrel = <span class="tok-k">await</span> <span class="tok-t">Kestrel</span>.create();
 kestrel.addTool(
-  { name: "read_file", description: "Read virtual file", parameters: { type: "object", properties: { path: { type: "string" } } } },
-  async ({ path }) =&gt; myVirtualFile(String(path)),
+  { name: <span class="tok-s">"read_file"</span>, description: <span class="tok-s">"Read virtual file"</span>, parameters: { type: <span class="tok-s">"object"</span>, properties: { path: { type: <span class="tok-s">"string"</span> } } } },
+  <span class="tok-k">async</span> ({ path }) =&gt; myVirtualFile(<span class="tok-t">String</span>(path)),
 );
-const report = await kestrel.executeCode({
-  code: `return tools.read_file({ path: "notes.txt" }).content.toUpperCase();`,
-  limits: { maxSteps: 50_000, timeoutMs: 10_000 },
-  policy: { allowTools: ["read_file"] },
+<span class="tok-k">const</span> report = <span class="tok-k">await</span> kestrel.executeCode({
+  code: <span class="tok-s">`return tools.read_file({ path: "notes.txt" }).content.toUpperCase();`</span>,
+  limits: { maxSteps: <span class="tok-n">50_000</span>, timeoutMs: <span class="tok-n">10_000</span> },
+  policy: { allowTools: [<span class="tok-s">"read_file"</span>] },
 });</code></pre>
             <p class="surface-note">Typed Code Mode VM with async tools, streaming, external MCP &amp; skills, multi-tenant sandboxes, Edge MCP servers, offline Ollama/OPFS, and WebView/IDE bridges. <a href="./code/#browsers-webassembly">WASM guide →</a></p>
           </div>
 
           <div id="code-action" class="surface-panel" role="tabpanel" hidden>
-            <pre><code>- uses: kunemi-group/kestrel@v0.13.0
-  with:
-    model: anthropic/claude-sonnet-5-6
-    prompt: Review this PR for security bugs and logic regressions.
-    review-comments: true
-    max-cost: 1
-  env:
-    ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}</code></pre>
+            <pre><code>- <span class="tok-k">uses</span>: <span class="tok-s">kunemi-group/kestrel@v0.13.0</span>
+  <span class="tok-k">with</span>:
+    model: <span class="tok-s">anthropic/claude-sonnet-5-6</span>
+    prompt: <span class="tok-s">Review this PR for security bugs and logic regressions.</span>
+    review-comments: <span class="tok-n">true</span>
+    max-cost: <span class="tok-n">1</span>
+  <span class="tok-k">env</span>:
+    ANTHROPIC_API_KEY: <span class="tok-t">${{ secrets.ANTHROPIC_API_KEY }}</span></code></pre>
             <p class="surface-note">Posts inline pull request review annotations in read-only sandboxed workflows. <a href="./code/#github-actions">GitHub Actions guide →</a></p>
           </div>
         </div>
       </section>
 
-      <!-- Built in the Open Manifesto Band (Rex-inspired tall gradient stripe) -->
+      <!-- Open-Source Proof & Registry Adoption Band -->
       <section class="oss-band" aria-labelledby="oss-heading">
-        <div class="oss-stripe" aria-hidden="true"></div>
         <div class="oss-content">
           <div>
-            <span class="eyebrow">Open source to the core</span>
+            <p class="section-meta">Open source to the core · Reproducible releases</p>
             <h2 id="oss-heading">Inspect every line. Verify every binary.</h2>
             <p>
-              Kestrel and Kestrel Desktop are MIT-licensed and built in public by Kunemi Technology
-              Limited. Every release ships with reproducible checksums, GitHub build provenance
-              attestations, and published crates, npm, and PyPI packages.
+              Kestrel and Kestrel Desktop are MIT-licensed and developed in public by Kunemi Technology
+              Limited. Every release publishes checksums, signed GitHub build provenance attestations,
+              and native packages across crates.io, npm, and PyPI.
             </p>
             <div class="oss-links">
               <a href="https://github.com/kunemi-group/kestrel">github/kestrel</a>
@@ -458,10 +526,13 @@ const report = await kestrel.executeCode({
             </div>
           </div>
           <div class="oss-proof">
-            <h3>Verify any release download</h3>
-            <p>Every binary and installer carries a signed GitHub build attestation and <code>SHA256SUMS.txt</code>:</p>
-            <code>gh attestation verify &lt;file&gt; --repo kunemi-group/kestrel</code>
-            <p>Want to contribute? Start with a good first issue or run <code>cargo test</code> locally—no proprietary backend required.</p>
+            <h3>Verify any release artifact</h3>
+            <p>Every binary and desktop installer ships with a signed GitHub attestation and <code>SHA256SUMS.txt</code>:</p>
+            <div class="command">
+              <code>gh attestation verify &lt;file&gt; --repo kunemi-group/kestrel</code>
+              <button type="button" class="copy">Copy</button>
+            </div>
+            <p>Contribute locally with <code>cargo test</code>—no proprietary backend or cloud account required.</p>
           </div>
           <!-- adoption -->
         </div>
@@ -472,15 +543,19 @@ const report = await kestrel.executeCode({
       <!-- Install Matrix -->
       <section class="section-block" id="install" aria-labelledby="install-heading">
         <div class="section-head">
-          <span class="eyebrow">Get started in 30 seconds</span>
-          <h2 id="install-heading">Install Kestrel</h2>
-          <p>Run <code>kestrel</code> in your project folder. On first run it guides you through choosing a model and saving a key.</p>
+          <div class="section-head-main">
+            <p class="section-meta">Quick start · macOS, Linux &amp; Windows</p>
+            <h2 id="install-heading">Install Kestrel</h2>
+            <p>Run <code>kestrel</code> inside your project directory. First-run setup guides you through picking a model and storing credentials in your OS keychain.</p>
+          </div>
         </div>
 
         <div class="install-grid">
           <div class="install-card">
-            <h3>Terminal on macOS &amp; Linux</h3>
-            <p>Installs the latest verified single binary into <code>~/.local/bin</code>.</p>
+            <div>
+              <h3>Terminal on macOS &amp; Linux</h3>
+              <p>Installs the latest verified single binary into <code>~/.local/bin</code>.</p>
+            </div>
             <div class="command">
               <code>curl -fsSL https://raw.githubusercontent.com/<wbr>kunemi-group/<wbr>kestrel/<wbr>main/<wbr>scripts/<wbr>install.sh | sh</code>
               <button type="button" class="copy">Copy</button>
@@ -488,8 +563,10 @@ const report = await kestrel.executeCode({
           </div>
 
           <div class="install-card">
-            <h3>Homebrew</h3>
-            <p>Track updates alongside your macOS and Linux developer tools.</p>
+            <div>
+              <h3>Homebrew</h3>
+              <p>Track updates alongside your macOS and Linux developer tools.</p>
+            </div>
             <div class="command">
               <code>brew tap kunemi-group/kestrel https://github.com/kunemi-group/kestrel
 brew install kunemi-group/kestrel/kestrel</code>
@@ -498,19 +575,23 @@ brew install kunemi-group/kestrel/kestrel</code>
           </div>
 
           <div class="install-card">
-            <h3>Desktop App</h3>
-            <p>
-              Native installers for Apple Silicon, Intel Mac, Windows, and Linux with Kestrel built in.
-              <a href="./docs/#desktop-app">First-run guide →</a>
-            </p>
             <div>
-              <a class="action" href="https://github.com/kunemi-group/kestrel-desktop/releases/latest">Download Kestrel Desktop</a>
+              <h3>Kestrel Desktop</h3>
+              <p>
+                Native installers for Apple Silicon, Intel Mac, Windows, and Linux with the Rust agent built in.
+                <a href="./docs/#desktop-app">First-run guide →</a>
+              </p>
+            </div>
+            <div>
+              <a class="action primary" href="https://github.com/kunemi-group/kestrel-desktop/releases/latest">Download Kestrel Desktop</a>
             </div>
           </div>
 
           <div class="install-card">
-            <h3>Rust (Cargo) on any OS</h3>
-            <p>Build directly from crates.io with locked dependencies.</p>
+            <div>
+              <h3>Rust (Cargo) on any OS</h3>
+              <p>Compile directly from crates.io with locked dependencies.</p>
+            </div>
             <div class="command">
               <code>cargo install kestrel-code --locked</code>
               <button type="button" class="copy">Copy</button>
@@ -518,11 +599,13 @@ brew install kunemi-group/kestrel/kestrel</code>
           </div>
 
           <div class="install-card full">
-            <h3>Windows (PowerShell)</h3>
-            <p>
-              Install <a href="https://github.com/kunemi-group/kestrel-desktop/releases/latest">Kestrel Desktop</a> (<code>.exe</code> / <code>.msi</code>), or install the CLI in PowerShell
-              (commands also need <a href="https://git-scm.com/download/win">Git for Windows</a>):
-            </p>
+            <div>
+              <h3>Windows (PowerShell)</h3>
+              <p>
+                Install <a href="https://github.com/kunemi-group/kestrel-desktop/releases/latest">Kestrel Desktop</a> (<code>.exe</code> / <code>.msi</code>), or install the CLI in PowerShell
+                (commands also require <a href="https://git-scm.com/download/win">Git for Windows</a>):
+              </p>
+            </div>
             <div class="command">
               <code>$url = (irm https://api.github.com/repos/kunemi-group/kestrel/releases/latest).assets | ? name -like '*windows-x86_64.zip' | % browser_download_url
 irm $url -OutFile kestrel.zip; Expand-Archive kestrel.zip "$HOME\.kestrel\bin" -Force</code>
@@ -535,10 +618,14 @@ irm $url -OutFile kestrel.zip; Expand-Archive kestrel.zip "$HOME\.kestrel\bin" -
 
     <footer id="credit">
       <span>MIT Open Source · Developed by Kunemi Technology Limited</span>
-      <span>
+      <span class="credit-links">
         <a href="https://github.com/kunemi-group/kestrel">GitHub</a>
         <a href="./privacy/">Privacy</a>
         <a href="https://kunemi.com">kunemi.com</a>
+        <button id="theme-toggle" class="theme-switch" type="button" aria-label="Switch theme">
+          <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" /></svg>
+          <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="4" /><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" /></svg>
+        </button>
       </span>
     </footer>
 

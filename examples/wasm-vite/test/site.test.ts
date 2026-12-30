@@ -39,9 +39,12 @@ test("the texts of other files are included", () => {
 });
 
 test("the start page has the drawing, the numbers and the news of the last release", () => {
-  const version = /^## \[(\d[^\]]*)\]/m.exec(readFileSync(file("../../CHANGELOG.md"), "utf8"))![1];
+  const changelogPath = file("../../CHANGELOG.md");
+  const version = existsSync(changelogPath)
+    ? /^## \[(\d[^\]]*)\]/m.exec(readFileSync(changelogPath, "utf8"))![1]
+    : /^## (\d[^,\s]*)/m.exec(PAGES.changelog.markdown())![1];
   assert.ok(pages[""].includes(`<h2>New in ${version}</h2>`));
-  assert.match(pages[""], /<svg id="bird"/);
+  assert.match(pages[""], /class="hero-preview"/);
   assert.match(pages[""], /one file of [\d.]+ MiB\. It starts in \d+ milliseconds/);
   assert.ok((pages[""].match(/<li>/g) ?? []).length >= 3);
 });

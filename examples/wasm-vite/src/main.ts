@@ -1,4 +1,4 @@
-import init, { WasmHarness } from "@kestrel-code/wasm";
+import { Kestrel, type WasmHarness } from "@kestrel-code/wasm";
 import wasmUrl from "@kestrel-code/wasm/kestrel_wasm_bg.wasm?url";
 import { Agent, type Listener } from "./agent.ts";
 import {
@@ -12,11 +12,13 @@ import {
 } from "./connection-ui.ts";
 import { demoModel } from "./demo-model.ts";
 import { adaptHeroForPlatform, showDownload } from "./download.ts";
+import { initHeroPreview } from "./hero-preview.ts";
+import { highlightBlock, highlightLine } from "./highlight.ts";
 import { providerModel, readyProviders, THINKING_LEVELS, type Model } from "./models.ts";
 import * as openRouter from "./openrouter.ts";
 import { PROJECT } from "./project.ts";
-import { initThemeToggle } from "./theme.ts";
-import { compare, Workspace, type Change, type ToolResult } from "./workspace.ts";
+import { initMobileNav, initThemeToggle } from "./theme.ts";
+import { compare, Workspace, type Change, type Files, type ToolResult } from "./workspace.ts";
 
 /** Free with an NVIDIA key, so the page starts with it when there is one. */
 const FIRST_CHOICE = "nvidia/nemotron-3.5-super-vl-120b-a12b";
@@ -28,7 +30,15 @@ const COMMANDS: Record<string, [usage: string, help: string, run: (rest: string)
   "/models": ["/models", "list the models you can use", listModels],
   "/files": ["/files", "list the files", async () => note([...(await workspace.files()).keys()].join("\n"))],
   "/diff": ["/diff", "show what the last turn changed", showDiff],
-  "/undo": ["/undo", "take back the last turn's changes", async () => note((await agent.undo()) ? "Taken back." : "Nothing to undo.")],
+  "/undo": [
+    "/undo",
+    "take back the last turn's changes",
+    async () => {
+      const ok = await agent.undo();
+      note(ok ? "Taken back." : "Nothing to undo.");
+      void refreshWorkspacePane();
+    },
+  ],
   "/rewind": ["/rewind <number>", "go back to before one of your messages, with the files", rewind],
   "/export": ["/export", "save the conversation as a Markdown file", exportConversation],
   "/limit": ["/limit <dollars>", "stop when the replies have cost that much, or off", setLimit],
@@ -49,6 +59,17 @@ const modelSelect = $<HTMLSelectElement>("model-select");
 const openKeyButton = $<HTMLButtonElement>("open-key");
 const forgetButton = $<HTMLButtonElement>("forget");
 
+// Live Virtual Workspace Inspector elements
+const wsFilesEl = document.getElementById("ws-files");
+const wsViewerEl = document.getElementById("ws-viewer");
+const wsTabFiles = document.getElementById("ws-tab-files") as HTMLButtonElement | null;
+const wsTabDiff = document.getElementById("ws-tab-diff") as HTMLButtonElement | null;
+const wsRunTests = document.getElementById("ws-run-tests") as HTMLButtonElement | null;
+const BASELINE_FILES: Files = new Map(Object.entries(PROJECT));
+let activeWsView: "files" | "diff" = "files";
+let selectedWsFile = "slug.sh";
+
+let kestrelSdk: Kestrel;
 let kestrel: WasmHarness;
 let catalog: CatalogModel[] = [];
 let openRouterModelsCache: string[] = [];
@@ -114,6 +135,122 @@ async function refreshOpenRouterModels() {
   syncConnectionUi();
 }
 
+// ---- Live Virtual Workspace Inspector ----
+
+async function refreshWorkspacePane() {
+  if (!workspace || !wsFilesEl || !wsViewerEl) return;
+  const current = await workspace.files();
+  const changes = compare(BASELINE_FILES, current);
+  const modifiedPaths = new Set(changes.map((c) => c.path));
+  const paths = [...current.keys()];
+
+  if (paths.length && !current.has(selectedWsFile)) {
+    selectedWsFile = paths.includes("slug.sh") ? "slug.sh" : paths[0];
+  }
+
+  if (wsTabDiff) {
+    wsTabDiff.textContent = changes.length ? `Diff (${changes.length})` : "Diff";
+  }
+
+  wsFilesEl.hidden = activeWsView !== "files";
+  wsFilesEl.replaceChildren(
+    ...paths.map((path) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "workspace-file-btn";
+      if (path === selectedWsFile) btn.setAttribute("aria-current", "true");
+      const name = document.createElement("span");
+      name.textContent = path;
+      btn.append(name);
+      if (modifiedPaths.has(path)) {
+        const status = document.createElement("span");
+        status.className = "workspace-file-status";
+        status.textContent = "Modified";
+        btn.append(status);
+      }
+      btn.onclick = () => {
+        selectedWsFile = path;
+        void refreshWorkspacePane();
+      };
+      return btn;
+    }),
+  );
+
+  if (activeWsView === "diff") {
+    if (!changes.length) {
+      const empty = document.createElement("p");
+      empty.className = "workspace-empty";
+      empty.textContent = 'No changes yet. Click "Fix the failing test" in the terminal to watch Kestrel edit slug.sh and verify the fix live.';
+      wsViewerEl.replaceChildren(empty);
+      return;
+    }
+    const blocks = changes.map((change) => {
+      const wrap = document.createElement("div");
+      wrap.className = "workspace-diff-block";
+      const lines = diffLines(change);
+      for (const el of lines) {
+        if (el.className === "path") el.className = "workspace-diff-file";
+        else if (el.className === "add") el.className = "workspace-diff-add";
+        else if (el.className === "remove") el.className = "workspace-diff-del";
+      }
+      wrap.append(...lines);
+      return wrap;
+    });
+    wsViewerEl.replaceChildren(...blocks);
+    return;
+  }
+
+  const content = current.get(selectedWsFile) ?? "";
+  const lang = selectedWsFile.endsWith(".md") ? "md" : "sh";
+  const pre = document.createElement("pre");
+  const lines = content.split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    const row = document.createElement("div");
+    row.className = "code-line";
+    const num = document.createElement("span");
+    num.className = "code-line-num";
+    num.textContent = String(i + 1);
+    const text = document.createElement("span");
+    text.className = "code-line-text";
+    highlightLine(text, lines[i], lang);
+    row.append(num, text);
+    pre.append(row);
+  }
+  wsViewerEl.replaceChildren(pre);
+}
+
+wsTabFiles?.addEventListener("click", () => {
+  activeWsView = "files";
+  wsTabFiles.setAttribute("aria-selected", "true");
+  wsTabDiff?.setAttribute("aria-selected", "false");
+  void refreshWorkspacePane();
+});
+
+wsTabDiff?.addEventListener("click", () => {
+  activeWsView = "diff";
+  wsTabDiff.setAttribute("aria-selected", "true");
+  wsTabFiles?.setAttribute("aria-selected", "false");
+  void refreshWorkspacePane();
+});
+
+wsRunTests?.addEventListener("click", () => {
+  if (!input.disabled && !running) {
+    void submit("!./test.sh");
+  }
+});
+
+const toggleFilesBtn = document.getElementById("toggle-files") as HTMLButtonElement | null;
+const workspacePane = document.getElementById("workspace-pane");
+const browserGrid = document.getElementById("browser-grid");
+toggleFilesBtn?.addEventListener("click", () => {
+  if (!workspacePane || !browserGrid) return;
+  const open = Boolean(workspacePane.hidden);
+  workspacePane.hidden = !open;
+  browserGrid.classList.toggle("has-files", open);
+  toggleFilesBtn.setAttribute("aria-pressed", String(open));
+  if (open) void refreshWorkspacePane();
+});
+
 // ---- Commands ----
 
 function help() {
@@ -147,10 +284,14 @@ function useModel(name: string): boolean {
     kestrelSpec = `compatible/${name.slice("openrouter/".length)}`;
     model = openRouter.openRouterModel(name, key);
   } else {
-    const info = JSON.parse(kestrel.inspect_model(name));
+    const info = kestrelSdk.inspectModel(name);
     if (!ready.includes(info.provider)) return false;
     spec = kestrelSpec = name;
-    model = providerModel(info.provider, info.spec.slice(info.spec.indexOf("/") + 1), info.capabilities.default_max_tokens);
+    model = providerModel(
+      info.provider,
+      info.spec.slice(info.spec.indexOf("/") + 1),
+      Number(info.capabilities.default_max_tokens ?? 8192),
+    );
   }
   return true;
 }
@@ -205,6 +346,7 @@ async function rewind(number: string) {
   if (prompt === undefined) return problem(`Give a number from 1 to ${prompts.length}.`);
   note("The conversation and the files are back to before that message, which you can change and send again.");
   input.value = prompt;
+  void refreshWorkspacePane();
 }
 
 function exportConversation() {
@@ -228,6 +370,7 @@ async function runScript(code: string) {
   if (!code) return note("Give a script, for example: /script return tools.list_files({}).lines()");
   const card = toolCard("script", code);
   card.finish(await agent.script(code));
+  void refreshWorkspacePane();
 }
 
 function clear() {
@@ -249,6 +392,7 @@ function reset() {
   }
   suggest(...starterSuggestions(state));
   syncConnectionUi();
+  void refreshWorkspacePane();
 }
 
 // ---- Turns ----
@@ -272,6 +416,7 @@ async function submit(line: string) {
       const command = line.slice(1).trim();
       const card = toolCard("bash", command, true);
       card.finish(await workspace.run(command, running.signal));
+      void refreshWorkspacePane();
     } else if (Object.hasOwn(COMMANDS, name)) {
       await COMMANDS[name][2](line.slice(name.length).trim());
     } else if (line.startsWith("/")) {
@@ -305,6 +450,7 @@ async function submit(line: string) {
     document.body.classList.remove("working");
     tell("Done");
     showStatus();
+    void refreshWorkspacePane();
     scroll();
   }
 }
@@ -334,7 +480,10 @@ function listener(onOutput: () => void): Listener {
       if (name === "ask_user") return;
       card = toolCard(name, String(args.command ?? args.code ?? args.path ?? args.pattern ?? ""));
     },
-    toolEnd: (result) => card?.finish(result),
+    toolEnd: (result) => {
+      card?.finish(result);
+      void refreshWorkspacePane();
+    },
     ask: askUser,
   };
 }
@@ -483,11 +632,18 @@ screen.addEventListener("scroll", () => {
   if (size !== screenSize()) return;
   following = screen.scrollHeight - screen.scrollTop - screen.clientHeight < 40;
 });
-$("expand").addEventListener("click", () => {
-  const expanded = $("terminal").classList.toggle("expanded");
+function setTerminalExpanded(expanded: boolean) {
+  const container = browserGrid ?? $("terminal");
+  container.classList.toggle("expanded", expanded);
+  document.body.classList.toggle("terminal-expanded", expanded);
   $("expand").textContent = expanded ? "Shrink" : "Expand";
   $("expand").setAttribute("aria-pressed", String(expanded));
   scroll();
+}
+
+$("expand").addEventListener("click", () => {
+  const container = browserGrid ?? $("terminal");
+  setTerminalExpanded(!container.classList.contains("expanded"));
   input.focus({ preventScroll: true });
 });
 
@@ -516,13 +672,21 @@ input.addEventListener("keydown", (event) => {
   }
 });
 addEventListener("keydown", (event) => {
-  if (event.key === "Escape") running?.abort();
+  if (event.key !== "Escape") return;
+  if (running) {
+    running.abort();
+  } else if (!keyDialog.open && (browserGrid ?? $("terminal")).classList.contains("expanded")) {
+    setTerminalExpanded(false);
+  }
 });
 $("terminal").addEventListener("click", (event) => {
   const selecting = getSelection()?.toString();
-  if (!selecting && !(event.target as Element).closest("a, button, summary")) input.focus();
+  if (!selecting && !(event.target as Element).closest("a, button, select, summary")) input.focus();
 });
+
 initThemeToggle(document.getElementById("theme-toggle") as HTMLButtonElement | null);
+initMobileNav();
+initHeroPreview();
 
 function wireTabList(selector: string) {
   const tabs = [...document.querySelectorAll<HTMLButtonElement>(`${selector} [role="tab"]`)];
@@ -552,6 +716,95 @@ function wireTabList(selector: string) {
 const studioTabs = wireTabList(".studio-tabs");
 wireTabList(".surface-tabs");
 
+// Hero Quick Install OS Switcher
+const heroInstallTabs = [...document.querySelectorAll<HTMLButtonElement>(".install-switcher [role='tab']")];
+const heroInstallCode = document.getElementById("hero-install-code");
+const heroInstallNote = document.getElementById("hero-install-note");
+if (heroInstallTabs.length && heroInstallCode && heroInstallNote) {
+  const selectInstallTab = (target: HTMLButtonElement) => {
+    for (const tab of heroInstallTabs) {
+      tab.setAttribute("aria-selected", String(tab === target));
+    }
+    const cmd = target.dataset.installCmd;
+    const noteText = target.dataset.installNote;
+    if (cmd) {
+      heroInstallCode.textContent = cmd;
+      highlightBlock(heroInstallCode, "sh");
+    }
+    if (noteText) {
+      heroInstallNote.textContent = "";
+      heroInstallNote.append(`${noteText} See `);
+      const link = document.createElement("a");
+      link.href = "#install";
+      link.textContent = "all install options";
+      heroInstallNote.append(link, ".");
+    }
+  };
+  for (const tab of heroInstallTabs) {
+    tab.addEventListener("click", () => selectInstallTab(tab));
+    tab.addEventListener("keydown", (event) => {
+      if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+      event.preventDefault();
+      const idx = heroInstallTabs.indexOf(tab);
+      const next = heroInstallTabs[(idx + (event.key === "ArrowRight" ? 1 : heroInstallTabs.length - 1)) % heroInstallTabs.length];
+      selectInstallTab(next);
+      next.focus();
+    });
+  }
+}
+
+// Interactive Sandbox Mode Preview in Bento Card 02
+const SANDBOX_MODES: Record<string, [label: string, text: string, tone: string][]> = {
+  interactive: [
+    ["File edits", "Ask before write", "state-ask"],
+    ["Shell commands", "Ask + deny-steer", "state-ask"],
+    ["Network & .env", "Blocked & masked", "state-block"],
+  ],
+  "workspace-write": [
+    ["File edits", "Allowed in project", "state-allow"],
+    ["Shell commands", "Confined to sandbox", "state-allow"],
+    ["Network & .env", "Blocked & masked", "state-block"],
+  ],
+  "read-only": [
+    ["File edits", "Blocked", "state-block"],
+    ["Shell commands", "Read-only inspection", "state-allow"],
+    ["Network & .env", "Blocked & masked", "state-block"],
+  ],
+};
+
+const modeTabs = [...document.querySelectorAll<HTMLButtonElement>(".mode-tabs [role='tab']")];
+const modeRulesEl = document.getElementById("mode-rules");
+if (modeTabs.length && modeRulesEl) {
+  const selectMode = (target: HTMLButtonElement) => {
+    for (const tab of modeTabs) tab.setAttribute("aria-selected", String(tab === target));
+    const rows = SANDBOX_MODES[target.dataset.mode ?? "interactive"] ?? SANDBOX_MODES.interactive;
+    modeRulesEl.replaceChildren(
+      ...rows.map(([label, text, tone]) => {
+        const div = document.createElement("div");
+        div.className = "mode-rule";
+        const strong = document.createElement("strong");
+        strong.textContent = label;
+        const span = document.createElement("span");
+        span.className = tone;
+        span.textContent = text;
+        div.append(strong, span);
+        return div;
+      }),
+    );
+  };
+  for (const tab of modeTabs) {
+    tab.addEventListener("click", () => selectMode(tab));
+    tab.addEventListener("keydown", (event) => {
+      if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+      event.preventDefault();
+      const idx = modeTabs.indexOf(tab);
+      const next = modeTabs[(idx + (event.key === "ArrowRight" ? 1 : modeTabs.length - 1)) % modeTabs.length];
+      selectMode(next);
+      next.focus();
+    });
+  }
+}
+
 const desktopTab = document.getElementById("tab-desktop") as HTMLButtonElement | null;
 if (desktopTab) {
   const openDesktopTab = () => studioTabs.select(desktopTab);
@@ -577,6 +830,9 @@ surfaceCopy?.addEventListener("click", async () => {
 
 void showDownload($("download"), $("other-files"));
 adaptHeroForPlatform(document.querySelector(".opening .command"), document.querySelector(".opening .aside"));
+for (const codeEl of document.querySelectorAll<HTMLElement>(".command code")) {
+  if (!codeEl.querySelector("span")) highlightBlock(codeEl, "sh");
+}
 for (const button of document.querySelectorAll<HTMLElement>(".copy")) {
   const command = button.previousElementSibling as HTMLElement;
   button.addEventListener("click", async () => {
@@ -660,11 +916,11 @@ $("key-form").addEventListener("submit", async (event) => {
 try {
   const start = performance.now();
   const wasm = await (await fetch(wasmUrl)).arrayBuffer();
-  await init({ module_or_path: wasm });
-  kestrel = new WasmHarness();
-  catalog = JSON.parse(kestrel.list_models()) as CatalogModel[];
+  kestrelSdk = await Kestrel.create({ wasm });
+  kestrel = kestrelSdk.raw;
+  catalog = kestrelSdk.listModels() as CatalogModel[];
   const [size, time] = [wasm.byteLength / 1024 ** 2, Math.ceil(performance.now() - start)];
-  $("loaded").textContent = `It is ${size.toFixed(1)} MiB, and was ready in ${time} ms.`;
+  $("loaded").textContent = `WASM core: ${size.toFixed(1)} MiB · ready in ${time} ms`;
   ready = await readyProviders();
   let signInError = "";
   const signedIn = await openRouter.finishSignIn().catch((error) => {
