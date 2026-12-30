@@ -719,7 +719,9 @@ impl WasiSession {
             "stream_filter_push" => Ok(self.stream_filter_push(req_str(&params, "chunk")?)),
             "stream_filter_finish" => Ok(self.stream_filter_finish()),
             "check_json" => {
-                let schema = params.get("schema").ok_or_else(|| anyhow!("missing schema"))?;
+                let schema = params
+                    .get("schema")
+                    .ok_or_else(|| anyhow!("missing schema"))?;
                 let value = params.get("value").unwrap_or(&Value::Null);
                 self.check_json(schema, value)
             }
