@@ -36,10 +36,7 @@ pub fn from_clipboard() -> Result<ContentPart, String> {
     let output = |program: &str, args: &[&str]| {
         let mut cmd = std::process::Command::new(program);
         crate::process::hide_console(&mut cmd);
-        let run = cmd
-            .args(args)
-            .stdin(std::process::Stdio::null())
-            .output();
+        let run = cmd.args(args).stdin(std::process::Stdio::null()).output();
         run.ok()
             .filter(|o| o.status.success() && !o.stdout.is_empty())
             .map(|o| o.stdout)

@@ -153,7 +153,8 @@ fn swift_re() -> &'static Regex {
 fn elixir_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        Regex::new(r"^\s*(defmodule|defprotocol|defmacro|defp|def)\s+([A-Za-z_][A-Za-z0-9_.]*)").unwrap()
+        Regex::new(r"^\s*(defmodule|defprotocol|defmacro|defp|def)\s+([A-Za-z_][A-Za-z0-9_.]*)")
+            .unwrap()
     })
 }
 
@@ -167,7 +168,10 @@ fn scala_re() -> &'static Regex {
 fn zig_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        Regex::new(r"^\s*(?:pub\s+)?(?:(?:export|extern|inline)\s+)?(fn|const)\s+([A-Za-z_][A-Za-z0-9_]*)").unwrap()
+        Regex::new(
+            r"^\s*(?:pub\s+)?(?:(?:export|extern|inline)\s+)?(fn|const)\s+([A-Za-z_][A-Za-z0-9_]*)",
+        )
+        .unwrap()
     })
 }
 
