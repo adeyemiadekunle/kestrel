@@ -7,13 +7,6 @@
 
 :root {
   color-scheme: light;
-  --line: var(--vscode-panel-border, var(--vscode-widget-border, rgba(128, 128, 128, 0.28)));
-  --line-soft: color-mix(in srgb, var(--line) 72%, transparent);
-  --quiet: var(--vscode-descriptionForeground, rgba(128, 128, 128, 0.85));
-  --code: var(--vscode-textCodeBlock-background, rgba(128, 128, 128, 0.1));
-  --hover: var(--vscode-toolbar-hoverBackground, rgba(128, 128, 128, 0.16));
-  --surface: var(--vscode-editor-background, var(--vscode-sideBar-background));
-  --surface-elevated: var(--vscode-editorWidget-background, var(--vscode-input-background, var(--surface)));
   --side: 14px;
 
   /* Sky & Kestrel tokens (Light default) */
@@ -41,8 +34,20 @@
   --tok-attr: #7d4e00;
 }
 
+body {
+  --line: var(--vscode-panel-border, var(--vscode-widget-border, rgba(128, 128, 128, 0.28)));
+  --line-soft: color-mix(in srgb, var(--line) 72%, transparent);
+  --quiet: var(--vscode-descriptionForeground, rgba(128, 128, 128, 0.85));
+  --code: var(--vscode-textCodeBlock-background, rgba(128, 128, 128, 0.1));
+  --hover: var(--vscode-toolbar-hoverBackground, rgba(128, 128, 128, 0.16));
+  --surface: var(--vscode-sideBar-background, var(--vscode-editor-background, #ffffff));
+  --surface-elevated: var(--vscode-menu-background, var(--vscode-dropdown-background, var(--vscode-editorWidget-background, #ffffff)));
+}
+
 body.vscode-dark {
   color-scheme: dark;
+  --surface: var(--vscode-sideBar-background, var(--vscode-editor-background, #1e1e1e));
+  --surface-elevated: var(--vscode-menu-background, var(--vscode-dropdown-background, var(--vscode-editorWidget-background, #252526)));
   --k-accent: #f3955d;
   --k-accent-hover: #f8ae82;
   --k-accent-ink: #220f05;
@@ -578,10 +583,10 @@ form { position: relative; padding: 0 var(--side) 10px; }
 .k-menu {
   position: fixed; z-index: 60; min-width: 168px; max-width: min(300px, calc(100vw - 16px));
   padding: 4px; overflow-y: auto;
-  border: 1px solid var(--vscode-editorSuggestWidget-border, var(--line));
+  border: 1px solid var(--vscode-menu-border, var(--vscode-editorSuggestWidget-border, var(--line)));
   border-radius: var(--k-radius-md);
-  color: var(--vscode-foreground);
-  background: var(--surface-elevated);
+  color: var(--vscode-menu-foreground, var(--vscode-foreground));
+  background-color: var(--surface-elevated);
   box-shadow: var(--k-shadow-md);
 }
 .k-menu-group {
