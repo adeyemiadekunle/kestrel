@@ -963,6 +963,7 @@ impl View {
             "kind": kind(&call.name),
             "status": "in_progress",
             "rawInput": call.arguments,
+            "_meta": { "kestrel": { "tool": call.name } },
         });
         if let Some(path) = self.path(&call) {
             update["locations"] = json!([{ "path": path }]);
@@ -1234,8 +1235,16 @@ impl ApprovalHandler for Approval {
 
     fn ask(&self, question: &Question) -> Option<String> {
         let view = self.0.upgrade()?;
+        let step_info = parse_step_prefix(&question.text);
+        let title_text = match step_info {
+            Some((current, total, body)) => {
+                let first = body.lines().next().unwrap_or_default();
+                format!("Question {current}/{total}: {}", status::fit(first, 140))
+            }
+            None => status::fit(question.text.lines().next().unwrap_or_default(), 160),
+        };
         let mut call = json!({
-            "title": status::fit(question.text.lines().next().unwrap_or_default(), 160),
+            "title": title_text,
             "status": "pending",
             "kind": "other",
             "content": [block(&question.text, "")],
@@ -1263,8 +1272,15 @@ impl ApprovalHandler for Approval {
         options.push(json!({ "optionId": "none", "name": "No answer", "kind": "reject_once" }));
         let mut params = json!({ "toolCall": call, "options": options });
         let takes_own_words = self.takes_own_words();
+        let mut kestrel_meta = serde_json::Map::new();
         if takes_own_words {
-            params["_meta"] = json!({ "kestrel": { "takesOwnWords": true } });
+            kestrel_meta.insert("takesOwnWords".into(), json!(true));
+        }
+        if let Some((current, total, _)) = step_info {
+            kestrel_meta.insert("step".into(), json!({ "current": current, "total": total }));
+        }
+        if !kestrel_meta.is_empty() {
+            params["_meta"] = json!({ "kestrel": kestrel_meta });
         }
         let answered = view.ask(params);
         let reply = answered.and_then(|(chosen, words)| {
@@ -1490,6 +1506,18 @@ fn kind(tool: &str) -> &'static str {
     }
 }
 
+fn parse_step_prefix(text: &str) -> Option<(usize, usize, &str)> {
+    let rest = text.strip_prefix('[')?;
+    let (counts, after) = rest.split_once("] ")?;
+    let (cur, total) = counts.split_once('/')?;
+    let current = cur.parse::<usize>().ok()?;
+    let total = total.parse::<usize>().ok()?;
+    if current == 0 || total <= 1 || current > total {
+        return None;
+    }
+    Some((current, total, after))
+}
+
 fn strip_recommended(option: &str) -> &str {
     const PREFIX: &str = "(recommended)";
     let trimmed = option.trim_start();
@@ -1567,5 +1595,16 @@ mod tests {
             "Use Postgres"
         );
         assert_eq!(strip_recommended("Keep existing"), "Keep existing");
+    }
+
+    #[test]
+    fn parses_multi_question_step_prefix() {
+        assert_eq!(
+            parse_step_prefix("[1/3] Which database?"),
+            Some((1, 3, "Which database?"))
+        );
+        assert_eq!(parse_step_prefix("Which database?"), None);
+        assert_eq!(parse_step_prefix("[1/1] Single"), None);
+        assert_eq!(parse_step_prefix("[4/3] Out of range"), None);
     }
 }

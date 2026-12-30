@@ -34,6 +34,8 @@ class Chat extends EventEmitter {
     this.isBusy = false;
     /** Messages that are sent when the turn ends. */
     this.queue = [];
+    /** Active and finished background commands and subagents for the Backgrounds strip. */
+    this.backgrounds = [];
     this._isLoading = false;
     this._calls = new Map();
     this._asks = new Map();
@@ -46,6 +48,7 @@ class Chat extends EventEmitter {
     connection.on("update", this._onUpdate);
     this._onTaskEnd = (id, text) => {
       if (id !== this.id) return;
+      this._recordTaskEnded(text);
       this._add({ kind: "note", text });
       if (!this.isBusy) this.emit("news");
     };
@@ -221,7 +224,10 @@ class Chat extends EventEmitter {
     const text = content?.[0]?.content?.text ?? "";
     const choices = options.map(({ optionId, name, kind }) => ({ id: optionId, name, kind }));
     const takesOwnWords = Boolean(_meta?.kestrel?.takesOwnWords);
-    this._change(number, { question: { title, ...readQuestion(title, text, choices), choices, takesOwnWords } });
+    const step = _meta?.kestrel?.step ?? undefined;
+    this._change(number, {
+      question: { title, ...readQuestion(title, text, choices), choices, takesOwnWords, step },
+    });
     this.emit("ask", title);
     return new Promise((resolve) => this._asks.set(number, resolve));
   }
@@ -339,6 +345,58 @@ class Chat extends EventEmitter {
     this.emit("item", number);
   }
 
+  _recordTaskEnded(text) {
+    const failed = /exit code [1-9]|failed|error/i.test(text);
+    const running = [...this.backgrounds]
+      .reverse()
+      .find((b) => b.kind === "task" && b.status === "running");
+    if (running) {
+      running.status = failed ? "failed" : "completed";
+      running.output = text;
+    } else {
+      this.backgrounds.push({
+        id: `task-${Date.now()}-${this.backgrounds.length}`,
+        kind: "task",
+        title: text.slice(0, 80),
+        status: failed ? "failed" : "completed",
+        output: text,
+      });
+    }
+    this.emit("state");
+  }
+
+  _trackBackground(toolCallId, toolName, title, status, text) {
+    const isTask = toolName === "task_start";
+    const isSubagent = toolName === "subagent" || toolName === "subagents_parallel";
+    let entry = this.backgrounds.find((b) => b.id === toolCallId);
+    if (!entry && !isTask && !isSubagent) return;
+    if (!entry) {
+      entry = {
+        id: toolCallId,
+        kind: isTask ? "task" : "subagent",
+        title: title || (isTask ? "Background command" : "Sub-agent"),
+        status: "running",
+        output: "",
+      };
+      this.backgrounds.push(entry);
+    }
+    if (title) entry.title = title;
+    if (text) entry.output = text;
+    if (status) {
+      if (entry.kind === "task" && status === "completed") {
+        // `task_start` returns immediately while the command continues running in the background.
+        entry.status = "running";
+      } else if (status === "failed" || status === "cancelled") {
+        entry.status = "failed";
+      } else if (status === "completed") {
+        entry.status = "completed";
+      } else {
+        entry.status = "running";
+      }
+    }
+    this.emit("state");
+  }
+
   _changeCall({ toolCallId, title, kind, status, locations, content, _meta }) {
     let number = this._calls.get(toolCallId);
     if (number === undefined) {
@@ -375,6 +433,13 @@ class Chat extends EventEmitter {
       }
     }
     this._change(number, changes);
+    this._trackBackground(
+      toolCallId,
+      _meta?.kestrel?.tool,
+      changes.title ?? this.items[number]?.title,
+      changes.status,
+      changes.text,
+    );
   }
 }
 

@@ -1,11 +1,11 @@
-import { formatDuration, groupTurns, splitChoiceLabel } from "./format.js";
+import { formatDuration, groupTurns, splitChoiceLabel, splitQuestionProgress } from "./format.js";
 import { codeBlock, make, markdown } from "./markdown.js";
 
 const editor = acquireVsCodeApi();
 const send = (type, more = {}) => editor.postMessage({ type, ...more });
 const at = (id) => document.getElementById(id);
-const [log, queue, form, input, attached, options, suggestions, action, notice, working, down, place] = [
-  "log", "queue", "form", "input", "attached", "options", "suggestions", "action", "notice", "working", "down", "scroll",
+const [log, stack, backgroundsEl, queue, form, input, attached, options, suggestions, action, notice, working, down, place] = [
+  "log", "stack", "backgrounds", "queue", "form", "input", "attached", "options", "suggestions", "action", "notice", "working", "down", "scroll",
 ].map(at);
 const [context, room, gauge, dock, stopTurn] = ["context", "room", "gauge", "question", "stop-turn"].map(at);
 
@@ -26,8 +26,10 @@ const ICONS = {
   chevronDown: "M4.5 6.5L8 10l3.5-3.5",
   remove: "M5 5l6 6m0-6l-6 6",
   copy: "M5.5 5.5h7v8h-7zM3.5 10.5V3.5h7",
+  undo: "M5 6.5H2.5V4M2.8 6.4a5.2 5.2 0 1 1 1.4 5.2",
   diff: "M3.5 3.5h9v9h-9zM8 5.5v3M6.5 7h3M6.5 10.5h3",
   steps: "M8 3a5 5 0 1 0 5 5M8 3v5l3.2 2",
+  layers: "M8 2.8L2.5 5.8 8 8.8l5.5-3zM2.5 9L8 12l5.5-3",
 };
 const STATUS = {
   asking: "Waits for your answer", pending: "Waiting", in_progress: "Running", completed: "Done", failed: "Failed", cancelled: "Stopped",
@@ -36,14 +38,26 @@ const HISTORY = 50;
 const LITTLE = 0.15;
 const short = new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 });
 
-let state = { items: 0, hasFolder: true, commands: [], queue: [], options: [], plan: [], attached: [], isBusy: false };
+let state = {
+  items: 0,
+  hasFolder: true,
+  commands: [],
+  queue: [],
+  backgrounds: [],
+  options: [],
+  plan: [],
+  attached: [],
+  isBusy: false,
+};
 let items = [];
 const questions = new Map();
 const expandedWork = new Set();
 const expandedPlan = new Set();
 const expandedChanges = new Set();
 const expandedSteps = new Set();
+const expandedBg = new Set();
 let queueExpanded = true;
+let backgroundsExpanded = false;
 
 const saved = editor.getState() ?? {};
 const said = saved.said ?? [];
@@ -138,8 +152,8 @@ function renderLog() {
     }
 
     const turnDone = !(isLastTurn && state.isBusy);
-    if (turnDone && turn.replyText.trim()) {
-      nodes.push(renderTurnFooter(turn));
+    if (turnDone && (turn.replyText.trim() || turn.changes.length > 0)) {
+      nodes.push(renderTurnFooter(turn, isLastTurn));
     }
   }
 
@@ -413,39 +427,63 @@ function renderChangesCard(turn) {
   );
 }
 
-function renderTurnFooter(turn) {
+function renderTurnFooter(turn, isLastTurn) {
   let timer;
-  const copyBtn = make(
-    "button",
-    {
-      type: "button",
-      class: "icon footer-btn",
-      title: "Copy reply",
-      "aria-label": "Copy reply",
-      onclick: (event) => {
-        const btn = event.currentTarget;
-        navigator.clipboard?.writeText(turn.replyText);
-        btn.replaceChildren(icon("completed"));
-        btn.classList.add("copied");
-        clearTimeout(timer);
-        timer = setTimeout(() => {
-          btn.replaceChildren(icon("copy"));
-          btn.classList.remove("copied");
-        }, 1400);
-      },
-    },
-    icon("copy"),
-  );
+  const copyBtn = turn.replyText.trim()
+    ? make(
+        "button",
+        {
+          type: "button",
+          class: "icon footer-btn",
+          title: "Copy reply",
+          "aria-label": "Copy reply",
+          onclick: (event) => {
+            const btn = event.currentTarget;
+            navigator.clipboard?.writeText(turn.replyText);
+            btn.replaceChildren(icon("completed"));
+            btn.classList.add("copied");
+            clearTimeout(timer);
+            timer = setTimeout(() => {
+              btn.replaceChildren(icon("copy"));
+              btn.classList.remove("copied");
+            }, 1400);
+          },
+        },
+        icon("copy"),
+      )
+    : undefined;
+  const undoBtn = isLastTurn && turn.changes.length > 0 && !state.isBusy
+    ? make(
+        "button",
+        {
+          type: "button",
+          class: "icon footer-btn",
+          title: "Undo changes from this turn",
+          "aria-label": "Undo changes from this turn",
+          onclick: () => send("undo"),
+        },
+        icon("undo"),
+      )
+    : undefined;
   const dur = formatDuration(turn.durationMs);
   return make(
     "div",
     { class: "turn-footer" },
     copyBtn,
+    undoBtn,
     dur && make("span", { class: "footer-meta" }, dur),
   );
 }
 
-/* Choice / Question card docked above queued messages & composer */
+function syncStackVisibility() {
+  if (!stack) return;
+  const hasQuestion = !dock.hidden;
+  const hasBg = Boolean(backgroundsEl && !backgroundsEl.hidden);
+  const hasQueue = !queue.hidden;
+  stack.hidden = !hasQuestion && !hasBg && !hasQueue;
+}
+
+/* Choice / Question card docked above backgrounds, queued messages & composer */
 
 function rebuildQuestions() {
   questions.clear();
@@ -457,37 +495,83 @@ function rebuildQuestions() {
 function showQuestion() {
   const [number, question] = [...questions].sort(([a], [b]) => a - b)[0] ?? [];
   const now = JSON.stringify([number, question]);
-  if (dock.dataset.shown === now) return;
+  if (dock.dataset.shown === now) {
+    syncStackVisibility();
+    return;
+  }
   dock.dataset.shown = now;
   const hadFocus = dock.contains(document.activeElement);
   dock.hidden = !question;
   dock.replaceChildren(...(question ? [askCard(question, number)] : []));
   dock.setAttribute("aria-label", question?.title ?? "");
-  input.placeholder = question?.takesOwnWords
-    ? (question.isPermission ? "Or say no and what to do instead…" : "Or type your own answer…")
-    : "Ask Kestrel…";
   if (hadFocus) input.focus();
+  syncStackVisibility();
   showAction();
 }
 
-const takesAnswer = () => dock.querySelector("[data-takes-words]") !== null;
+const takesAnswer = () => false;
 
-function askCard({ heading, code, more, isPermission, takesOwnWords, choices }, number) {
+function askCard({ heading, code, more, isPermission, takesOwnWords, choices, step }, number) {
   const answer = (choice) => () => send("answer", { number, choice });
   const words = (text) => text.split(/`([^`\n]+)`/).map((part, n) => (n % 2 ? make("code", {}, part) : part));
   const is = (...kinds) => choices.filter(({ kind }) => kinds.includes(kind));
+  const progress = isPermission ? { step: null, text: heading } : splitQuestionProgress(heading, step);
+
+  const headRow = make(
+    "div",
+    { class: "choice-head-row" },
+    make(
+      "div",
+      { class: isPermission ? "choice-title permission" : "choice-title" },
+      ...(isPermission ? [progress.text] : words(progress.text)),
+    ),
+    progress.step && make("span", { class: "choice-step-pill" }, `${progress.step.current} of ${progress.step.total}`),
+  );
 
   const about = make(
     "div",
     { class: "choice-head", tabindex: -1 },
-    make(
-      "div",
-      { class: isPermission ? "choice-title permission" : "choice-title" },
-      ...(isPermission ? [heading] : words(heading)),
-    ),
+    headRow,
     code && make("pre", { class: "choice-code" }, make("code", {}, code)),
     more && make("div", { class: "text note" }, more),
   );
+
+  const customRow = takesOwnWords
+    ? (() => {
+        const field = make("input", {
+          type: "text",
+          class: "choice-input",
+          placeholder: isPermission ? "Deny and tell Kestrel what to do instead…" : "Other — type your own answer…",
+          "aria-label": isPermission ? "Alternative instruction" : "Custom answer",
+        });
+        const submitCustom = () => {
+          const val = field.value.trim();
+          if (!val) return;
+          send("answer", { number, words: val });
+        };
+        const submitBtn = make(
+          "button",
+          { type: "button", class: "choice-submit", disabled: true, onclick: submitCustom },
+          "Submit ↵",
+        );
+        field.addEventListener("input", () => {
+          submitBtn.disabled = !field.value.trim();
+        });
+        field.addEventListener("keydown", (event) => {
+          if (event.isComposing) return;
+          if (event.key === "Enter") {
+            event.preventDefault();
+            event.stopPropagation();
+            submitCustom();
+          } else if (event.key === "Escape") {
+            event.preventDefault();
+            event.stopPropagation();
+            send("answer", { number });
+          }
+        });
+        return make("div", { class: "choice-custom" }, field, submitBtn);
+      })()
+    : undefined;
 
   if (isPermission) {
     const primary = is("allow_once").map(({ id, name }) =>
@@ -501,10 +585,11 @@ function askCard({ heading, code, more, isPermission, takesOwnWords, choices }, 
     );
     return make(
       "div",
-      { class: "choice-card", "data-takes-words": takesOwnWords || undefined },
+      { class: "choice-card" },
       about,
       make("div", { class: "choice-actions" }, ...primary, ...secondary),
       always.length > 0 && make("div", { class: "choice-always" }, ...always),
+      customRow,
     );
   }
 
@@ -521,21 +606,95 @@ function askCard({ heading, code, more, isPermission, takesOwnWords, choices }, 
     );
   });
 
-  const foot = skip
+  const foot = (customRow || skip)
     ? make(
         "div",
         { class: "choice-foot" },
-        make("button", { type: "button", class: "choice-skip", onclick: answer(skip.id) }, "Skip"),
+        customRow,
+        skip && make("button", { type: "button", class: "choice-skip", onclick: answer(skip.id) }, "Skip"),
       )
     : undefined;
 
   return make(
     "div",
-    { class: "choice-card", "data-takes-words": takesOwnWords || undefined },
+    { class: "choice-card" },
     about,
     make("div", { class: "choice-list" }, ...rows),
     foot,
   );
+}
+
+/* Collapsible Backgrounds strip (Active on top, Finished below) */
+
+function renderBackgrounds() {
+  if (!backgroundsEl) return;
+  const all = state.backgrounds ?? [];
+  backgroundsEl.hidden = all.length === 0;
+  if (!all.length) {
+    backgroundsEl.replaceChildren();
+    syncStackVisibility();
+    return;
+  }
+
+  const active = all.filter((b) => b.status === "running");
+  const finished = all.filter((b) => b.status !== "running");
+
+  const header = make(
+    "button",
+    {
+      type: "button",
+      class: `queue-head${backgroundsExpanded ? " open" : ""}`,
+      "aria-expanded": String(backgroundsExpanded),
+      onclick: () => {
+        backgroundsExpanded = !backgroundsExpanded;
+        renderBackgrounds();
+      },
+    },
+    icon("layers"),
+    make("span", { class: "queue-title" }, "Backgrounds"),
+    active.length > 0 && make("span", { class: "bg-active-badge" }, `${active.length} active`),
+    make("span", { class: "queue-badge" }, String(all.length)),
+    make("span", { class: "chev" }, icon("chevronDown")),
+  );
+
+  const renderGroup = (label, list) =>
+    list.length > 0
+      ? [
+          make("div", { class: "bg-group-label" }, label),
+          ...list.map((entry) => {
+            const openOut = expandedBg.has(entry.id);
+            const markKind = entry.status === "running" ? "in_progress" : entry.status === "failed" ? "failed" : "completed";
+            return make(
+              "div",
+              { class: "bg-item" },
+              make(
+                "button",
+                {
+                  type: "button",
+                  class: "bg-row",
+                  onclick: () => {
+                    if (!entry.output) return;
+                    if (expandedBg.has(entry.id)) expandedBg.delete(entry.id);
+                    else expandedBg.add(entry.id);
+                    renderBackgrounds();
+                  },
+                },
+                make("span", { class: `mark ${markKind}` }, icon(markKind)),
+                make("span", { class: "bg-title", title: entry.title }, entry.title),
+                make("span", { class: "bg-kind" }, entry.kind === "subagent" ? "sub-agent" : "task"),
+              ),
+              openOut && entry.output && make("pre", { class: "bg-output" }, entry.output),
+            );
+          }),
+        ]
+      : [];
+
+  const body = backgroundsExpanded
+    ? make("div", { class: "queue-list" }, ...renderGroup("Active", active), ...renderGroup("Finished", finished))
+    : undefined;
+
+  backgroundsEl.replaceChildren(make("div", { class: "queue-card" }, header, body));
+  syncStackVisibility();
 }
 
 /* Collapsible Queued Messages stack */
@@ -545,6 +704,7 @@ function renderQueue() {
   queue.hidden = count === 0;
   if (!count) {
     queue.replaceChildren();
+    syncStackVisibility();
     return;
   }
 
@@ -556,7 +716,8 @@ function renderQueue() {
       "aria-expanded": String(queueExpanded),
       onclick: () => {
         queueExpanded = !queueExpanded;
-        renderQueue();
+        renderBackgrounds();
+  renderQueue();
       },
     },
     make("span", { class: "queue-title" }, "Queued Messages"),
@@ -586,6 +747,7 @@ function renderQueue() {
     : undefined;
 
   queue.replaceChildren(make("div", { class: "queue-card" }, header, list));
+  syncStackVisibility();
 }
 
 /* Scroll & working state */
@@ -622,6 +784,7 @@ function showState() {
         ? "Enter to steer · Tab to queue…"
         : "Ask Kestrel…";
   }
+  renderBackgrounds();
   renderQueue();
   attached.replaceChildren(
     ...state.attached.map((name, number) =>
@@ -875,6 +1038,7 @@ input.addEventListener("keydown", (event) => {
   }
 });
 dock.addEventListener("keydown", (event) => {
+  if (event.target.matches("input, textarea")) return;
   if (/^[1-9]$/.test(event.key) && !event.ctrlKey && !event.metaKey && !event.altKey) {
     const btn = dock.querySelector(`.choice-row[data-index="${event.key}"]`);
     if (btn) {

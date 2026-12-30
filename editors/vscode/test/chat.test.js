@@ -617,3 +617,54 @@ test("VS Code UI helpers group interleaved work, aggregate edits, and tokenize c
   assert.ok(tokens.some((t) => t.kind === "num" && t.text === "42"));
   assert.ok(tokens.some((t) => t.kind === "com" && t.text.includes("// hi")));
 });
+
+test("multi-question progress parsing and background tracking work cleanly", async () => {
+  const { splitQuestionProgress } = await import("../media/format.js");
+  assert.deepEqual(splitQuestionProgress("[1/3] Which database?"), {
+    step: { current: 1, total: 3 },
+    text: "Which database?",
+  });
+  assert.deepEqual(splitQuestionProgress("Question 2/4: Target OS?"), {
+    step: { current: 2, total: 4 },
+    text: "Target OS?",
+  });
+  assert.deepEqual(splitQuestionProgress("Plain question?"), {
+    step: null,
+    text: "Plain question?",
+  });
+
+  const connection = new EventEmitter();
+  connection.request = async () => ({});
+  const chat = new Chat(connection, "/project");
+  chat.id = "sess-bg";
+  chat._update({
+    sessionUpdate: "tool_call",
+    toolCallId: "sub-1",
+    title: "Researcher: scan repo",
+    status: "in_progress",
+    _meta: { kestrel: { tool: "subagent" } },
+  });
+  assert.equal(chat.backgrounds.length, 1);
+  assert.equal(chat.backgrounds[0].status, "running");
+
+  chat._update({
+    sessionUpdate: "tool_call_update",
+    toolCallId: "sub-1",
+    status: "completed",
+    content: [{ type: "content", content: { type: "text", text: "Done scanning." } }],
+  });
+  assert.equal(chat.backgrounds[0].status, "completed");
+  assert.equal(chat.backgrounds[0].output, "Done scanning.");
+
+  chat._update({
+    sessionUpdate: "tool_call",
+    toolCallId: "bg-1",
+    title: "Start dev server",
+    status: "in_progress",
+    _meta: { kestrel: { tool: "task_start" } },
+  });
+  chat._update({ sessionUpdate: "tool_call_update", toolCallId: "bg-1", status: "completed" });
+  assert.equal(chat.backgrounds[1].status, "running");
+  connection.emit("taskEnded", "sess-bg", "`pnpm dev` ended with exit code 0");
+  assert.equal(chat.backgrounds[1].status, "completed");
+});

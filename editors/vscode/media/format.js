@@ -21,6 +21,29 @@ export function splitChoiceLabel(name) {
   return { label: text, recommended: false };
 }
 
+/** Extracts multi-question step progress (`[1/3] ...` or `Question 1/3: ...`) from a heading. */
+export function splitQuestionProgress(raw, explicitStep = null) {
+  const text = String(raw ?? "");
+  let parsed = null;
+  let body = text;
+  const bracket = /^\s*\[(\d+)\/(\d+)\]\s+([\s\S]+)$/.exec(text);
+  const named = !bracket ? /^\s*Question\s+(\d+)\/(\d+):\s+([\s\S]+)$/i.exec(text) : null;
+  const match = bracket ?? named;
+  if (match) {
+    const current = Number(match[1]);
+    const total = Number(match[2]);
+    if (current >= 1 && total > 1 && current <= total) {
+      parsed = { current, total };
+      body = match[3];
+    }
+  }
+  const step =
+    explicitStep && explicitStep.total > 1
+      ? { current: explicitStep.current, total: explicitStep.total }
+      : parsed;
+  return { step, text: body };
+}
+
 /**
  * Groups flat Chat items into turns with interleaved collapsed work batches and
  * per-turn aggregated file changes.

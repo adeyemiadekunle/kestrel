@@ -120,6 +120,9 @@ class ChatView {
           await this.compare(n);
         }
         break;
+      case "undo":
+        await this.send("/undo");
+        break;
       case "open":
         await this.openTarget(target);
         break;
@@ -153,11 +156,25 @@ class ChatView {
   }
 
   state() {
-    const { items = [], plan = [], options = [], commands = [], queue = [], isBusy = false, context } = this.chat ?? {};
+    const {
+      items = [],
+      plan = [],
+      options = [],
+      commands = [],
+      queue = [],
+      backgrounds = [],
+      isBusy = false,
+      context,
+    } = this.chat ?? {};
     return {
       items: this.chat ? items.length : Number(Boolean(this.problem)),
       hasFolder: openFolders().length > 0,
-      plan, options, commands, isBusy, context,
+      plan,
+      options,
+      commands,
+      backgrounds,
+      isBusy,
+      context,
       queue: queue.map(({ text }) => text),
       attached: this.attached.map(({ image, lines, path: file }) => {
         if (image) return "Image";
@@ -628,8 +645,9 @@ function page(source, style, script) {
     <div id="working" role="status" hidden>${BIRD}<span>Thinking…</span></div>
   </main>
   <div id="edge"><button id="down" type="button" class="icon" title="Go to the end" aria-label="Go to the end" hidden></button></div>
-  <div id="stack">
+  <div id="stack" hidden>
     <div id="question" role="group" aria-live="polite" hidden></div>
+    <div id="backgrounds" hidden></div>
     <div id="queue" hidden></div>
   </div>
   <form id="form">
