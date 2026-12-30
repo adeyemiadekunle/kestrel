@@ -480,7 +480,11 @@
 
 <span class="tok-k">const</span> kestrel = <span class="tok-k">await</span> <span class="tok-t">Kestrel</span>.create();
 kestrel.addTool(
-  { name: <span class="tok-s">"read_file"</span>, description: <span class="tok-s">"Read virtual file"</span>, parameters: { type: <span class="tok-s">"object"</span>, properties: { path: { type: <span class="tok-s">"string"</span> } } } },
+  {
+    name: <span class="tok-s">"read_file"</span>,
+    description: <span class="tok-s">"Read virtual file"</span>,
+    parameters: { type: <span class="tok-s">"object"</span>, properties: { path: { type: <span class="tok-s">"string"</span> } } },
+  },
   <span class="tok-k">async</span> ({ path }) =&gt; myVirtualFile(<span class="tok-t">String</span>(path)),
 );
 <span class="tok-k">const</span> report = <span class="tok-k">await</span> kestrel.executeCode({
