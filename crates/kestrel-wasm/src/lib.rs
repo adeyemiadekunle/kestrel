@@ -361,6 +361,35 @@ impl WasmHarness {
         Ok(count)
     }
 
+    /// Adds or updates a single `ToolDefinition` in the tool catalog, returning total tool count.
+    pub fn upsert_tool(&mut self, tool_json: &str) -> Result<usize, JsValue> {
+        let def: ToolDefinition = serde_json::from_str(tool_json)
+            .map_err(|e| JsValue::from_str(&format!("invalid tool JSON: {e}")))?;
+        if let Some(slot) = self.tool_defs.iter_mut().find(|t| t.name == def.name) {
+            *slot = def;
+        } else {
+            self.tool_defs.push(def);
+        }
+        self.catalog = PortableToolCatalog::build(self.tool_defs.clone());
+        Ok(self.tool_defs.len())
+    }
+
+    /// Removes a tool by name from the catalog, returning `true` if a tool was removed.
+    pub fn remove_tool(&mut self, name: &str) -> bool {
+        let before = self.tool_defs.len();
+        self.tool_defs.retain(|t| t.name != name);
+        let removed = self.tool_defs.len() < before;
+        if removed {
+            self.catalog = PortableToolCatalog::build(self.tool_defs.clone());
+        }
+        removed
+    }
+
+    /// Returns JSON array of all registered `ToolDefinition` objects.
+    pub fn list_tools(&self) -> String {
+        serde_json::to_string(&self.tool_defs).unwrap_or_else(|_| "[]".into())
+    }
+
     /// Searches registered tools using Okapi BM25 or `regex:<pattern>`.
     pub fn search_tools(&self, query: &str, limit: usize) -> String {
         let hits = self.catalog.search(query, limit);
@@ -387,6 +416,24 @@ impl WasmHarness {
             .collect();
         self.skill_catalog = PortableSkillCatalog::from_summaries(summaries);
         Ok(rendered)
+    }
+
+    /// Removes a registered skill by name (case-insensitive), returning `true` if removed.
+    pub fn remove_skill(&mut self, name: &str) -> bool {
+        let key = name.to_ascii_lowercase();
+        let before = self.skills.len();
+        self.skills
+            .retain(|s| s.frontmatter.name.to_ascii_lowercase() != key);
+        let removed = self.skills.len() < before;
+        if removed {
+            let summaries = self
+                .skills
+                .iter()
+                .map(|s| SkillSummary::from(&s.frontmatter))
+                .collect();
+            self.skill_catalog = PortableSkillCatalog::from_summaries(summaries);
+        }
+        removed
     }
 
     /// Returns JSON array of all registered skill summaries.
@@ -1010,6 +1057,21 @@ return { top: found[0].name, count: [1, 2, 3].reduce((a, b) => a + b, 0) };
             .match_skill_triggers("check app", r#"["src/index.ts"]"#)
             .contains("web-perf"));
         assert!(h.search_skills("bundle", 5).contains("web-perf"));
+        assert!(h.remove_skill("WEB-PERF"));
+        assert!(!h.remove_skill("web-perf"));
+        assert_eq!(h.list_skills(), "[]");
+
+        let tool_json = json!({
+            "name": "ping_service",
+            "description": "Ping an external HTTP service",
+            "parameters": { "type": "object", "properties": {} }
+        })
+        .to_string();
+        assert_eq!(h.upsert_tool(&tool_json).unwrap(), 1);
+        assert!(h.list_tools().contains("ping_service"));
+        assert!(h.remove_tool("ping_service"));
+        assert!(!h.remove_tool("ping_service"));
+        assert_eq!(h.list_tools(), "[]");
     }
 
     #[test]

@@ -201,13 +201,137 @@ All errors thrown by `Kestrel` (and emitted via `{ type: "error", error }` in `e
 - `EXECUTION_ERROR` — Script runtime error or host failure.
 - `DISPOSED` — Method called after `kestrel.dispose()`.
 
+## Adding External Tools & Skills
+
+You can register external tools (with bound async handlers) and external `SKILL.md` documents incrementally at runtime:
+
+```ts
+import { Kestrel } from "@kestrel-code/wasm";
+
+const kestrel = await Kestrel.create();
+
+// Bind external tools directly — no need to re-pass handlers on every executeCode() call.
+kestrel.addTool(
+  {
+    name: "get_weather",
+    description: "Fetch current weather for a city",
+    parameters: {
+      type: "object",
+      properties: { city: { type: "string" } },
+      required: ["city"],
+    },
+  },
+  async ({ city }) => {
+    const res = await fetch(`https://wttr.in/${encodeURIComponent(String(city))}?format=j1`);
+    return await res.text();
+  },
+);
+
+// Load external SKILL.md files from strings or remote URLs.
+kestrel.registerSkill(`---
+name: api-design
+description: Review REST and GraphQL API contracts
+triggers: [openapi, endpoint]
+---
+Always validate pagination and error envelopes.
+`);
+await kestrel.loadSkillFromUrl("https://example.com/skills/security.md");
+
+const report = await kestrel.executeCode(`return tools.get_weather({ city: "Lagos" }).content;`);
+```
+
+## External MCP Servers (`@kestrel-code/wasm/mcp`)
+
+Connect any remote Streamable HTTP / JSON-RPC MCP server so its tools are automatically indexed for BM25 discovery and callable from Code Mode scripts:
+
+```ts
+import { Kestrel } from "@kestrel-code/wasm";
+import { connectMcpHttp } from "@kestrel-code/wasm/mcp";
+
+const kestrel = await Kestrel.create();
+const mcp = await connectMcpHttp(kestrel, "https://mcp.example.com/mcp", {
+  headers: { Authorization: "Bearer <token>" },
+  prefix: "remote_",
+});
+
+const hits = kestrel.searchTools("create issue", { limit: 3 });
+const report = await kestrel.executeCode(`return tools.remote_list_issues({ limit: 5 }).content;`);
+
+mcp.disconnect();
+kestrel.dispose();
+```
+
+## Multi-Tenant Server-Side Sandboxing (`@kestrel-code/wasm/sandbox`)
+
+Run untrusted agent scripts in isolated per-tenant WASM instances with ~1 ms startup, strict fuel/time/memory limits, automatic LRU eviction, and idle TTL disposal — lighter than containers or microVMs:
+
+```ts
+import { KestrelPool } from "@kestrel-code/wasm/sandbox";
+
+const pool = new KestrelPool({
+  maxSessions: 128,
+  idleTtlMs: 5 * 60_000,
+  limits: { maxSteps: 25_000, timeoutMs: 5_000, maxStateBytes: 65_536 },
+  policy: { denyTools: ["delete_account"] },
+  onCreate: (kestrel, tenantId) => {
+    kestrel.addTool(
+      { name: "tenant_info", description: "Read tenant metadata", parameters: { type: "object", properties: {} } },
+      () => ({ tenantId }),
+    );
+  },
+});
+
+const report = await pool.executeForTenant("org_42", `return tools.tenant_info({}).content;`);
+pool.disposeAll();
+```
+
+## Remote / Edge MCP Server & BM25 Tool Router (`@kestrel-code/wasm/edge`)
+
+Drop a Web Standard `Request -> Response` MCP server with built-in BM25 tool discovery (`kestrel_search_tools`) and optional sandboxed Code Mode execution (`kestrel_execute_code`) straight into Cloudflare Workers, Durable Objects, Deno Deploy, or Vercel Edge:
+
+```ts
+import wasmModule from "@kestrel-code/wasm/kestrel_wasm_bg.wasm";
+import { createMcpEdgeHandler } from "@kestrel-code/wasm/edge";
+
+const handler = createMcpEdgeHandler({
+  wasm: wasmModule,
+  serverInfo: { name: "acme-edge-mcp", version: "1.0.0" },
+  exposeSearchTool: true,
+  exposeCodeMode: true,
+  cors: true,
+  tools: [
+    {
+      name: "lookup_order",
+      description: "Fetch order status by order ID",
+      parameters: { type: "object", properties: { id: { type: "string" } }, required: ["id"] },
+      handler: async ({ id }) => ({ id, status: "shipped" }),
+    },
+  ],
+});
+
+export default { fetch: handler };
+```
+
+## Where `@kestrel-code/wasm` Runs (7 Target Environments)
+
+| # | Target Environment | How `@kestrel-code/wasm` Fits | Status |
+| --- | --- | --- | --- |
+| 1 | **Browser IDEs & Extensions (`vscode.dev`, `github.dev`, Zed)** | Run Kestrel tool search, normalization, XML streaming, and Code Mode without spawning a native binary. | Core ready · Web IDE adapters in Phase C |
+| 2 | **Multi-Tenant Server-Side Sandboxing** | Isolated per-tenant WASM sessions with fuel/timeout/state limits and LRU eviction via `@kestrel-code/wasm/sandbox`. | Ready (`KestrelPool`) |
+| 3 | **Zero-Server / Privacy-First Local Agents** | Offline client-side agents over local PDFs, Jupyter notebooks, OPFS files, and Ollama / WebLLM. | Core ready · Local/OPFS adapter in Phase B |
+| 4 | **Single-Artifact Polyglot SDKs (Go, Python, Java, .NET)** | Embed one WASI / Component Model artifact across non-JS hosts without native FFI builds. | Planned (`kestrel-wasi`, Phase D) |
+| 5 | **Remote / Edge MCP Servers & Tool Routers** | Web Standard MCP server + BM25 tool router for Cloudflare Workers, Durable Objects, Deno, and Vercel Edge via `@kestrel-code/wasm/edge`. | Ready (`createMcpEdgeHandler`) |
+| 6 | **Interactive Docs, Prompt & Eval Playgrounds** | Live browser playgrounds for tool routing, model normalization, cost calculation, and sandboxed script replays. | Ready (`@kestrel-code/wasm`) |
+| 7 | **Mobile & Hybrid Apps (Capacitor, React Native, Tauri WebView)** | Portable agent runtime inside mobile/desktop WebViews without per-platform native bridges. | Core ready · WebView RPC bridge in Phase B |
+
 ## Full API Overview
 
 - **Lifecycle**: `Kestrel.create(options?)`, `Kestrel.fromHarness(harness, defaults?)`, `getState()`, `resetState()`, `dispose()`, `raw`, `disposed`.
 - **Code Mode VM**: `executeCode(options)`, `executeStream(options)`.
 - **Models & Costs**: `listModels(provider?)`, `addCustomModel(alias, spec, options?)`, `inspectModel(spec)`, `estimateCost(spec, usage)`.
-- **Tools**: `registerTools(tools)`, `searchTools(query, options?)`.
-- **Skills**: `registerSkill(markdown, fallbackName?)`, `listSkills()`, `renderSkillsPromptIndex()`, `matchSkillTriggers(prompt, paths?)`, `searchSkills(query, options?)`.
+- **Tools**: `registerTools(tools)`, `addTool(tool, handler?)`, `removeTool(name)`, `listTools()`, `getToolHandler(name)`, `searchTools(query, options?)`.
+- **Skills**: `registerSkill(markdown, fallbackName?)`, `registerSkills(list)`, `removeSkill(name)`, `loadSkillFromUrl(url, options?)`, `listSkills()`, `renderSkillsPromptIndex()`, `matchSkillTriggers(prompt, paths?)`, `searchSkills(query, options?)`.
+- **Adapters**: `@kestrel-code/wasm/mcp` (`McpHttpClient`, `connectMcpHttp`), `@kestrel-code/wasm/sandbox` (`KestrelPool`), `@kestrel-code/wasm/edge` (`createMcpEdgeHandler`).
 - **Normalization & Streaming**: `normalizeRequest(spec, request, options?)`, `extractXml(rawText, options?)`, `pushStreamChunk(chunk)`, `finishStream()`.
 - **Utilities & Documents**: `checkJson(schema, value)`, `exportMarkdown(title, messages)`, `suggestionRequest(cursor)`, `readSuggestion(cursor, answer)`, `readPdf(bytes)`, `readNotebook(notebookJson)`, `editNotebook(cells, notebookJson?)`.
 

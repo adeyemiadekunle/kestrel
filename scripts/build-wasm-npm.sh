@@ -25,10 +25,16 @@ wasm-pack build crates/kestrel-wasm \
     --out-dir "$ABS_OUT_DIR" \
     --out-name kestrel_wasm
 
-# Overlay our curated @kestrel-code/wasm package.json, TypeScript SDK, web demo, and docs.
+# Overlay our curated @kestrel-code/wasm package.json, TypeScript SDK, adapters, web demo, and docs.
 cp "${ROOT_DIR}/crates/kestrel-wasm/package.json" "${ABS_OUT_DIR}/package.json"
 cp "${ROOT_DIR}/crates/kestrel-wasm/js/index.js" "${ABS_OUT_DIR}/index.js"
 cp "${ROOT_DIR}/crates/kestrel-wasm/js/index.d.ts" "${ABS_OUT_DIR}/index.d.ts"
+cp "${ROOT_DIR}/crates/kestrel-wasm/js/mcp.js" "${ABS_OUT_DIR}/mcp.js"
+cp "${ROOT_DIR}/crates/kestrel-wasm/js/mcp.d.ts" "${ABS_OUT_DIR}/mcp.d.ts"
+cp "${ROOT_DIR}/crates/kestrel-wasm/js/sandbox.js" "${ABS_OUT_DIR}/sandbox.js"
+cp "${ROOT_DIR}/crates/kestrel-wasm/js/sandbox.d.ts" "${ABS_OUT_DIR}/sandbox.d.ts"
+cp "${ROOT_DIR}/crates/kestrel-wasm/js/edge.js" "${ABS_OUT_DIR}/edge.js"
+cp "${ROOT_DIR}/crates/kestrel-wasm/js/edge.d.ts" "${ABS_OUT_DIR}/edge.d.ts"
 mkdir -p "${ABS_OUT_DIR}/web"
 cp "${ROOT_DIR}/crates/kestrel-wasm/web/index.html" "${ABS_OUT_DIR}/web/index.html"
 cp "${ROOT_DIR}/crates/kestrel-wasm/README.md" "${ABS_OUT_DIR}/README.md"

@@ -282,6 +282,8 @@ export class Kestrel {
     this._harness = harness;
     this._defaultLimits = defaults.limits ?? {};
     this._defaultPolicy = defaults.policy ?? {};
+    /** @type {Map<string, Function>} */
+    this._toolHandlers = new Map();
     this._disposed = false;
   }
 
@@ -341,10 +343,60 @@ export class Kestrel {
   registerTools(tools) {
     this._assertAlive();
     try {
-      return this._harness.register_tools(JSON.stringify(tools));
+      const defs = [];
+      const nextHandlers = new Map();
+      for (const item of tools) {
+        const { handler, ...def } = item;
+        defs.push({
+          name: def.name,
+          description: def.description ?? "",
+          parameters: def.parameters ?? { type: "object", properties: {} },
+        });
+        if (typeof handler === "function") {
+          nextHandlers.set(def.name, handler);
+        }
+      }
+      const count = this._harness.register_tools(JSON.stringify(defs));
+      this._toolHandlers = nextHandlers;
+      return count;
     } catch (err) {
       throw wrapWasmError("VALIDATION_ERROR", err);
     }
+  }
+
+  addTool(tool, handler) {
+    this._assertAlive();
+    try {
+      const fn = typeof handler === "function" ? handler : tool?.handler;
+      const def = {
+        name: tool.name,
+        description: tool.description ?? "",
+        parameters: tool.parameters ?? { type: "object", properties: {} },
+      };
+      const count = this._harness.upsert_tool(JSON.stringify(def));
+      if (typeof fn === "function") {
+        this._toolHandlers.set(def.name, fn);
+      }
+      return count;
+    } catch (err) {
+      throw wrapWasmError("VALIDATION_ERROR", err);
+    }
+  }
+
+  removeTool(name) {
+    this._assertAlive();
+    this._toolHandlers.delete(name);
+    return Boolean(this._harness.remove_tool(name));
+  }
+
+  listTools() {
+    this._assertAlive();
+    return parseJson(this._harness.list_tools(), []);
+  }
+
+  getToolHandler(name) {
+    this._assertAlive();
+    return this._toolHandlers.get(name);
   }
 
   searchTools(query, options = {}) {
@@ -362,6 +414,51 @@ export class Kestrel {
     } catch (err) {
       throw wrapWasmError("VALIDATION_ERROR", err);
     }
+  }
+
+  registerSkills(skills) {
+    this._assertAlive();
+    return skills.map((entry) =>
+      typeof entry === "string"
+        ? this.registerSkill(entry)
+        : this.registerSkill(entry.markdown, entry.fallbackName ?? "skill"),
+    );
+  }
+
+  removeSkill(name) {
+    this._assertAlive();
+    return Boolean(this._harness.remove_skill(name));
+  }
+
+  async loadSkillFromUrl(url, options = {}) {
+    this._assertAlive();
+    const fetchImpl = options.fetch ?? globalThis.fetch;
+    if (typeof fetchImpl !== "function") {
+      throw new KestrelError("EXECUTION_ERROR", "No fetch implementation available");
+    }
+    const target = typeof url === "string" ? url : url.toString();
+    const res = await fetchImpl(target, {
+      headers: options.headers,
+      signal: options.signal,
+    });
+    if (!res.ok) {
+      throw new KestrelError(
+        "EXECUTION_ERROR",
+        `Failed to fetch skill from ${target}: HTTP ${res.status}`,
+        { details: { url: target, status: res.status } },
+      );
+    }
+    const markdown = await res.text();
+    const derivedName =
+      options.fallbackName ??
+      (target
+        .split("?")[0]
+        .split("/")
+        .filter(Boolean)
+        .pop()
+        ?.replace(/\.md$/i, "") ||
+        "skill");
+    return this.registerSkill(markdown, derivedName);
   }
 
   listSkills() {
@@ -600,7 +697,7 @@ export class Kestrel {
     const invokeHost = async (name, args, remainingMs) => {
       const handler = Object.prototype.hasOwnProperty.call(toolMap, name)
         ? toolMap[name]
-        : undefined;
+        : this._toolHandlers.get(name);
       if (!handler && !onToolCall) {
         return {
           is_error: true,
@@ -802,6 +899,7 @@ export class Kestrel {
   dispose() {
     if (this._disposed) return;
     this._disposed = true;
+    this._toolHandlers.clear();
     this._harness.free();
   }
 }

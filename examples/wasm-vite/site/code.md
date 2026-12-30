@@ -76,44 +76,62 @@ Across the Rust, Node.js, and Python SDKs (and `kestrel serve`), sessions also s
 
 ## Browsers (WebAssembly)
 
-This package is Kestrel's core: the model list, requests for each provider, tool calls, skills, and Code Mode, which runs the scripts that models write. You bring the tools and the connection to the model.
+`@kestrel-code/wasm` is Kestrel's portable WebAssembly runtime for browsers, browser extensions, Edge workers (Cloudflare Workers, Durable Objects, Deno Deploy, Vercel Edge), multi-tenant Node sandboxes, interactive playgrounds, and hybrid WebViews. It bundles the model catalog, universal request normalizer, XML stream filter, Okapi BM25 tool search, portable `SKILL.md` matching, JSON Schema validator, PDF/Jupyter notebook readers, and the sandboxed Code Mode VM with async host tools, streaming, cancellation, and permission policies.
 
 ```bash
 npm install @kestrel-code/wasm
 ```
 
-```js
-import init, { WasmHarness } from "@kestrel-code/wasm";
+```ts
+import { Kestrel } from "@kestrel-code/wasm";
 
-await init();
-const kestrel = new WasmHarness();
+const kestrel = await Kestrel.create();
 
-// Models can only reach what this function gives them.
-const files = { "notes.txt": "Buy milk" };
-const callTool = (name, args) => files[JSON.parse(args).path] ?? "No such file";
-
-const result = kestrel.execute_code(
-  `return tools.read_file({ path: "notes.txt" }).toUpperCase();`,
-  callTool,
+// Register external tools (sync or async handlers) and external SKILL.md skills.
+const files: Record<string, string> = { "notes.txt": "Buy milk" };
+kestrel.addTool(
+  {
+    name: "read_file",
+    description: "Read a file from the virtual workspace",
+    parameters: { type: "object", properties: { path: { type: "string" } }, required: ["path"] },
+  },
+  async ({ path }) => files[String(path)] ?? "No such file",
 );
-console.log(JSON.parse(result));
+
+const report = await kestrel.executeCode({
+  code: `return tools.read_file({ path: "notes.txt" }).content.toUpperCase();`,
+  limits: { maxSteps: 50_000, timeoutMs: 10_000, maxOutputBytes: 65_536, maxStateBytes: 131_072 },
+  policy: { allowTools: ["read_file"] },
+});
+console.log(report.return_value);
+kestrel.dispose();
 ```
 
-From version 0.10.0 on, `kestrel.estimate_cost(model, usage)` tells what a reply cost, so that your agent can stop at a limit, and `kestrel.export_markdown(title, messages)` gives a conversation as a document. `kestrel.check_json(schema, value)` takes two texts and tells what is wrong with an answer that has to fit a JSON Schema, or gives nothing if it fits. Questions to the user are a tool like any other that you give the model. Usage reports and the rules of an administrator need files on the computer, which a page cannot read, so keep what `estimate_cost` tells you yourself.
+Use `executeStream()` to observe `tool_call`, `tool_result`, `log`, `completed`, and `error` events live (with `AbortSignal` cancellation and concurrent `parallel([...])` tool batches). You can also add external skills at runtime with `registerSkill(markdown)` or `loadSkillFromUrl(url)`, connect remote HTTP MCP servers via `@kestrel-code/wasm/mcp` (`connectMcpHttp`), isolate untrusted tenant scripts in a server-side WASM pool via `@kestrel-code/wasm/sandbox` (`KestrelPool`), or deploy a remote Edge MCP server and BM25 tool router via `@kestrel-code/wasm/edge` (`createMcpEdgeHandler`).
 
-From version 0.11.0 on, it helps with suggestions in an editor on a page. `kestrel.suggestion_request(cursor)` takes `{"before", "after", "path", "others"}` as text, and says what to send: `prompt` and `suffix` for a model that fills gaps, or `instructions` and `question` for any other. `kestrel.read_suggestion(cursor, answer)` gives the text to insert, without what is there already.
+Built-in document, cost, validation, and suggestion helpers all return typed JavaScript objects:
 
-It can also read PDFs and Jupyter notebooks, so that your tools can show them to the model:
-
-```js
-const { text, pictures } = JSON.parse(kestrel.read_pdf(bytes)); // a Uint8Array
-const cells = JSON.parse(kestrel.read_notebook(notebook)).text; // "# %% cell 1 [code]\nprice = 5\n…"
-const changed = kestrel.edit_notebook(notebook, cells.replace("price = 5", "price = 6"));
+```ts
+const cost = kestrel.estimateCost("openai/gpt-6.2-sol", { input_tokens: 1_000, output_tokens: 500 });
+const check = kestrel.checkJson({ type: "object", required: ["title"] }, { title: "Hello" });
+const { text, pictures } = kestrel.readPdf(bytes); // Uint8Array
+const cells = kestrel.readNotebook(notebook).text; // "# %% cell 1 [code]\nprice = 5\n…"
+const changed = kestrel.editNotebook(cells.replace("price = 5", "price = 6"), notebook);
 ```
 
-`pictures` has each scanned page or plot as base64, with the line of `text` it belongs to.
+`pictures` has each scanned page or plot as base64, with the line of `text` it belongs to. The low-level `wasm-bindgen` exports (`init`, `initSync`, `WasmHarness`) remain exported from `@kestrel-code/wasm` and `@kestrel-code/wasm/raw` for backwards compatibility.
 
-The [demo on this site](../) is a whole coding agent made with it. [Its source](https://github.com/kunemi-group/kestrel/tree/main/examples/wasm-vite) is a good place to start.
+Where `@kestrel-code/wasm` fits across environments:
+
+1. **Browser IDEs & extensions** (`vscode.dev`, `github.dev`, Zed extensions) without requiring a local native binary.
+2. **Multi-tenant server-side sandboxing** (`@kestrel-code/wasm/sandbox` `KestrelPool`) with ~1 ms isolation, fuel/time/state ceilings, and LRU eviction.
+3. **Offline / privacy-first local agents** running over local PDFs, notebooks, and local models (Ollama / WebLLM) so sensitive files stay on-device.
+4. **Single-artifact polyglot SDKs** (planned WASI / Component Model target for Go, Python, Java, and .NET hosts).
+5. **Remote / Edge MCP servers & BM25 tool routers** (`@kestrel-code/wasm/edge` `createMcpEdgeHandler`) on Cloudflare Workers, Durable Objects, Deno Deploy, and Vercel Edge.
+6. **Interactive docs, prompt & eval playgrounds** running normalization, tool search, cost checks, and Code Mode scripts directly in the browser.
+7. **Mobile & hybrid WebView apps** (Capacitor, React Native WebView, Electron/Tauri) sharing one portable bundle.
+
+The [demo on this site](../) is a whole coding agent made with it. [Its source](https://github.com/kunemi-group/kestrel/tree/main/examples/wasm-vite) and the [`@kestrel-code/wasm` README](https://github.com/kunemi-group/kestrel/blob/main/crates/kestrel-wasm/README.md) are good places to start.
 
 ## GitHub Actions
 

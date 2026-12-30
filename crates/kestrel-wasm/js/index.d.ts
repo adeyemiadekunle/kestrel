@@ -106,6 +106,18 @@ export interface ToolDefinition {
   parameters: Record<string, unknown>;
 }
 
+export interface BoundToolDefinition extends ToolDefinition {
+  /** Optional default handler bound for `executeCode` / `executeStream`. */
+  handler?: ToolHandler;
+}
+
+export interface LoadSkillOptions {
+  fallbackName?: string;
+  headers?: Record<string, string>;
+  signal?: AbortSignal;
+  fetch?: typeof globalThis.fetch;
+}
+
 export interface ToolSearchHit {
   name: string;
   score: number;
@@ -310,10 +322,19 @@ export declare class Kestrel {
   inspectModel(spec: string): ModelInspection;
   estimateCost(spec: string, usage: TokenUsage): number;
 
-  registerTools(tools: ToolDefinition[]): number;
+  registerTools(tools: Array<ToolDefinition | BoundToolDefinition>): number;
+  addTool(tool: ToolDefinition | BoundToolDefinition, handler?: ToolHandler): number;
+  removeTool(name: string): boolean;
+  listTools(): ToolDefinition[];
+  getToolHandler(name: string): ToolHandler | undefined;
   searchTools(query: string, options?: number | { limit?: number }): ToolSearchHit[];
 
   registerSkill(markdown: string, fallbackName?: string): ParsedSkill;
+  registerSkills(
+    skills: Array<string | { markdown: string; fallbackName?: string }>,
+  ): ParsedSkill[];
+  removeSkill(name: string): boolean;
+  loadSkillFromUrl(url: string | URL, options?: LoadSkillOptions): Promise<ParsedSkill>;
   listSkills(): SkillSummary[];
   renderSkillsPromptIndex(): string;
   matchSkillTriggers(prompt: string, paths?: string[]): SkillSummary[];

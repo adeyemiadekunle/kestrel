@@ -1,7 +1,7 @@
 {
   "name": "@kestrel-code/wasm",
   "version": "0.13.0",
-  "description": "WebAssembly bindings for Kestrel — portable Code Mode VM, Okapi BM25 tool search, and universal LLM normalizer for browsers and Edge runtimes",
+  "description": "WebAssembly AI-agent runtime for Browsers, Edge Workers, Node, and multi-tenant sandboxes — Code Mode VM, Okapi BM25 tool search, external MCP tools, portable skills, and universal LLM normalizer",
   "license": "MIT",
   "type": "module",
   "sideEffects": false,
@@ -14,6 +14,21 @@
       "import": "./index.js",
       "default": "./index.js"
     },
+    "./mcp": {
+      "types": "./mcp.d.ts",
+      "import": "./mcp.js",
+      "default": "./mcp.js"
+    },
+    "./sandbox": {
+      "types": "./sandbox.d.ts",
+      "import": "./sandbox.js",
+      "default": "./sandbox.js"
+    },
+    "./edge": {
+      "types": "./edge.d.ts",
+      "import": "./edge.js",
+      "default": "./edge.js"
+    },
     "./raw": {
       "types": "./kestrel_wasm.d.ts",
       "import": "./kestrel_wasm.js",
@@ -24,6 +39,12 @@
   "files": [
     "index.js",
     "index.d.ts",
+    "mcp.js",
+    "mcp.d.ts",
+    "sandbox.js",
+    "sandbox.d.ts",
+    "edge.js",
+    "edge.d.ts",
     "kestrel_wasm.js",
     "kestrel_wasm.d.ts",
     "kestrel_wasm_bg.wasm",
@@ -40,7 +61,14 @@
     "wasm",
     "webassembly",
     "bm25",
-    "ai-agent"
+    "ai-agent",
+    "mcp",
+    "sandbox",
+    "edge",
+    "cloudflare-workers",
+    "skills",
+    "multi-tenant",
+    "typescript"
   ],
   "repository": {
     "type": "git",
