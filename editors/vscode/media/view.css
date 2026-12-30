@@ -134,13 +134,13 @@ body {
 .text { white-space: pre-wrap; }
 .note { color: var(--quiet); font-size: 0.92em; }
 
-button {
+:where(button) {
   padding: 5px 12px; border: 1px solid var(--vscode-button-border, transparent); border-radius: var(--k-radius-sm);
   color: var(--k-accent-ink); background: var(--k-accent);
   font-family: inherit; font-size: inherit; font-weight: 500; line-height: 1.35; text-align: left; cursor: pointer;
   transition: background var(--k-fast) var(--k-ease), border-color var(--k-fast) var(--k-ease), color var(--k-fast) var(--k-ease), transform var(--k-fast) var(--k-ease);
 }
-button:hover:not(:disabled) { background: var(--k-accent-hover); }
+:where(button:hover:not(:disabled)) { background: var(--k-accent-hover); }
 button.second {
   border-color: var(--line);
   color: var(--vscode-button-secondaryForeground, var(--vscode-foreground));
@@ -600,8 +600,11 @@ form { position: relative; padding: 0 var(--side) 10px; }
   color: var(--vscode-foreground); background: none; font: inherit; font-size: 0.9em; font-weight: 450;
   text-align: left; cursor: pointer;
 }
-.k-menu-item:hover,
-.k-menu-item[data-active="true"] { background: var(--hover); }
+.k-menu-item:hover:not(:disabled),
+.k-menu-item[data-active="true"] {
+  color: var(--vscode-foreground);
+  background: var(--hover);
+}
 .k-menu-item[aria-selected="true"] { font-weight: 550; }
 .k-menu-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .k-check { width: 13px; height: 13px; flex-shrink: 0; color: var(--k-accent); }
@@ -633,8 +636,8 @@ form { position: relative; padding: 0 var(--side) 10px; }
 .over {
   position: absolute; right: var(--side); bottom: calc(100% + 6px); left: var(--side); z-index: 5; overflow-y: auto;
   border: 1px solid var(--vscode-editorSuggestWidget-border, var(--line)); border-radius: var(--k-radius-md);
-  color: var(--vscode-editorSuggestWidget-foreground, inherit);
-  background: var(--vscode-editorSuggestWidget-background, var(--surface-elevated));
+  color: var(--vscode-editorSuggestWidget-foreground, var(--vscode-foreground));
+  background: var(--surface-elevated);
   box-shadow: var(--k-shadow-md);
 }
 #suggestions { max-height: 260px; padding: 4px; }
