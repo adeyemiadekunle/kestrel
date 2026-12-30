@@ -829,6 +829,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "kestrel-wasi"
+version = "0.13.0"
+dependencies = [
+ "anyhow",
+ "base64",
+ "kestrel-code-core",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "kestrel-wasm"
 version = "0.13.0"
 dependencies = [

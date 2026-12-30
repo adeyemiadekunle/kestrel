@@ -177,7 +177,7 @@ jobs:
           if-no-files-found: error
 
   build-wasm:
-    name: Build WebAssembly Bundle (@kestrel-code/wasm)
+    name: Build WebAssembly & WASI Bundles (@kestrel-code/wasm + kestrel-wasi)
     needs: check
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -187,7 +187,7 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
-          targets: wasm32-unknown-unknown
+          targets: wasm32-unknown-unknown, wasm32-wasip2, wasm32-wasip1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: release-wasm32
@@ -226,6 +226,18 @@ jobs:
           test "$SIZE" -le 3670016
           mkdir -p artifacts
           tar -C dist -czf "artifacts/kestrel-wasm-${RELEASE_TAG}.tar.gz" wasm-npm
+
+      - name: Build WASI Components (wasm32-wasip2 & wasm32-wasip1)
+        env:
+          RELEASE_TAG: ${{ steps.tag.outputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./scripts/build-wasi.sh dist/wasi wasm32-wasip2
+          ./scripts/build-wasi.sh dist/wasi-p1 wasm32-wasip1
+          mkdir -p artifacts
+          tar -C dist -czf "artifacts/kestrel-wasi-${RELEASE_TAG}.tar.gz" wasi
+          tar -C dist -czf "artifacts/kestrel-wasi-p1-${RELEASE_TAG}.tar.gz" wasi-p1
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
