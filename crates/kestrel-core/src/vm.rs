@@ -124,6 +124,16 @@ fn abort(msg: impl Into<String>) -> anyhow::Error {
     anyhow::Error::new(VmAbort(msg.into()))
 }
 
+/// Creates an uncatchable VM abort error that script `try/catch/finally` blocks cannot swallow.
+pub fn vm_abort(msg: impl Into<String>) -> anyhow::Error {
+    abort(msg)
+}
+
+/// Returns `true` if `err` is an uncatchable VM abort error.
+pub fn is_vm_abort(err: &anyhow::Error) -> bool {
+    err.is::<VmAbort>()
+}
+
 /// Syntactic nesting accepted by the recursive-descent parser, and evaluation depth accepted by
 /// the tree walker. Both recurse on the host stack, so exceeding it would abort the process.
 #[cfg(target_arch = "wasm32")]
@@ -3101,6 +3111,12 @@ impl<'a, H: VmHost> CodeModeVm<'a, H> {
         self.tool_calls += specs.len();
         let names: Vec<String> = specs.iter().map(|(name, _)| name.clone()).collect();
         let outputs = self.host.call_tools_parallel(specs);
+        if self.host.is_timed_out(self.limits.timeout) {
+            return Err(abort(format!(
+                "CodeMode VM timed out after {:?}",
+                self.limits.timeout
+            )));
+        }
         for (name, out) in names.iter().zip(&outputs) {
             self.note_result(name, out);
         }

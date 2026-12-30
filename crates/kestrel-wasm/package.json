@@ -5,11 +5,16 @@
   "license": "MIT",
   "type": "module",
   "sideEffects": false,
-  "main": "./kestrel_wasm.js",
-  "module": "./kestrel_wasm.js",
-  "types": "./kestrel_wasm.d.ts",
+  "main": "./index.js",
+  "module": "./index.js",
+  "types": "./index.d.ts",
   "exports": {
     ".": {
+      "types": "./index.d.ts",
+      "import": "./index.js",
+      "default": "./index.js"
+    },
+    "./raw": {
       "types": "./kestrel_wasm.d.ts",
       "import": "./kestrel_wasm.js",
       "default": "./kestrel_wasm.js"
@@ -17,6 +22,8 @@
     "./kestrel_wasm_bg.wasm": "./kestrel_wasm_bg.wasm"
   },
   "files": [
+    "index.js",
+    "index.d.ts",
     "kestrel_wasm.js",
     "kestrel_wasm.d.ts",
     "kestrel_wasm_bg.wasm",
