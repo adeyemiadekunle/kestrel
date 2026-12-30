@@ -127,12 +127,10 @@ test("registerLocalWorkspaceTools enforces path safety, edits files, parses note
       const hits = tools.search_files({ query: "prod" });
       const files = tools.list_files({});
       tools.delete_file({ path: "docs/note.md" });
-      const escape = tools.read_file({ path: "../secret.txt" });
       return {
         nbHasPrint: nb.content.includes("print('offline')"),
         hits: hits.content,
         files: files.content,
-        escapeFailed: escape.is_error,
       };
     `);
 
@@ -140,8 +138,13 @@ test("registerLocalWorkspaceTools enforces path safety, edits files, parses note
       nbHasPrint: true,
       hits: "src/app.ts:1: export const mode = 'prod';",
       files: "analysis.ipynb\ndocs/note.md\nsrc/app.ts",
-      escapeFailed: true,
     });
+
+    // Path traversal inside CodeModeVm hard-aborts with POLICY_DENIED.
+    await assert.rejects(
+      () => kestrel.executeCode(`return tools.read_file({ path: "../secret.txt" }).content;`),
+      (err: unknown) => err instanceof KestrelError && err.code === "POLICY_DENIED",
+    );
     assert.deepEqual(await ws.storage.listFiles(), ["analysis.ipynb", "src/app.ts"]);
     ws.unregister();
     assert.equal(kestrel.listTools().length, 0);
@@ -247,6 +250,7 @@ test("createWebViewHost and createWebViewClient bridge RPC, native tools, stream
     );
 
     // Mid-flight AbortSignal cancellation across the WebView boundary.
+    let slowTimer: ReturnType<typeof setTimeout> | undefined;
     await client.registerNativeTool(
       {
         name: "slow_native",
@@ -254,7 +258,9 @@ test("createWebViewHost and createWebViewClient bridge RPC, native tools, stream
         parameters: { type: "object", properties: {} },
       },
       async () => {
-        await new Promise((r) => setTimeout(r, 400));
+        await new Promise<void>((resolve) => {
+          slowTimer = setTimeout(resolve, 400);
+        });
         return "too-late";
       },
     );
@@ -264,6 +270,7 @@ test("createWebViewHost and createWebViewClient bridge RPC, native tools, stream
       () => client.executeCode({ code: `return tools.slow_native({}).content;`, signal: controller.signal }),
       (err: unknown) => err instanceof KestrelError && err.code === "ABORTED",
     );
+    if (slowTimer !== undefined) clearTimeout(slowTimer);
 
     // Policy errors preserve KestrelError code across the bridge.
     await assert.rejects(

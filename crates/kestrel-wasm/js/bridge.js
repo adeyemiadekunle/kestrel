@@ -381,8 +381,12 @@ export function createWebViewClient(transport, options = {}) {
           return handler(args ?? {}, { name });
         })
         .then(
-          (result) => send({ kind: "response", id: msg.id, result }),
-          (err) => send({ kind: "response", id: msg.id, error: serializeError(err) }),
+          (result) => {
+            if (!disposed) send({ kind: "response", id: msg.id, result });
+          },
+          (err) => {
+            if (!disposed) send({ kind: "response", id: msg.id, error: serializeError(err) });
+          },
         );
     }
   });
