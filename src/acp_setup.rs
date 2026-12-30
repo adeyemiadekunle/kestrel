@@ -389,7 +389,10 @@ mod tests {
         let saved: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
         assert_eq!(saved["buffer_font_size"], 14);
         assert_eq!(saved["agent_servers"]["Kestrel"]["type"], "custom");
-        assert_eq!(saved["agent_servers"]["Kestrel"]["command"], "/usr/local/bin/kestrel");
+        assert_eq!(
+            saved["agent_servers"]["Kestrel"]["command"],
+            "/usr/local/bin/kestrel"
+        );
         assert_eq!(saved["agent_servers"]["Kestrel"]["args"], json!(["acp"]));
 
         let st = status_at("Zed", &file);

@@ -216,7 +216,7 @@ kestrel acp install all          # configures both Zed and JetBrains
 kestrel acp status               # check configuration & binary path
 ```
 
-Or add Kestrel manually to the settings of your editor (see [editors/zed](editors/zed/README.md), [editors/jetbrains](editors/jetbrains/README.md), and [editors/acp-registry](editors/acp-registry/agent.json)):
+Or add Kestrel manually to the settings of your editor (see [editors/zed](https://github.com/kunemi-group/kestrel/tree/main/editors/zed), [editors/jetbrains](https://github.com/kunemi-group/kestrel/tree/main/editors/jetbrains), and [editors/acp-registry](https://github.com/kunemi-group/kestrel/tree/main/editors/acp-registry)):
 
 **Zed**, in `settings.json`:
 

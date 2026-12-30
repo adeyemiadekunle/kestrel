@@ -2255,7 +2255,11 @@ fn cmd_acp_action(action: &AcpAction) -> Result<()> {
         AcpAction::Uninstall { editor } => {
             for out in kestrel::acp_setup::uninstall(map_acp_editor(*editor))? {
                 if out.removed {
-                    println!("Removed Kestrel from {} ({})", out.editor, out.path.display());
+                    println!(
+                        "Removed Kestrel from {} ({})",
+                        out.editor,
+                        out.path.display()
+                    );
                 } else {
                     println!(
                         "Kestrel was not configured in {} ({})",
@@ -2270,7 +2274,11 @@ fn cmd_acp_action(action: &AcpAction) -> Result<()> {
             for st in kestrel::acp_setup::status()? {
                 if st.configured {
                     let cmd = st.command.as_deref().unwrap_or("<missing>");
-                    let state = if st.command_exists { "ok" } else { "binary not found" };
+                    let state = if st.command_exists {
+                        "ok"
+                    } else {
+                        "binary not found"
+                    };
                     let mcp = match st.use_idea_mcp {
                         Some(true) => ", idea_mcp=on",
                         Some(false) => ", idea_mcp=off",
