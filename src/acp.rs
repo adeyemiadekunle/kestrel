@@ -966,7 +966,11 @@ impl View {
             "_meta": { "kestrel": { "tool": call.name } },
         });
         if let Some(path) = self.path(&call) {
-            update["locations"] = json!([{ "path": path }]);
+            let mut loc = json!({ "path": path });
+            if let Some(line) = self.line(&call, &path) {
+                loc["line"] = json!(line);
+            }
+            update["locations"] = json!([loc]);
         }
         if let Some(content) = self.change(&call) {
             update["content"] = json!([content]);
@@ -1000,6 +1004,25 @@ impl View {
 
     fn path(&self, call: &ToolCall) -> Option<PathBuf> {
         Some(self.root.join(call.arguments["path"].as_str()?))
+    }
+
+    fn line(&self, call: &ToolCall, path: &Path) -> Option<u64> {
+        if let Some(start) = call.arguments.get("start_line").and_then(Value::as_u64) {
+            return (start > 0).then_some(start);
+        }
+        if call.name == "edit_file" {
+            let needle = call.arguments.get("old_string").and_then(Value::as_str)?;
+            if needle.is_empty() {
+                return None;
+            }
+            let inside = path.canonical().is_ok_and(|p| p.starts_with(&self.root));
+            if !inside {
+                return None;
+            }
+            let text = std::fs::read_to_string(path).ok()?;
+            return line_of_match(&text, needle);
+        }
+        None
     }
 
     /// The change that a call makes to a file, as far as the call says it.
@@ -1096,6 +1119,9 @@ impl EventSink for Sink<'_> {
                     name,
                     arguments,
                 } => {
+                    if name == "task_plan" {
+                        return;
+                    }
                     let call = ToolCall {
                         id: call_id.clone(),
                         name: name.clone(),
@@ -1506,6 +1532,12 @@ fn kind(tool: &str) -> &'static str {
     }
 }
 
+fn line_of_match(haystack: &str, needle: &str) -> Option<u64> {
+    let byte_idx = haystack.find(needle)?;
+    let line = haystack[..byte_idx].bytes().filter(|&b| b == b'\n').count() + 1;
+    Some(line as u64)
+}
+
 fn parse_step_prefix(text: &str) -> Option<(usize, usize, &str)> {
     let rest = text.strip_prefix('[')?;
     let (counts, after) = rest.split_once("] ")?;
@@ -1606,5 +1638,13 @@ mod tests {
         assert_eq!(parse_step_prefix("Which database?"), None);
         assert_eq!(parse_step_prefix("[1/1] Single"), None);
         assert_eq!(parse_step_prefix("[4/3] Out of range"), None);
+    }
+
+    #[test]
+    fn finds_one_based_line_for_acp_locations() {
+        let src = "fn a() {}\nfn b() {}\nfn c() {}\n";
+        assert_eq!(line_of_match(src, "fn a()"), Some(1));
+        assert_eq!(line_of_match(src, "fn c()"), Some(3));
+        assert_eq!(line_of_match(src, "missing"), None);
     }
 }
