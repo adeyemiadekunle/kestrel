@@ -985,8 +985,12 @@ impl View {
             "toolCallId": id,
             "status": if is_error { "failed" } else { "completed" },
         });
-        // A change stays in view.
-        if is_error || self.change(&call).is_none() {
+        // Keep edits showing their native diff, and hide bulky read/search dumps unless errored.
+        let hide_output = matches!(
+            call.name.as_str(),
+            "read_file" | "list_dir" | "glob_files" | "grep_search" | "repo_map"
+        );
+        if is_error || (!hide_output && self.change(&call).is_none()) {
             update["content"] = json!([block(preview, "")]);
         }
         self.update(update);
@@ -1056,6 +1060,10 @@ impl EventSink for Sink<'_> {
             } => {
                 let usage = self.usage.lock().unwrap().clone();
                 view.show_usage(&usage);
+                // `task_plan` emits a native ACP `plan` update on completion; skip duplicate card.
+                if name == "task_plan" {
+                    return;
+                }
                 let call = ToolCall {
                     id: id.clone(),
                     name: name.clone(),
@@ -1230,15 +1238,19 @@ impl ApprovalHandler for Approval {
             "content": [block(&question.text, "")],
         });
         let mut state = view.state.lock().unwrap();
-        let known = state.running.iter().rev();
-        let known = known
+        let known = state
+            .running
+            .iter()
+            .rev()
             .filter(|(_, _, call)| call.name == ASK_USER)
             .find(|(_, _, call)| call.arguments["question"] == json!(question.text))
             .map(|(_, id, _)| id.clone());
-        call["toolCallId"] = json!(known.unwrap_or_else(|| {
+        let is_own_card = known.is_none();
+        let tool_call_id = known.unwrap_or_else(|| {
             state.calls += 1;
             format!("call-{}", state.calls)
-        }));
+        });
+        call["toolCallId"] = json!(tool_call_id);
         drop(state);
         let options = question.options.iter().enumerate();
         let options = options.map(|(n, option)| {
@@ -1251,14 +1263,30 @@ impl ApprovalHandler for Approval {
         if takes_own_words {
             params["_meta"] = json!({ "kestrel": { "takesOwnWords": true } });
         }
-        let (chosen, words) = view.ask(params)?;
-        if takes_own_words && words.is_some() {
-            return words;
+        let answered = view.ask(params);
+        let reply = answered.and_then(|(chosen, words)| {
+            if takes_own_words && words.is_some() {
+                return words;
+            }
+            question
+                .options
+                .get(chosen?.parse::<usize>().ok()?)
+                .map(|opt| strip_recommended(opt).to_string())
+        });
+        // Multi-question steps and MCP questions own their own ACP card; close it with the Q&A.
+        if is_own_card {
+            let summary = match &reply {
+                Some(answer) => format!("Question: {}\nThe user answered: {answer}", question.text),
+                None => format!("Question: {}\nThe user gave no answer.", question.text),
+            };
+            view.update(json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": tool_call_id,
+                "status": "completed",
+                "content": [block(&summary, "")],
+            }));
         }
-        question
-            .options
-            .get(chosen?.parse::<usize>().ok()?)
-            .cloned()
+        reply
     }
 }
 
@@ -1459,6 +1487,19 @@ fn kind(tool: &str) -> &'static str {
     }
 }
 
+fn strip_recommended(option: &str) -> &str {
+    const PREFIX: &str = "(recommended)";
+    let trimmed = option.trim_start();
+    if trimmed
+        .get(..PREFIX.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(PREFIX))
+    {
+        trimmed[PREFIX.len()..].trim_start()
+    } else {
+        option
+    }
+}
+
 /// Text as it is, in an editor that shows Markdown.
 fn fenced(text: &str, language: &str) -> String {
     let runs = text.split(|c| c != '`').map(str::len);
@@ -1513,5 +1554,15 @@ mod tests {
     fn text_cannot_leave_its_block() {
         assert_eq!(fenced("a", ""), "```\na\n```");
         assert!(fenced("x ````\nrm", "").starts_with("`````\n"));
+    }
+
+    #[test]
+    fn strips_recommended_prefix_case_insensitively() {
+        assert_eq!(strip_recommended("(Recommended) Use SQLite"), "Use SQLite");
+        assert_eq!(
+            strip_recommended("(recommended)  Use Postgres"),
+            "Use Postgres"
+        );
+        assert_eq!(strip_recommended("Keep existing"), "Keep existing");
     }
 }

@@ -30,7 +30,7 @@ use anyhow::Result;
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, VecDeque};
-use std::io::Write;
+use std::io::{IsTerminal, Write};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -408,6 +408,7 @@ impl EventSink for SubagentSink {
 #[derive(Debug)]
 pub struct TerminalEventSink {
     pub show_thinking: bool,
+    compact: bool,
     style: status::Style,
     state: Mutex<TerminalPrintState>,
 }
@@ -416,6 +417,7 @@ impl TerminalEventSink {
     pub fn new(show_thinking: bool) -> Self {
         Self {
             show_thinking,
+            compact: std::io::stderr().is_terminal(),
             style: status::Style::for_stderr(),
             state: Mutex::new(TerminalPrintState::default()),
         }
@@ -439,6 +441,102 @@ impl Default for TerminalEventSink {
 struct TerminalPrintState {
     in_thinking: bool,
     in_text: bool,
+    batch_tools: usize,
+    batch_ms: u64,
+    batch_failed: usize,
+    batch_edits: Vec<String>,
+    batch_plan: Option<(usize, usize)>,
+    pending_edits: BTreeMap<String, String>,
+}
+
+impl TerminalPrintState {
+    fn flush_work_summary(&mut self) {
+        if let Some(line) = format_work_summary(
+            self.batch_tools,
+            self.batch_ms,
+            self.batch_failed,
+            &self.batch_edits,
+            self.batch_plan,
+        ) {
+            say_err!("\x1b[2m{line}\x1b[0m");
+        }
+        self.batch_tools = 0;
+        self.batch_ms = 0;
+        self.batch_failed = 0;
+        self.batch_edits.clear();
+        self.batch_plan = None;
+    }
+}
+
+fn format_work_duration(ms: u64) -> String {
+    if ms < 1_000 {
+        return format!("{ms}ms");
+    }
+    let secs = (ms + 500) / 1_000;
+    if secs < 60 {
+        format!("{secs}s")
+    } else {
+        let rem = secs % 60;
+        if rem == 0 {
+            format!("{}m", secs / 60)
+        } else {
+            format!("{}m {rem}s", secs / 60)
+        }
+    }
+}
+
+fn format_work_summary(
+    tools: usize,
+    ms: u64,
+    failed: usize,
+    edits: &[String],
+    plan: Option<(usize, usize)>,
+) -> Option<String> {
+    if tools == 0 && plan.is_none() {
+        return None;
+    }
+    let mut parts = Vec::new();
+    if tools > 0 {
+        if ms >= 100 {
+            parts.push(format!("Worked for {}", format_work_duration(ms)));
+        } else {
+            parts.push("Worked".to_string());
+        }
+    }
+    if let Some((done, total)) = plan {
+        parts.push(format!("{done}/{total} steps"));
+    }
+    if !edits.is_empty() {
+        let n = edits.len();
+        let word = if n == 1 { "file" } else { "files" };
+        parts.push(format!("{n} {word} changed"));
+    }
+    if failed > 0 {
+        parts.push(format!("{failed} failed"));
+    }
+    Some(parts.join(" · "))
+}
+
+fn plan_counts(args: &Value) -> Option<(usize, usize)> {
+    let steps = args.get("steps")?.as_array()?;
+    let mut total = 0usize;
+    let mut done = 0usize;
+    for step in steps {
+        let title = step
+            .get("title")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim();
+        if title.is_empty() {
+            continue;
+        }
+        total += 1;
+        let status = step.get("status").and_then(|v| v.as_str()).unwrap_or("");
+        if matches!(status, "done" | "completed" | "skipped") {
+            done += 1;
+        }
+    }
+    (total > 0).then_some((done, total))
 }
 
 /// Drops control characters (such as ESC) from model and tool text, so it cannot send commands to
@@ -488,6 +586,9 @@ impl EventSink for TerminalEventSink {
                     say_err!("\x1b[0m");
                     st.in_thinking = false;
                 }
+                if self.compact && !st.in_text {
+                    st.flush_work_summary();
+                }
                 if !st.in_text {
                     st.in_text = true;
                 }
@@ -511,7 +612,9 @@ impl EventSink for TerminalEventSink {
                 say_err!("\x1b[33m[fallback]\x1b[0m {reason}");
             }
             HarnessEvent::ToolCallRequested {
-                name, arguments, ..
+                id,
+                name,
+                arguments,
             } => {
                 if st.in_thinking {
                     say_err!("\x1b[0m");
@@ -520,6 +623,18 @@ impl EventSink for TerminalEventSink {
                 if st.in_text {
                     println!();
                     st.in_text = false;
+                }
+                if self.compact {
+                    if matches!(name.as_str(), "edit_file" | "write_file") {
+                        if let Some(path) = arguments.get("path").and_then(|v| v.as_str()) {
+                            st.pending_edits.insert(id.clone(), path.to_string());
+                        }
+                    } else if matches!(name.as_str(), "task_plan" | "exit_plan_mode") {
+                        if let Some(counts) = plan_counts(arguments) {
+                            st.batch_plan = Some(counts);
+                        }
+                    }
+                    return;
                 }
                 let args_str = arguments.to_string();
                 let preview: String = args_str.chars().take(100).collect();
@@ -530,12 +645,40 @@ impl EventSink for TerminalEventSink {
                 );
             }
             HarnessEvent::ToolCallCompleted {
+                id,
                 name,
                 is_error,
                 preview,
                 duration_ms,
                 ..
             } => {
+                if self.compact {
+                    let edited_path = st.pending_edits.remove(id);
+                    if !matches!(name.as_str(), "task_plan" | "exit_plan_mode") {
+                        st.batch_tools += 1;
+                        st.batch_ms = st.batch_ms.saturating_add(*duration_ms);
+                    }
+                    if *is_error {
+                        st.batch_failed += 1;
+                        let first_line = preview
+                            .lines()
+                            .next()
+                            .unwrap_or("")
+                            .chars()
+                            .take(120)
+                            .collect::<String>();
+                        say_err!(
+                            "\x1b[31m[err]\x1b[0m {}: {}",
+                            terminal_safe(name),
+                            terminal_safe(&first_line)
+                        );
+                    } else if let Some(path) = edited_path {
+                        if !st.batch_edits.contains(&path) {
+                            st.batch_edits.push(path);
+                        }
+                    }
+                    return;
+                }
                 let color = if *is_error { "\x1b[31m" } else { "\x1b[32m" };
                 let status = if *is_error { "err" } else { "ok" };
                 let first_line = preview
@@ -597,6 +740,9 @@ impl EventSink for TerminalEventSink {
             }
             HarnessEvent::TurnStopped => {
                 status::show(None, self.style);
+                if self.compact {
+                    st.flush_work_summary();
+                }
                 say_err!("\n\x1b[33m[stopped]\x1b[0m")
             }
             HarnessEvent::TurnFinished { steps, usage, .. } => {
@@ -609,6 +755,9 @@ impl EventSink for TerminalEventSink {
                     println!();
                     st.in_text = false;
                 }
+                if self.compact {
+                    st.flush_work_summary();
+                }
                 say_err!(
                     "\x1b[2m[done: {steps} step(s), tokens in={} out={} reasoning={}]\x1b[0m",
                     usage.input_tokens,
@@ -617,6 +766,9 @@ impl EventSink for TerminalEventSink {
                 );
             }
             HarnessEvent::Subagent { role, event, .. } => {
+                if self.compact {
+                    return;
+                }
                 if let Some(line) = event.summary() {
                     say_err!(
                         "  \x1b[2m[{}] {}\x1b[0m",
@@ -4859,6 +5011,36 @@ mod tests {
             harness.session.messages.len(),
             before_len,
             "/btw must not append to session history"
+        );
+    }
+
+    #[test]
+    fn formats_compact_cli_work_summary() {
+        assert_eq!(format_work_summary(0, 0, 0, &[], None), None);
+        assert_eq!(
+            format_work_summary(2, 1_400, 0, &[], None).as_deref(),
+            Some("Worked for 1s")
+        );
+        assert_eq!(
+            format_work_summary(
+                3,
+                65_000,
+                1,
+                &["src/acp.rs".to_string(), "src/agent.rs".to_string()],
+                Some((2, 4)),
+            )
+            .as_deref(),
+            Some("Worked for 1m 5s · 2/4 steps · 2 files changed · 1 failed")
+        );
+        assert_eq!(
+            plan_counts(&json!({
+                "steps": [
+                    { "title": "Inspect", "status": "done" },
+                    { "title": "Edit", "status": "in_progress" },
+                    { "title": "   ", "status": "done" }
+                ]
+            })),
+            Some((1, 2))
         );
     }
 }
