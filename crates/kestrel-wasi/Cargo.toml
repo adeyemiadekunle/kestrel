@@ -1,0 +1,25 @@
+[package]
+name = "kestrel-wasi"
+version = "0.13.0"
+edition = "2021"
+rust-version = "1.91"
+license = "MIT"
+repository = "https://github.com/kunemi-group/kestrel"
+description = "WASI Preview 2 / Component Model single-artifact runtime for embedding Kestrel in Go, Python, Java, .NET, and polyglot hosts"
+keywords = ["ai", "coding-agent", "llm", "wasi", "webassembly"]
+categories = ["wasm", "development-tools"]
+
+[lib]
+name = "kestrel_wasi"
+path = "src/lib.rs"
+
+[[bin]]
+name = "kestrel-wasi"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+base64 = "0.23"
+kestrel-core = { package = "kestrel-code-core", version = "0.13.0", path = "../kestrel-core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

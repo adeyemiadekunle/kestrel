@@ -3,6 +3,7 @@ members = [
     ".",
     "crates/kestrel-core",
     "crates/kestrel-wasm",
+    "crates/kestrel-wasi",
     "crates/kestrel-sdk",
 ]
 resolver = "2"
@@ -72,4 +73,7 @@ codegen-units = 1
 strip = "symbols"
 
 [profile.release.package.kestrel-wasm]
+opt-level = "z"
+
+[profile.release.package.kestrel-wasi]
 opt-level = "z"

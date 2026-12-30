@@ -648,6 +648,7 @@ Kestrel also reads what a project already has for Claude Code. It never changes 
 | Python | `pip install kestrel-code-sdk` | [README](https://github.com/kunemi-group/kestrel/blob/main/sdks/python/README.md) |
 | Rust | `cargo add kestrel-sdk` | [Documentation](https://docs.rs/kestrel-sdk) |
 | WebAssembly (Browser / Edge / Node / Mobile) | `npm install @kestrel-code/wasm` | [WASM SDK README](https://github.com/kunemi-group/kestrel/blob/main/crates/kestrel-wasm/README.md) · [Browser Demo](https://github.com/kunemi-group/kestrel/tree/main/examples/wasm-vite) |
+| WASI Component (Go / Python / Java / .NET) | `./scripts/build-wasi.sh` | [WASI README & Starters](https://github.com/kunemi-group/kestrel/tree/main/crates/kestrel-wasi) |
 | GitHub Actions | from version 0.10.0 on | [Review pull requests](https://kunemi-group.github.io/kestrel/code/#github-actions) |
 
 **Node.js / TypeScript (`@kestrel-code/sdk`):**
@@ -710,7 +711,8 @@ Kestrel is **100% open source under the [MIT License](https://github.com/kunemi-
 | `src/` | CLI, interactive TUI, agent harness loop, OS sandboxes (macOS/Linux/Windows), MCP client, ACP & JSON-RPC/HTTP server (`kestrel-code`) |
 | `crates/kestrel-core` | Portable zero-OS core: provider capabilities, request normalizers, BM25 tool search, Code Mode VM (`kestrel-code-core`) |
 | `crates/kestrel-sdk` | Embeddable headless Rust SDK (`kestrel-sdk`) |
-| `crates/kestrel-wasm` | WebAssembly bindings for browsers & Edge runtimes (`@kestrel-code/wasm`) |
+| `crates/kestrel-wasm` | WebAssembly SDK & adapters for browsers, Edge workers, Node sandboxes, WebViews, and browser IDEs (`@kestrel-code/wasm`) |
+| `crates/kestrel-wasi` | Single-artifact WASI Preview 2 / Component Model runtime + WIT contract & Go/Python/Java/.NET starters (`kestrel-wasi`) |
 | `sdks/node` & `sdks/python` | Official TypeScript/Node.js (`@kestrel-code/sdk`) and Python (`kestrel-code-sdk`) SDKs |
 | `editors/vscode` | VS Code extension speaking the Agent Client Protocol (`kestrel acp`) |
 | `examples/wasm-vite` | The Kestrel website and live in-browser WebAssembly demo |

@@ -29,13 +29,14 @@ else
       examples/wasm-vite/README.md) ;;
       examples/wasm-vite/*) wasm=true ;;
       crates/kestrel-wasm/*) lint=true unit=true integration=true wasm=true ;;
+      crates/kestrel-wasi/*) lint=true unit=true integration=true wasm=true ;;
       # No CI job reads these.
       CONTRIBUTING.md | LICENSE | Formula/* | scripts/update-formula.sh) ;;
       # Checked by tests/install_and_https.rs.
       kestrel.example.toml | scripts/install.sh) integration=true ;;
       # Run by the integration job, and by tests/github_action.rs.
       action.yml | scripts/action.sh) integration=true ;;
-      scripts/build-wasm-npm.sh) wasm=true ;;
+      scripts/build-wasm-npm.sh | scripts/build-wasi.sh) wasm=true ;;
       .github/workflows/release.yml | .github/workflows/cross-platform.yml | .github/workflows/pages.yml) ;;
       # The core crate, Cargo files, ci.yml, this script, and anything new.
       *) everything ;;
