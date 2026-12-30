@@ -71,3 +71,7 @@ To also enable cursor edit predictions using Kestrel's `suggestion_model`:
 - Native ACP plan checklist updates (no duplicate `task_plan` tool cards)
 - Multi-question `ask_user` prompts (`Question N/M: …`) and permission approvals
 - Model, permission mode, thinking level pickers, and slash commands (`/undo`, `/redo`, `/rewind`, `/fork`, `/compact`, `/review`, `/tokens`, `/export`)
+
+## Remote Edge MCP & WebAssembly Workflows in Zed
+
+Zed extensions compile to WebAssembly and Zed supports remote MCP context servers directly. You can pair Zed with a remote Edge MCP server powered by [`@kestrel-code/wasm/edge`](https://github.com/kunemi-group/kestrel/blob/main/crates/kestrel-wasm/README.md) (for BM25 tool discovery over large tool catalogs and sandboxed Code Mode execution on Cloudflare Workers / Deno Deploy), or use `kestrel-code-core` (`wasm32`) inside custom Zed WASM extensions.

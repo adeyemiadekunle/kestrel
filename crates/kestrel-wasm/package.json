@@ -39,6 +39,11 @@
       "import": "./bridge.js",
       "default": "./bridge.js"
     },
+    "./ide": {
+      "types": "./ide.d.ts",
+      "import": "./ide.js",
+      "default": "./ide.js"
+    },
     "./raw": {
       "types": "./kestrel_wasm.d.ts",
       "import": "./kestrel_wasm.js",
@@ -59,6 +64,8 @@
     "local.d.ts",
     "bridge.js",
     "bridge.d.ts",
+    "ide.js",
+    "ide.d.ts",
     "kestrel_wasm.js",
     "kestrel_wasm.d.ts",
     "kestrel_wasm_bg.wasm",
@@ -89,7 +96,10 @@
     "offline",
     "react-native",
     "capacitor",
-    "webview"
+    "webview",
+    "vscode",
+    "zed",
+    "browser-ide"
   ],
   "repository": {
     "type": "git",

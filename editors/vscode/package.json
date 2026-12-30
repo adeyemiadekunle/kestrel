@@ -17,20 +17,21 @@
   "bugs": { "url": "https://github.com/kunemi-group/kestrel/issues" },
   "engines": { "vscode": "^1.90.0" },
   "main": "./src/extension.js",
+  "browser": "./src/web.js",
   "activationEvents": ["onStartupFinished"],
-  "extensionKind": ["workspace"],
+  "extensionKind": ["workspace", "ui"],
   "capabilities": {
     "untrustedWorkspaces": {
       "supported": false,
       "description": "Kestrel changes files and runs commands in the project."
     },
     "virtualWorkspaces": {
-      "supported": false,
-      "description": "Kestrel needs the files on a disk."
+      "supported": true,
+      "description": "In VS Code for the Web (vscode.dev / github.dev), Kestrel runs via @kestrel-code/wasm over vscode.workspace.fs."
     }
   },
   "scripts": {
-    "test": "node --test test/chat.test.js"
+    "test": "node --test test/*.test.js"
   },
   "contributes": {
     "viewsContainers": {

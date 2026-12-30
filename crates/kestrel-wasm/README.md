@@ -358,11 +358,40 @@ await client.registerNativeTool(
 const report = await client.executeCode(`return tools.get_device_locale({}).content;`);
 ```
 
+## Browser IDEs & Extensions (`@kestrel-code/wasm/ide`)
+
+Mount any browser IDE virtual filesystem (`vscode.workspace.fs` on `vscode.dev` / `github.dev`, CodeSandbox, StackBlitz, Monaco, or Theia) as path-confined Kestrel tools with editor selection, diagnostics, and inline cursor suggestion helpers:
+
+```ts
+import * as vscode from "vscode";
+import { Kestrel } from "@kestrel-code/wasm";
+import { createVsCodeWebFs, registerBrowserIdeAdapter } from "@kestrel-code/wasm/ide";
+
+const kestrel = await Kestrel.create();
+const folder = vscode.workspace.workspaceFolders?.[0];
+if (folder) {
+  const fs = createVsCodeWebFs(
+    { fs: vscode.workspace.fs, joinPath: vscode.Uri.joinPath },
+    folder.uri,
+  );
+  const ide = registerBrowserIdeAdapter(kestrel, {
+    fs,
+    getSelection: () => {
+      const ed = vscode.window.activeTextEditor;
+      return ed ? { path: ed.document.uri.path, text: ed.document.getText(ed.selection) } : null;
+    },
+  });
+  const report = await kestrel.executeCode(`return tools.list_files({}).content;`);
+  console.log(report.return_value);
+  ide.unregister();
+}
+```
+
 ## Where `@kestrel-code/wasm` Runs (7 Target Environments)
 
 | # | Target Environment | How `@kestrel-code/wasm` Fits | Status |
 | --- | --- | --- | --- |
-| 1 | **Browser IDEs & Extensions (`vscode.dev`, `github.dev`, Zed)** | Run Kestrel tool search, normalization, XML streaming, and Code Mode without spawning a native binary. | Core ready · Web IDE adapters in Phase C |
+| 1 | **Browser IDEs & Extensions (`vscode.dev`, `github.dev`, Zed)** | Mount `vscode.workspace.fs` or any web IDE VFS via `@kestrel-code/wasm/ide` (`createVsCodeWebFs`, `registerBrowserIdeAdapter`) + VS Code Web entry (`editors/vscode/src/web.js`). | Ready (`@kestrel-code/wasm/ide`) |
 | 2 | **Multi-Tenant Server-Side Sandboxing** | Isolated per-tenant WASM sessions with fuel/timeout/state limits and LRU eviction via `@kestrel-code/wasm/sandbox`. | Ready (`KestrelPool`) |
 | 3 | **Zero-Server / Privacy-First Local Agents** | Offline client-side agents over local PDFs, Jupyter notebooks, OPFS workspaces, and Ollama / OpenAI-compatible / WebLLM via `@kestrel-code/wasm/local`. | Ready (`createLocalModelAdapter`, `registerLocalWorkspaceTools`) |
 | 4 | **Single-Artifact Polyglot SDKs (Go, Python, Java, .NET)** | Embed one WASI / Component Model artifact across non-JS hosts without native FFI builds. | Planned (`kestrel-wasi`, Phase D) |
@@ -377,7 +406,7 @@ const report = await client.executeCode(`return tools.get_device_locale({}).cont
 - **Models & Costs**: `listModels(provider?)`, `addCustomModel(alias, spec, options?)`, `inspectModel(spec)`, `estimateCost(spec, usage)`.
 - **Tools**: `registerTools(tools)`, `addTool(tool, handler?)`, `removeTool(name)`, `listTools()`, `getToolHandler(name)`, `searchTools(query, options?)`.
 - **Skills**: `registerSkill(markdown, fallbackName?)`, `registerSkills(list)`, `removeSkill(name)`, `loadSkillFromUrl(url, options?)`, `listSkills()`, `renderSkillsPromptIndex()`, `matchSkillTriggers(prompt, paths?)`, `searchSkills(query, options?)`.
-- **Adapters**: `@kestrel-code/wasm/mcp` (`McpHttpClient`, `connectMcpHttp`), `@kestrel-code/wasm/sandbox` (`KestrelPool`), `@kestrel-code/wasm/edge` (`createMcpEdgeHandler`), `@kestrel-code/wasm/local` (`createLocalModelAdapter`, `registerLocalWorkspaceTools`), `@kestrel-code/wasm/bridge` (`createWebViewHost`, `createWebViewClient`, `createMemoryBridgePair`).
+- **Adapters**: `@kestrel-code/wasm/mcp` (`McpHttpClient`, `connectMcpHttp`), `@kestrel-code/wasm/sandbox` (`KestrelPool`), `@kestrel-code/wasm/edge` (`createMcpEdgeHandler`), `@kestrel-code/wasm/local` (`createLocalModelAdapter`, `registerLocalWorkspaceTools`), `@kestrel-code/wasm/bridge` (`createWebViewHost`, `createWebViewClient`, `createMemoryBridgePair`), `@kestrel-code/wasm/ide` (`registerBrowserIdeAdapter`, `createVsCodeWebFs`).
 - **Normalization & Streaming**: `normalizeRequest(spec, request, options?)`, `extractXml(rawText, options?)`, `pushStreamChunk(chunk)`, `finishStream()`.
 - **Utilities & Documents**: `checkJson(schema, value)`, `exportMarkdown(title, messages)`, `suggestionRequest(cursor)`, `readSuggestion(cursor, answer)`, `readPdf(bytes)`, `readNotebook(notebookJson)`, `editNotebook(cells, notebookJson?)`.
 

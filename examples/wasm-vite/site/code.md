@@ -5,7 +5,7 @@ Kestrel can work inside your own programs: in a script, a service, an editor or 
 | [Node.js, TypeScript](#nodejs-and-typescript) | `npm install @kestrel-code/sdk` | Yes |
 | [Python](#python) | `pip install kestrel-code-sdk` | Yes |
 | [Rust](#rust) | `cargo add kestrel-sdk` | No |
-| [Browsers](#browsers-webassembly) | `npm install @kestrel-code/wasm` | No |
+| [WebAssembly (Browser / Edge / Node / Mobile)](#browsers-webassembly) | `npm install @kestrel-code/wasm` | No |
 | [GitHub Actions](#github-actions) | nothing | It gets it by itself |
 | [Anything else](#any-other-language) | nothing | Yes |
 
@@ -107,7 +107,52 @@ console.log(report.return_value);
 kestrel.dispose();
 ```
 
-Use `executeStream()` to observe `tool_call`, `tool_result`, `log`, `completed`, and `error` events live (with `AbortSignal` cancellation and concurrent `parallel([...])` tool batches). You can also add external skills at runtime with `registerSkill(markdown)` or `loadSkillFromUrl(url)`, connect remote HTTP MCP servers via `@kestrel-code/wasm/mcp` (`connectMcpHttp`), isolate untrusted tenant scripts in a server-side WASM pool via `@kestrel-code/wasm/sandbox` (`KestrelPool`), or deploy a remote Edge MCP server and BM25 tool router via `@kestrel-code/wasm/edge` (`createMcpEdgeHandler`).
+Use `executeStream()` to observe `tool_call`, `tool_result`, `log`, `completed`, and `error` events live (with `AbortSignal` cancellation and concurrent `parallel([...])` tool batches).
+
+### External tools, skills & remote MCP (`@kestrel-code/wasm/mcp`)
+
+Add external tools with bound async handlers (`addTool`, `removeTool`), external `SKILL.md` bundles (`registerSkill`, `loadSkillFromUrl`), or connect any Streamable HTTP MCP server so its tools are indexed for BM25 discovery and callable inside Code Mode:
+
+```ts
+import { Kestrel } from "@kestrel-code/wasm";
+import { connectMcpHttp } from "@kestrel-code/wasm/mcp";
+
+const kestrel = await Kestrel.create();
+await kestrel.loadSkillFromUrl("https://example.com/skills/security.md");
+const mcp = await connectMcpHttp(kestrel, "https://mcp.example.com/mcp", { prefix: "remote_" });
+
+const hits = kestrel.searchTools("create issue", { limit: 3 });
+const report = await kestrel.executeCode(`return tools.remote_list_issues({ limit: 5 }).content;`);
+mcp.disconnect();
+```
+
+### Multi-tenant sandboxes, Edge MCP, offline local agents, WebViews & Browser IDEs
+
+`@kestrel-code/wasm` ships zero-dependency subpath adapters for each target runtime:
+
+```ts
+// 1. Multi-tenant server-side sandboxing (Node / Edge)
+import { KestrelPool } from "@kestrel-code/wasm/sandbox";
+const pool = new KestrelPool({ maxSessions: 128, idleTtlMs: 300_000, limits: { maxSteps: 25_000 } });
+const out = await pool.executeForTenant("org_42", `return 6 * 7;`);
+
+// 2. Remote / Edge MCP server & BM25 router (Cloudflare Workers / Deno / Vercel Edge)
+import { createMcpEdgeHandler } from "@kestrel-code/wasm/edge";
+export default {
+  fetch: createMcpEdgeHandler({ exposeSearchTool: true, exposeCodeMode: true, cors: true, tools: [] }),
+};
+
+// 3. Privacy-first local Ollama / WebLLM + OPFS virtual workspace
+import { createLocalModelAdapter, registerLocalWorkspaceTools } from "@kestrel-code/wasm/local";
+await registerLocalWorkspaceTools(kestrel, { useOpfs: true });
+const ollama = createLocalModelAdapter({ provider: "ollama", model: "qwen2.5-coder:14b" });
+
+// 4. Mobile / hybrid WebView RPC bridge (React Native, Capacitor, Tauri)
+import { createWebViewHost, createWebViewClient } from "@kestrel-code/wasm/bridge";
+
+// 5. Browser IDEs (vscode.dev / github.dev / Monaco / CodeSandbox)
+import { createVsCodeWebFs, registerBrowserIdeAdapter } from "@kestrel-code/wasm/ide";
+```
 
 Built-in document, cost, validation, and suggestion helpers all return typed JavaScript objects:
 
@@ -123,7 +168,7 @@ const changed = kestrel.editNotebook(cells.replace("price = 5", "price = 6"), no
 
 Where `@kestrel-code/wasm` fits across environments:
 
-1. **Browser IDEs & extensions** (`vscode.dev`, `github.dev`, Zed extensions) without requiring a local native binary.
+1. **Browser IDEs & extensions** (`@kestrel-code/wasm/ide` `registerBrowserIdeAdapter` / `createVsCodeWebFs`, plus VS Code Web `editors/vscode/src/web.js` and Zed WASM/Edge MCP workflows) without requiring a local native binary.
 2. **Multi-tenant server-side sandboxing** (`@kestrel-code/wasm/sandbox` `KestrelPool`) with ~1 ms isolation, fuel/time/state ceilings, and LRU eviction.
 3. **Offline / privacy-first local agents** (`@kestrel-code/wasm/local` `createLocalModelAdapter` + `registerLocalWorkspaceTools`) running over OPFS files, PDFs, notebooks, and Ollama / LM Studio / WebLLM so sensitive files stay on-device.
 4. **Single-artifact polyglot SDKs** (planned WASI / Component Model target for Go, Python, Java, and .NET hosts).

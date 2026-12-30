@@ -159,3 +159,7 @@ print(client.prompt("Check diagnostics").reply)
 ```
 
 Set a spending limit when you start it: `kestrel --max-cost 2 serve --http 127.0.0.1:7788`. The model cannot ask questions over HTTP.
+
+## Pairing with WebAssembly frontends & remote Edge MCP
+
+If your Python backend serves a web UI, browser IDE, mobile WebView, or Edge worker that needs client-side Code Mode execution, BM25 tool search, PDF/notebook extraction, or remote MCP routing without running the native `kestrel` binary on the client, pair `kestrel-code-sdk` with [`@kestrel-code/wasm`](https://github.com/kunemi-group/kestrel/blob/main/crates/kestrel-wasm/README.md). Remote MCP servers hosted with `@kestrel-code/wasm/edge` can also be added directly to Kestrel's `.mcp.json` and invoked from Python sessions.

@@ -642,13 +642,27 @@ Kestrel also reads what a project already has for Claude Code. It never changes 
 
 ## Use it from your own programs
 
-| Language | Install | Guide |
+| Language / Runtime | Install | Guide |
 |---|---|---|
 | Node.js, TypeScript | `npm install @kestrel-code/sdk` | [README](https://github.com/kunemi-group/kestrel/blob/main/sdks/node/README.md) |
 | Python | `pip install kestrel-code-sdk` | [README](https://github.com/kunemi-group/kestrel/blob/main/sdks/python/README.md) |
 | Rust | `cargo add kestrel-sdk` | [Documentation](https://docs.rs/kestrel-sdk) |
-| Browsers (WebAssembly) | `npm install @kestrel-code/wasm` | [Example](https://github.com/kunemi-group/kestrel/tree/main/examples/wasm-vite) |
+| WebAssembly (Browser / Edge / Node / Mobile) | `npm install @kestrel-code/wasm` | [WASM SDK README](https://github.com/kunemi-group/kestrel/blob/main/crates/kestrel-wasm/README.md) · [Browser Demo](https://github.com/kunemi-group/kestrel/tree/main/examples/wasm-vite) |
 | GitHub Actions | from version 0.10.0 on | [Review pull requests](https://kunemi-group.github.io/kestrel/code/#github-actions) |
+
+**Node.js / TypeScript (`@kestrel-code/sdk`):**
+
+```ts
+import { KestrelClient } from "@kestrel-code/sdk";
+
+const client = await KestrelClient.connect({ workspace: ".", model: "gemini/gemini-4-neon" });
+for await (const event of client.streamPrompt("Fix the failing tests")) {
+  console.log(event);
+}
+await client.close();
+```
+
+**Python (`kestrel-code-sdk`):**
 
 ```python
 from kestrel_sdk import KestrelClient
@@ -658,7 +672,32 @@ with KestrelClient(workspace=".", model="gemini/gemini-4-neon") as client:
         print(event)
 ```
 
-The Node.js and Python packages need the `kestrel` program. Other programs can connect to `kestrel serve`, with `--mcp`, `--stdio` (JSON-RPC) or `--http 127.0.0.1:7788`. [All methods, events and addresses](https://kunemi-group.github.io/kestrel/api/)
+**WebAssembly — Browser, Edge Workers, Node sandboxes, Mobile WebViews (`@kestrel-code/wasm`, no CLI binary needed):**
+
+```ts
+import { Kestrel } from "@kestrel-code/wasm";
+
+const kestrel = await Kestrel.create();
+kestrel.addTool(
+  {
+    name: "fetch_doc",
+    description: "Fetch documentation by path",
+    parameters: { type: "object", properties: { path: { type: "string" } }, required: ["path"] },
+  },
+  async ({ path }) => (await fetch(`https://example.com${String(path)}`)).text(),
+);
+const report = await kestrel.executeCode({
+  code: `return tools.fetch_doc({ path: "/intro" }).content.slice(0, 120);`,
+  limits: { maxSteps: 50_000, timeoutMs: 10_000 },
+  policy: { allowTools: ["fetch_doc"] },
+});
+console.log(report.return_value);
+kestrel.dispose();
+```
+
+`@kestrel-code/wasm` also ships subpath adapters for remote HTTP MCP servers (`@kestrel-code/wasm/mcp`), multi-tenant server-side sandboxes (`@kestrel-code/wasm/sandbox`), Cloudflare/Deno/Vercel Edge MCP servers (`@kestrel-code/wasm/edge`), offline Ollama/WebLLM + OPFS workspaces (`@kestrel-code/wasm/local`), React Native/Capacitor/Tauri WebView RPC bridges (`@kestrel-code/wasm/bridge`), and browser IDEs like `vscode.dev` (`@kestrel-code/wasm/ide`).
+
+The Node.js (`@kestrel-code/sdk`) and Python (`kestrel-code-sdk`) packages need the `kestrel` program. Other programs can connect to `kestrel serve`, with `--mcp`, `--stdio` (JSON-RPC) or `--http 127.0.0.1:7788`. [All methods, events and addresses](https://kunemi-group.github.io/kestrel/api/)
 
 ## Open Source & Contributing
 

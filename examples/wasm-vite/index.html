@@ -407,15 +407,19 @@ let turn = kestrel.prompt("Fix the clippy warnings in src/")?;</code></pre>
           </div>
 
           <div id="code-wasm" class="surface-panel" role="tabpanel" hidden>
-            <pre><code>import init, { WasmHarness } from "@kestrel-code/wasm";
+            <pre><code>import { Kestrel } from "@kestrel-code/wasm";
 
-await init();
-const kestrel = new WasmHarness();
-const report = kestrel.execute_code(
-  `return tools.read_file({ path: "notes.txt" }).toUpperCase();`,
-  (name, args) =&gt; JSON.stringify(myVirtualTool(name, JSON.parse(args))),
-);</code></pre>
-            <p class="surface-note">Portable Code Mode VM, BM25 tool search, PDF/notebook readers, and cost estimators in WebAssembly. <a href="./code/#browsers-webassembly">WASM guide →</a></p>
+const kestrel = await Kestrel.create();
+kestrel.addTool(
+  { name: "read_file", description: "Read virtual file", parameters: { type: "object", properties: { path: { type: "string" } } } },
+  async ({ path }) =&gt; myVirtualFile(String(path)),
+);
+const report = await kestrel.executeCode({
+  code: `return tools.read_file({ path: "notes.txt" }).content.toUpperCase();`,
+  limits: { maxSteps: 50_000, timeoutMs: 10_000 },
+  policy: { allowTools: ["read_file"] },
+});</code></pre>
+            <p class="surface-note">Typed Code Mode VM with async tools, streaming, external MCP &amp; skills, multi-tenant sandboxes, Edge MCP servers, offline Ollama/OPFS, and WebView/IDE bridges. <a href="./code/#browsers-webassembly">WASM guide →</a></p>
           </div>
 
           <div id="code-action" class="surface-panel" role="tabpanel" hidden>
