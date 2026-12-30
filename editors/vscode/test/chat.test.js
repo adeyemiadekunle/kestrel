@@ -668,3 +668,25 @@ test("multi-question progress parsing and background tracking work cleanly", asy
   connection.emit("taskEnded", "sess-bg", "`pnpm dev` ended with exit code 0");
   assert.equal(chat.backgrounds[1].status, "completed");
 });
+
+test("reusable VS Code Select helpers group provider models and navigate by key", async () => {
+  const { moveByKey, normalizeSelectOptions } = await import("../media/select.js");
+
+  const opts = normalizeSelectOptions([
+    { value: "anthropic/claude-sonnet-4-6", name: "anthropic/claude-sonnet-4-6" },
+    { value: "openai/gpt-5.4", name: "openai/gpt-5.4" },
+    { value: "anthropic/claude-opus-4-6", name: "anthropic/claude-opus-4-6" },
+  ]);
+  assert.deepEqual(
+    opts.map(({ group, label }) => `${group}:${label}`),
+    ["anthropic:claude-sonnet-4-6", "anthropic:claude-opus-4-6", "openai:gpt-5.4"],
+  );
+
+  const labels = ["Ask first", "Edit files", "Read only"];
+  assert.equal(moveByKey(labels, 0, "ArrowDown"), 1);
+  assert.equal(moveByKey(labels, 0, "ArrowUp"), 2);
+  assert.equal(moveByKey(labels, 1, "Home"), 0);
+  assert.equal(moveByKey(labels, 0, "End"), 2);
+  assert.equal(moveByKey(labels, 0, "r"), 2);
+  assert.equal(moveByKey(labels, 0, "z"), null);
+});

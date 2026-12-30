@@ -1,5 +1,6 @@
 import { formatDuration, groupTurns, splitChoiceLabel, splitQuestionProgress } from "./format.js";
 import { codeBlock, make, markdown } from "./markdown.js";
+import { createSelect } from "./select.js";
 
 const editor = acquireVsCodeApi();
 const send = (type, more = {}) => editor.postMessage({ type, ...more });
@@ -804,19 +805,44 @@ function showState() {
 }
 
 function showContext() {
-  room.hidden = gauge.hidden = !state.context;
+  room.hidden = !state.context;
   if (!state.context) {
     openContext(false);
     return;
   }
   const { used, compactAt, parts } = state.context;
   const left = Math.max(0, compactAt - used);
-  const share = left / compactAt;
+  const share = Math.max(0, Math.min(1, left / compactAt));
   const all = parts.reduce((sum, { tokens }) => sum + tokens, 0) || 1;
   const largest = Math.max(1, ...parts.map(({ tokens }) => tokens));
   form.classList.toggle("little", share < LITTLE);
-  gauge.firstElementChild.style.width = `${share * 100}%`;
-  room.textContent = left ? `${Math.max(1, Math.floor(share * 100))}% left` : "Full";
+  if (gauge) {
+    gauge.hidden = true;
+    gauge.firstElementChild.style.width = `${share * 100}%`;
+  }
+  const ring = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  ring.setAttribute("viewBox", "0 0 16 16");
+  ring.setAttribute("class", "ctx-ring");
+  ring.setAttribute("aria-hidden", "true");
+  const r = 5.5;
+  const circ = 2 * Math.PI * r;
+  const track = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+  track.setAttribute("cx", "8");
+  track.setAttribute("cy", "8");
+  track.setAttribute("r", String(r));
+  track.setAttribute("class", "ctx-ring-track");
+  const fill = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+  fill.setAttribute("cx", "8");
+  fill.setAttribute("cy", "8");
+  fill.setAttribute("r", String(r));
+  fill.setAttribute("class", "ctx-ring-fill");
+  fill.setAttribute("stroke-dasharray", String(circ));
+  fill.setAttribute("stroke-dashoffset", String(circ * share));
+  ring.append(track, fill);
+  room.replaceChildren(
+    ring,
+    make("span", {}, left ? `${Math.max(1, Math.floor(share * 100))}% left` : "Full"),
+  );
   room.title = `${short.format(used)} of ${short.format(compactAt)} tokens used. Show what fills the context`;
   at("left").textContent = left ? `${short.format(left)} tokens left.` : "The context is full.";
   at("then").textContent = left
@@ -846,23 +872,14 @@ function openContext(opens) {
 }
 
 function option({ id, name, value, choices }) {
-  const change = (event) => send("option", { id, value: event.target.value });
-  const groups = new Map();
-  const all = [];
-  for (const { value: own, name: full, description } of choices) {
-    const [, company, shortName] = /^([^/\s]+)\/(\S+)$/.exec(full) ?? [];
-    const choice = make("option", { value: own, title: description }, shortName ?? full);
-    if (!company) {
-      all.push(choice);
-      continue;
-    }
-    if (!groups.has(company)) all.push(groups.set(company, make("optgroup", { label: company })).get(company));
-    groups.get(company).append(choice);
-  }
-  const select = make("select", { class: id, title: name, "aria-label": name, disabled: state.isBusy, onchange: change }, ...all);
-  select.value = value;
-  if (select.selectedOptions[0]) select.title = `${name}: ${choices.find((choice) => choice.value === value)?.name}`;
-  return select;
+  return createSelect({
+    id,
+    label: name,
+    value,
+    options: choices,
+    disabled: state.isBusy,
+    onChange: (next) => send("option", { id, value: next }),
+  });
 }
 
 function showAction() {
