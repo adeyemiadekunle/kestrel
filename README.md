@@ -207,7 +207,16 @@ In VS Code, a chat works in all folders of the window. Other editors can name mo
 
 **VS Code**, and editors made from it: from version 0.10.0 on, there is [an extension](https://github.com/kunemi-group/kestrel/tree/main/editors/vscode) with a chat beside your code. Download `kestrel-vscode-….vsix` from [the release](https://github.com/kunemi-group/kestrel/releases/latest), and choose **Install from VSIX…** in the menu of the Extensions view.
 
-`kestrel acp` works inside other editors that speak the [Agent Client Protocol](https://agentclientprotocol.com). Start `kestrel` once in a terminal first, to choose a model and save its key. Then add Kestrel to the settings of the editor.
+`kestrel acp` works inside other editors that speak the [Agent Client Protocol](https://agentclientprotocol.com). Start `kestrel` once in a terminal first, to choose a model and save its key. Then register Kestrel automatically with one command:
+
+```bash
+kestrel acp install zed          # updates Zed's settings.json
+kestrel acp install jetbrains    # updates ~/.jetbrains/acp.json (add --idea-mcp for IDE MCP tools)
+kestrel acp install all          # configures both Zed and JetBrains
+kestrel acp status               # check configuration & binary path
+```
+
+Or add Kestrel manually to the settings of your editor (see [editors/zed](editors/zed/README.md), [editors/jetbrains](editors/jetbrains/README.md), and [editors/acp-registry](editors/acp-registry/agent.json)):
 
 **Zed**, in `settings.json`:
 
@@ -224,7 +233,7 @@ In VS Code, a chat works in all folders of the window. Other editors can name mo
 ```json
 {
   "agent_servers": {
-    "Kestrel": { "command": "/full/path/to/kestrel", "args": ["acp"] }
+    "Kestrel": { "command": "/full/path/to/kestrel", "args": ["acp"], "use_idea_mcp": false }
   }
 }
 ```

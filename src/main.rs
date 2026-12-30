@@ -2,8 +2,8 @@ use anyhow::{Context, Result};
 use clap::Parser;
 use kestrel::agent::{AgentConfig, AgentHarness, JsonlEventSink, TerminalEventSink};
 use kestrel::cli::{
-    AuthAction, Cli, Commands, McpAction, MemoryAction, ModelAction, PluginAction, RulesAction,
-    SessionsAction, SkillAction, ToolAction, WorktreeAction,
+    AcpAction, AcpEditorArg, AuthAction, Cli, Commands, McpAction, MemoryAction, ModelAction,
+    PluginAction, RulesAction, SessionsAction, SkillAction, ToolAction, WorktreeAction,
 };
 use kestrel::config::{HarnessConfig, ModelProfile, NO_MODEL};
 use kestrel::file_rules::{FileAccess, FileRule};
@@ -68,7 +68,10 @@ fn main() -> Result<()> {
         }
         _ => {}
     }
-    if matches!(cli.command, Some(Commands::Acp { .. })) {
+    if let Some(Commands::Acp { action, .. }) = &cli.command {
+        if let Some(act) = action {
+            return cmd_acp_action(act);
+        }
         let input = std::io::stdin().lock();
         return kestrel::acp::serve(
             input,
@@ -2215,4 +2218,74 @@ fn open_for_editor(
         eprintln!("note: {note}");
     }
     Ok((harness, config))
+}
+
+fn map_acp_editor(arg: AcpEditorArg) -> kestrel::acp_setup::EditorTarget {
+    match arg {
+        AcpEditorArg::Zed => kestrel::acp_setup::EditorTarget::Zed,
+        AcpEditorArg::Jetbrains => kestrel::acp_setup::EditorTarget::JetBrains,
+        AcpEditorArg::All => kestrel::acp_setup::EditorTarget::All,
+    }
+}
+
+fn cmd_acp_action(action: &AcpAction) -> Result<()> {
+    match action {
+        AcpAction::Install {
+            editor,
+            command,
+            idea_mcp,
+        } => {
+            let opts = kestrel::acp_setup::InstallOptions {
+                command: command.clone(),
+                use_idea_mcp: *idea_mcp,
+            };
+            for out in kestrel::acp_setup::install(map_acp_editor(*editor), &opts)? {
+                println!(
+                    "Configured {} -> {} (command: {})",
+                    out.editor,
+                    out.path.display(),
+                    out.command
+                );
+                if let Some(note) = out.note {
+                    println!("  {note}");
+                }
+            }
+            Ok(())
+        }
+        AcpAction::Uninstall { editor } => {
+            for out in kestrel::acp_setup::uninstall(map_acp_editor(*editor))? {
+                if out.removed {
+                    println!("Removed Kestrel from {} ({})", out.editor, out.path.display());
+                } else {
+                    println!(
+                        "Kestrel was not configured in {} ({})",
+                        out.editor,
+                        out.path.display()
+                    );
+                }
+            }
+            Ok(())
+        }
+        AcpAction::Status => {
+            for st in kestrel::acp_setup::status()? {
+                if st.configured {
+                    let cmd = st.command.as_deref().unwrap_or("<missing>");
+                    let state = if st.command_exists { "ok" } else { "binary not found" };
+                    let mcp = match st.use_idea_mcp {
+                        Some(true) => ", idea_mcp=on",
+                        Some(false) => ", idea_mcp=off",
+                        None => "",
+                    };
+                    println!(
+                        "{}: configured ({state}{mcp})\n  config:  {}\n  command: {cmd}",
+                        st.editor,
+                        st.path.display()
+                    );
+                } else {
+                    println!("{}: not configured ({})", st.editor, st.path.display());
+                }
+            }
+            Ok(())
+        }
+    }
 }
