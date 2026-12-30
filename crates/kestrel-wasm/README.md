@@ -312,17 +312,63 @@ const handler = createMcpEdgeHandler({
 export default { fetch: handler };
 ```
 
+## Privacy-First Offline / Local Agents (`@kestrel-code/wasm/local`)
+
+Run a zero-cloud coding or document agent over local Ollama, LM Studio / llama.cpp, or in-browser WebLLM models plus an OPFS (Origin Private File System) virtual workspace with automatic `.pdf` and `.ipynb` reading:
+
+```ts
+import { Kestrel } from "@kestrel-code/wasm";
+import { createLocalModelAdapter, registerLocalWorkspaceTools } from "@kestrel-code/wasm/local";
+
+const kestrel = await Kestrel.create();
+await registerLocalWorkspaceTools(kestrel, { useOpfs: true, opfsSubdir: "project" });
+
+const localModel = createLocalModelAdapter({
+  provider: "ollama", // or "openai-compatible" or "webllm"
+  model: "qwen2.5-coder:14b",
+});
+
+const reply = await localModel.chat([{ role: "user", content: "Summarize notes.pdf" }], {
+  tools: kestrel.listTools(),
+});
+```
+
+## Mobile & Hybrid WebView Bridge (`@kestrel-code/wasm/bridge`)
+
+Expose Kestrel WASM across a WebView or Web Worker `postMessage` boundary (React Native WebView, Capacitor, Electron, Tauri) and let native mobile/desktop plugins register native tools callable from Code Mode scripts:
+
+```ts
+import { Kestrel } from "@kestrel-code/wasm";
+import { createWebViewHost, createWebViewClient } from "@kestrel-code/wasm/bridge";
+
+// Inside WebView / Worker:
+const kestrel = await Kestrel.create();
+const host = createWebViewHost(kestrel, webViewTransport, { serializeJson: true });
+
+// In React Native / Capacitor / Tauri host:
+const client = createWebViewClient(nativeTransport, { serializeJson: true });
+await client.registerNativeTool(
+  {
+    name: "get_device_locale",
+    description: "Read native OS locale",
+    parameters: { type: "object", properties: {} },
+  },
+  async () => "en-GB",
+);
+const report = await client.executeCode(`return tools.get_device_locale({}).content;`);
+```
+
 ## Where `@kestrel-code/wasm` Runs (7 Target Environments)
 
 | # | Target Environment | How `@kestrel-code/wasm` Fits | Status |
 | --- | --- | --- | --- |
 | 1 | **Browser IDEs & Extensions (`vscode.dev`, `github.dev`, Zed)** | Run Kestrel tool search, normalization, XML streaming, and Code Mode without spawning a native binary. | Core ready · Web IDE adapters in Phase C |
 | 2 | **Multi-Tenant Server-Side Sandboxing** | Isolated per-tenant WASM sessions with fuel/timeout/state limits and LRU eviction via `@kestrel-code/wasm/sandbox`. | Ready (`KestrelPool`) |
-| 3 | **Zero-Server / Privacy-First Local Agents** | Offline client-side agents over local PDFs, Jupyter notebooks, OPFS files, and Ollama / WebLLM. | Core ready · Local/OPFS adapter in Phase B |
+| 3 | **Zero-Server / Privacy-First Local Agents** | Offline client-side agents over local PDFs, Jupyter notebooks, OPFS workspaces, and Ollama / OpenAI-compatible / WebLLM via `@kestrel-code/wasm/local`. | Ready (`createLocalModelAdapter`, `registerLocalWorkspaceTools`) |
 | 4 | **Single-Artifact Polyglot SDKs (Go, Python, Java, .NET)** | Embed one WASI / Component Model artifact across non-JS hosts without native FFI builds. | Planned (`kestrel-wasi`, Phase D) |
 | 5 | **Remote / Edge MCP Servers & Tool Routers** | Web Standard MCP server + BM25 tool router for Cloudflare Workers, Durable Objects, Deno, and Vercel Edge via `@kestrel-code/wasm/edge`. | Ready (`createMcpEdgeHandler`) |
 | 6 | **Interactive Docs, Prompt & Eval Playgrounds** | Live browser playgrounds for tool routing, model normalization, cost calculation, and sandboxed script replays. | Ready (`@kestrel-code/wasm`) |
-| 7 | **Mobile & Hybrid Apps (Capacitor, React Native, Tauri WebView)** | Portable agent runtime inside mobile/desktop WebViews without per-platform native bridges. | Core ready · WebView RPC bridge in Phase B |
+| 7 | **Mobile & Hybrid Apps (Capacitor, React Native, Tauri WebView)** | Portable WebView / Worker JSON-RPC bridge with native tool callbacks & streaming via `@kestrel-code/wasm/bridge`. | Ready (`createWebViewHost`, `createWebViewClient`) |
 
 ## Full API Overview
 
@@ -331,7 +377,7 @@ export default { fetch: handler };
 - **Models & Costs**: `listModels(provider?)`, `addCustomModel(alias, spec, options?)`, `inspectModel(spec)`, `estimateCost(spec, usage)`.
 - **Tools**: `registerTools(tools)`, `addTool(tool, handler?)`, `removeTool(name)`, `listTools()`, `getToolHandler(name)`, `searchTools(query, options?)`.
 - **Skills**: `registerSkill(markdown, fallbackName?)`, `registerSkills(list)`, `removeSkill(name)`, `loadSkillFromUrl(url, options?)`, `listSkills()`, `renderSkillsPromptIndex()`, `matchSkillTriggers(prompt, paths?)`, `searchSkills(query, options?)`.
-- **Adapters**: `@kestrel-code/wasm/mcp` (`McpHttpClient`, `connectMcpHttp`), `@kestrel-code/wasm/sandbox` (`KestrelPool`), `@kestrel-code/wasm/edge` (`createMcpEdgeHandler`).
+- **Adapters**: `@kestrel-code/wasm/mcp` (`McpHttpClient`, `connectMcpHttp`), `@kestrel-code/wasm/sandbox` (`KestrelPool`), `@kestrel-code/wasm/edge` (`createMcpEdgeHandler`), `@kestrel-code/wasm/local` (`createLocalModelAdapter`, `registerLocalWorkspaceTools`), `@kestrel-code/wasm/bridge` (`createWebViewHost`, `createWebViewClient`, `createMemoryBridgePair`).
 - **Normalization & Streaming**: `normalizeRequest(spec, request, options?)`, `extractXml(rawText, options?)`, `pushStreamChunk(chunk)`, `finishStream()`.
 - **Utilities & Documents**: `checkJson(schema, value)`, `exportMarkdown(title, messages)`, `suggestionRequest(cursor)`, `readSuggestion(cursor, answer)`, `readPdf(bytes)`, `readNotebook(notebookJson)`, `editNotebook(cells, notebookJson?)`.
 

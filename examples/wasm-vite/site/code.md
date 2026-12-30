@@ -125,11 +125,11 @@ Where `@kestrel-code/wasm` fits across environments:
 
 1. **Browser IDEs & extensions** (`vscode.dev`, `github.dev`, Zed extensions) without requiring a local native binary.
 2. **Multi-tenant server-side sandboxing** (`@kestrel-code/wasm/sandbox` `KestrelPool`) with ~1 ms isolation, fuel/time/state ceilings, and LRU eviction.
-3. **Offline / privacy-first local agents** running over local PDFs, notebooks, and local models (Ollama / WebLLM) so sensitive files stay on-device.
+3. **Offline / privacy-first local agents** (`@kestrel-code/wasm/local` `createLocalModelAdapter` + `registerLocalWorkspaceTools`) running over OPFS files, PDFs, notebooks, and Ollama / LM Studio / WebLLM so sensitive files stay on-device.
 4. **Single-artifact polyglot SDKs** (planned WASI / Component Model target for Go, Python, Java, and .NET hosts).
 5. **Remote / Edge MCP servers & BM25 tool routers** (`@kestrel-code/wasm/edge` `createMcpEdgeHandler`) on Cloudflare Workers, Durable Objects, Deno Deploy, and Vercel Edge.
 6. **Interactive docs, prompt & eval playgrounds** running normalization, tool search, cost checks, and Code Mode scripts directly in the browser.
-7. **Mobile & hybrid WebView apps** (Capacitor, React Native WebView, Electron/Tauri) sharing one portable bundle.
+7. **Mobile & hybrid WebView apps** (`@kestrel-code/wasm/bridge` `createWebViewHost` / `createWebViewClient`) for Capacitor, React Native WebView, Electron, and Tauri with bidirectional native tool RPC and streaming.
 
 The [demo on this site](../) is a whole coding agent made with it. [Its source](https://github.com/kunemi-group/kestrel/tree/main/examples/wasm-vite) and the [`@kestrel-code/wasm` README](https://github.com/kunemi-group/kestrel/blob/main/crates/kestrel-wasm/README.md) are good places to start.
 

@@ -29,6 +29,16 @@
       "import": "./edge.js",
       "default": "./edge.js"
     },
+    "./local": {
+      "types": "./local.d.ts",
+      "import": "./local.js",
+      "default": "./local.js"
+    },
+    "./bridge": {
+      "types": "./bridge.d.ts",
+      "import": "./bridge.js",
+      "default": "./bridge.js"
+    },
     "./raw": {
       "types": "./kestrel_wasm.d.ts",
       "import": "./kestrel_wasm.js",
@@ -45,6 +55,10 @@
     "sandbox.d.ts",
     "edge.js",
     "edge.d.ts",
+    "local.js",
+    "local.d.ts",
+    "bridge.js",
+    "bridge.d.ts",
     "kestrel_wasm.js",
     "kestrel_wasm.d.ts",
     "kestrel_wasm_bg.wasm",
@@ -68,7 +82,14 @@
     "cloudflare-workers",
     "skills",
     "multi-tenant",
-    "typescript"
+    "typescript",
+    "ollama",
+    "webllm",
+    "opfs",
+    "offline",
+    "react-native",
+    "capacitor",
+    "webview"
   ],
   "repository": {
     "type": "git",

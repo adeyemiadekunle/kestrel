@@ -1,0 +1,282 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { test } from "node:test";
+import { Kestrel, KestrelError, type ExecuteStreamEvent } from "@kestrel-code/wasm";
+import {
+  createMemoryBridgePair,
+  createWebViewClient,
+  createWebViewHost,
+} from "@kestrel-code/wasm/bridge";
+import {
+  createLocalModelAdapter,
+  normalizeSafePath,
+  registerLocalWorkspaceTools,
+  type OpfsDirectoryHandleLike,
+} from "@kestrel-code/wasm/local";
+
+const wasmBytes = readFileSync(
+  createRequire(import.meta.url).resolve("@kestrel-code/wasm/kestrel_wasm_bg.wasm"),
+);
+
+function streamResponse(chunks: string[], contentType = "text/plain"): Response {
+  const encoder = new TextEncoder();
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (const chunk of chunks) controller.enqueue(encoder.encode(chunk));
+      controller.close();
+    },
+  });
+  return new Response(body, { status: 200, headers: { "content-type": contentType } });
+}
+
+test("createLocalModelAdapter streams Ollama NDJSON, OpenAI-compatible SSE, and WebLLM", async () => {
+  const ollama = createLocalModelAdapter({
+    provider: "ollama",
+    model: "qwen2.5-coder:14b",
+    fetch: async () =>
+      streamResponse(
+        [
+          `${JSON.stringify({ message: { thinking: "check ", content: "" }, done: false })}\n`,
+          `${JSON.stringify({ message: { content: "Hello " }, done: false })}\n`,
+          `${JSON.stringify({
+            message: {
+              content: "local",
+              tool_calls: [{ id: "tc1", function: { name: "read_file", arguments: { path: "a.txt" } } }],
+            },
+            done: true,
+            prompt_eval_count: 12,
+            eval_count: 8,
+          })}\n`,
+        ],
+        "application/x-ndjson",
+      ),
+  });
+
+  const ollamaRes = await ollama.chat([{ role: "user", content: "Hi" }]);
+  assert.equal(ollamaRes.thinking, "check ");
+  assert.equal(ollamaRes.content, "Hello local");
+  assert.equal(ollamaRes.toolCalls[0]?.name, "read_file");
+  assert.deepEqual(ollamaRes.toolCalls[0]?.arguments, { path: "a.txt" });
+  assert.deepEqual(ollamaRes.usage, { input_tokens: 12, output_tokens: 8 });
+
+  const lmStudio = createLocalModelAdapter({
+    provider: "openai-compatible",
+    model: "local-coder",
+    fetch: async () =>
+      streamResponse(
+        [
+          `data: ${JSON.stringify({ choices: [{ delta: { reasoning_content: "hmm" } }] })}\n\n`,
+          `data: ${JSON.stringify({ choices: [{ delta: { content: "Done", tool_calls: [{ index: 0, id: "c1", function: { name: "list_files", arguments: "{\"prefix\":" } }] } }] })}\n\n`,
+          `data: ${JSON.stringify({ choices: [{ delta: { tool_calls: [{ index: 0, function: { arguments: "\"src\"}" } }] } }], usage: { prompt_tokens: 5, completion_tokens: 3 } })}\n\n`,
+          "data: [DONE]\n\n",
+        ],
+        "text/event-stream",
+      ),
+  });
+
+  const lmRes = await lmStudio.chat([{ role: "user", content: "List src" }]);
+  assert.equal(lmRes.thinking, "hmm");
+  assert.equal(lmRes.content, "Done");
+  assert.equal(lmRes.toolCalls[0]?.name, "list_files");
+  assert.deepEqual(lmRes.toolCalls[0]?.arguments, { prefix: "src" });
+  assert.deepEqual(lmRes.usage, { input_tokens: 5, output_tokens: 3 });
+
+  const webllm = createLocalModelAdapter({
+    provider: "webllm",
+    model: "Qwen2.5-Coder-3B-Instruct-q4f16_1-MLC",
+    engine: {
+      chat: {
+        completions: {
+          create: async () => ({
+            async *[Symbol.asyncIterator]() {
+              yield { choices: [{ delta: { content: "Zero " } }] };
+              yield { choices: [{ delta: { content: "cloud!" } }], usage: { prompt_tokens: 4, completion_tokens: 2 } };
+            },
+          }),
+        },
+      },
+    },
+  });
+
+  const webRes = await webllm.chat([{ role: "user", content: "Ping" }]);
+  assert.equal(webRes.content, "Zero cloud!");
+  assert.deepEqual(webRes.usage, { input_tokens: 4, output_tokens: 2 });
+});
+
+test("registerLocalWorkspaceTools enforces path safety, edits files, parses notebooks, and mounts OPFS", async () => {
+  assert.throws(
+    () => normalizeSafePath("../etc/passwd"),
+    (err: unknown) => err instanceof KestrelError && err.code === "POLICY_DENIED",
+  );
+
+  const kestrel = await Kestrel.create({ wasm: wasmBytes });
+  try {
+    const sampleNotebook = kestrel.editNotebook("# %% cell [code]\nprint('offline')\n");
+    const ws = await registerLocalWorkspaceTools(kestrel, {
+      initialFiles: {
+        "src/app.ts": "export const mode = 'draft';\n",
+        "analysis.ipynb": sampleNotebook,
+      },
+    });
+
+    const report = await kestrel.executeCode(`
+      const nb = tools.read_file({ path: "analysis.ipynb" });
+      tools.edit_file({ path: "src/app.ts", find: "draft", replace: "prod" });
+      tools.write_file({ path: "docs/note.md", content: "hello offline" });
+      const hits = tools.search_files({ query: "prod" });
+      const files = tools.list_files({});
+      tools.delete_file({ path: "docs/note.md" });
+      const escape = tools.read_file({ path: "../secret.txt" });
+      return {
+        nbHasPrint: nb.content.includes("print('offline')"),
+        hits: hits.content,
+        files: files.content,
+        escapeFailed: escape.is_error,
+      };
+    `);
+
+    assert.deepEqual(report.return_value, {
+      nbHasPrint: true,
+      hits: "src/app.ts:1: export const mode = 'prod';",
+      files: "analysis.ipynb\ndocs/note.md\nsrc/app.ts",
+      escapeFailed: true,
+    });
+    assert.deepEqual(await ws.storage.listFiles(), ["analysis.ipynb", "src/app.ts"]);
+    ws.unregister();
+    assert.equal(kestrel.listTools().length, 0);
+
+    // Mock OPFS FileSystemDirectoryHandle round-trip.
+    const makeMockDir = (): OpfsDirectoryHandleLike => {
+      const files = new Map<string, Uint8Array>();
+      const dirs = new Map<string, OpfsDirectoryHandleLike>();
+      const dir: OpfsDirectoryHandleLike = {
+        async getDirectoryHandle(name, opts) {
+          let sub = dirs.get(name);
+          if (!sub) {
+            if (!opts?.create) throw new Error(`Missing dir: ${name}`);
+            sub = makeMockDir();
+            dirs.set(name, sub);
+          }
+          return sub;
+        },
+        async getFileHandle(name, opts) {
+          if (!files.has(name) && !opts?.create) throw new Error(`Missing file: ${name}`);
+          if (!files.has(name)) files.set(name, new Uint8Array());
+          return {
+            async getFile() {
+              const bytes = files.get(name) ?? new Uint8Array();
+              return { async arrayBuffer() { return bytes.slice().buffer; } };
+            },
+            async createWritable() {
+              return {
+                async write(data) { files.set(name, new Uint8Array(data)); },
+                async close() {},
+              };
+            },
+          };
+        },
+        async removeEntry(name) {
+          files.delete(name);
+          dirs.delete(name);
+        },
+        async *entries() {
+          for (const name of files.keys()) yield [name, { kind: "file" }];
+          for (const [name, sub] of dirs.entries()) yield [name, { kind: "directory", ...sub }];
+        },
+      };
+      return dir;
+    };
+
+    const opfsWs = await registerLocalWorkspaceTools(kestrel, {
+      directoryHandle: makeMockDir(),
+      readOnly: false,
+    });
+    await opfsWs.storage.writeFile("nested/hello.txt", "opfs-ok");
+    assert.equal(await opfsWs.storage.readText("nested/hello.txt"), "opfs-ok");
+    assert.deepEqual(await opfsWs.storage.listFiles(), ["nested/hello.txt"]);
+    opfsWs.unregister();
+  } finally {
+    kestrel.dispose();
+  }
+});
+
+test("createWebViewHost and createWebViewClient bridge RPC, native tools, streaming, and cancellation", async () => {
+  const kestrel = await Kestrel.create({ wasm: wasmBytes });
+  const { hostTransport, clientTransport } = createMemoryBridgePair();
+  // Use React Native string-serialized mode (`serializeJson: true`) to test the strictest path.
+  const host = createWebViewHost(kestrel, hostTransport, { serializeJson: true });
+  const client = createWebViewClient(clientTransport, { serializeJson: true });
+
+  try {
+    const models = await client.listModels("gemini");
+    assert.ok(models.length > 0);
+
+    await client.registerNativeTool(
+      {
+        name: "device_locale",
+        description: "Get the mobile device locale from native OS",
+        parameters: { type: "object", properties: {} },
+      },
+      async () => "en-NG",
+    );
+
+    const hits = await client.searchTools("mobile device locale", { limit: 2 });
+    assert.equal(hits[0]?.name, "device_locale");
+
+    const rep = await client.executeCode(`
+      const loc = tools.device_locale({});
+      state.locale = loc.content;
+      return loc.content;
+    `);
+    assert.equal(rep.return_value, "en-NG");
+    assert.deepEqual(await client.getState(), { locale: "en-NG" });
+
+    // Stream events across the WebView boundary.
+    const streamed: ExecuteStreamEvent[] = [];
+    for await (const ev of client.executeStream(`
+      const loc = tools.device_locale({});
+      console.log("loc:" + loc.content);
+      return loc.content;
+    `)) {
+      streamed.push(ev);
+    }
+    assert.deepEqual(
+      streamed.map((e) => e.type),
+      ["start", "tool_call", "tool_result", "log", "completed"],
+    );
+
+    // Mid-flight AbortSignal cancellation across the WebView boundary.
+    await client.registerNativeTool(
+      {
+        name: "slow_native",
+        description: "Slow native call",
+        parameters: { type: "object", properties: {} },
+      },
+      async () => {
+        await new Promise((r) => setTimeout(r, 400));
+        return "too-late";
+      },
+    );
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(), 25);
+    await assert.rejects(
+      () => client.executeCode({ code: `return tools.slow_native({}).content;`, signal: controller.signal }),
+      (err: unknown) => err instanceof KestrelError && err.code === "ABORTED",
+    );
+
+    // Policy errors preserve KestrelError code across the bridge.
+    await assert.rejects(
+      () =>
+        client.executeCode({
+          code: `return tools.device_locale({}).content;`,
+          policy: { denyTools: ["device_locale"] },
+        }),
+      (err: unknown) => err instanceof KestrelError && err.code === "POLICY_DENIED",
+    );
+  } finally {
+    client.dispose();
+    host.dispose();
+    kestrel.dispose();
+  }
+});
