@@ -390,9 +390,17 @@ export class Kestrel {
   normalizeRequest(spec, request, options = {}) {
     this._assertAlive();
     try {
+      const payload = {
+        tools: [],
+        tool_choice: "auto",
+        stop_sequences: [],
+        stream: false,
+        extra_headers: {},
+        ...request,
+      };
       const raw = this._harness.normalize_request(
         spec,
-        JSON.stringify(request),
+        JSON.stringify(payload),
         Boolean(options.forceXmlTools),
       );
       return parseJson(raw);

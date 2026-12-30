@@ -566,7 +566,11 @@ impl WasmHarness {
             };
 
         if let Some(ref check) = cancel_check {
-            if check.call0(&JsValue::NULL).ok().is_some_and(|v| v.is_truthy()) {
+            if check
+                .call0(&JsValue::NULL)
+                .ok()
+                .is_some_and(|v| v.is_truthy())
+            {
                 return Ok(json!({
                     "status": "error",
                     "code": "ABORTED",
@@ -598,7 +602,11 @@ impl WasmHarness {
                     return true;
                 }
                 if let Some(ref check) = self.cancel_check {
-                    if check.call0(&JsValue::NULL).ok().is_some_and(|v| v.is_truthy()) {
+                    if check
+                        .call0(&JsValue::NULL)
+                        .ok()
+                        .is_some_and(|v| v.is_truthy())
+                    {
                         self.cancelled.set(true);
                         return true;
                     }
