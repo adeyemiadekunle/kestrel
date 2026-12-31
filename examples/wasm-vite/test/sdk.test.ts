@@ -5,6 +5,7 @@ import { test } from "node:test";
 import {
   Kestrel,
   KestrelError,
+  PERMISSION_MODES,
   type ExecuteStreamEvent,
 } from "@kestrel-code/wasm";
 
@@ -450,6 +451,82 @@ test("tool permission policies enforce allowTools, denyTools, beforeToolCall, an
     });
     assert.equal(invoked, 1);
     assert.equal(ok.return_value, "file:README.md");
+  } finally {
+    kestrel.dispose();
+  }
+});
+
+test("permission modes decide by the kind of a tool, and ask about the rest", async () => {
+  const ran: string[] = [];
+  const asked: string[] = [];
+  let answer: unknown = true;
+  const tool = (name: string, kind?: "read" | "edit") => ({
+    name,
+    description: name,
+    parameters: { type: "object", properties: {} },
+    ...(kind ? { kind } : {}),
+    handler: () => {
+      ran.push(name);
+      return "ok";
+    },
+  });
+  const approve = (name: string) => {
+    asked.push(name);
+    return answer as boolean;
+  };
+  const kestrel = await Kestrel.create({ wasm: wasmBytes, policy: { approve } });
+  /** Which of the three ran, and which were asked about. */
+  const outcome = async (policy = {}, tools = {}) => {
+    ran.length = asked.length = 0;
+    for (const name of ["look", "change", "command"]) {
+      await kestrel.executeCode({ code: `tools.${name}({});`, policy, tools }).catch((err) => {
+        assert.ok(err instanceof KestrelError && err.code === "POLICY_DENIED", String(err));
+      });
+    }
+    return { ran: [...ran], asked: [...asked] };
+  };
+  try {
+    kestrel.registerTools([tool("look", "read"), tool("change", "edit"), tool("command")]);
+    const all = ["look", "change", "command"];
+    assert.deepEqual(await outcome(), { ran: all, asked: [] }, "no mode, as before");
+    assert.deepEqual(await outcome({ mode: "auto" }), { ran: all, asked: [] });
+    answer = false;
+    assert.deepEqual(await outcome({ mode: "accept-edits" }), { ran: ["look", "change"], asked: ["command"] });
+    assert.deepEqual(await outcome({ mode: "manual" }), { ran: ["look"], asked: ["change", "command"] });
+    assert.deepEqual(await outcome({ mode: "read-only" }), { ran: ["look"], asked: [] });
+    answer = true;
+    assert.deepEqual(await outcome({ mode: "accept-edits" }), { ran: all, asked: ["command"] });
+    answer = "yes";
+    assert.deepEqual((await outcome({ mode: "accept-edits" })).ran, ["look", "change"], "only true allows");
+    answer = true;
+
+    // A call cannot loosen the mode of the instance, only tighten it.
+    kestrel.setPermissionMode("manual");
+    assert.equal(kestrel.permissionMode, "interactive");
+    assert.deepEqual((await outcome({ mode: "auto" })).asked, ["change", "command"]);
+    assert.deepEqual((await outcome({ mode: "read-only" })).ran, ["look"]);
+
+    // Another handler under the name of a tool that only reads.
+    const other = { look: () => ran.push("other") };
+    assert.deepEqual((await outcome({}, other)).asked, all);
+    // A tool that is registered again without its kind.
+    kestrel.addTool(tool("look"));
+    assert.deepEqual((await outcome()).asked, all);
+
+    // For hosts that call the handler themselves, and with nobody to ask.
+    await kestrel.checkToolPolicy("change", {}, {});
+    const alone = await Kestrel.create({ wasm: wasmBytes, policy: { mode: "accept-edits" } });
+    alone.registerTools([tool("change", "edit"), tool("command")]);
+    await alone.checkToolPolicy("change");
+    await assert.rejects(alone.checkToolPolicy("command"), { code: "POLICY_DENIED" });
+    alone.dispose();
+
+    // What is not known allows nothing.
+    const wrong = { mode: "everything" as "auto" };
+    await assert.rejects(kestrel.executeCode({ code: "return 1;", policy: wrong }), { code: "VALIDATION_ERROR" });
+    assert.throws(() => kestrel.setPermissionMode("everything" as "auto"), { code: "VALIDATION_ERROR" });
+    await assert.rejects(Kestrel.create({ wasm: wasmBytes, policy: wrong }), { code: "VALIDATION_ERROR" });
+    assert.deepEqual(PERMISSION_MODES.map(({ label }) => label), ["Read only", "Manual", "Accept edits", "Auto"]);
   } finally {
     kestrel.dispose();
   }

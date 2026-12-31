@@ -799,7 +799,9 @@ class KestrelClient:
         )
 
     def set_mode(self, mode: str) -> Dict[str, Any]:
-        """Changes the session permission mode (`read-only`, `workspace-write`, or `interactive`)."""
+        """Changes the session permission mode (`read-only`, `interactive`, `accept-edits`, or `workspace-write`).
+
+        `manual` and `auto` are other names of `interactive` and `workspace-write`."""
         return self.rpc("session.set_mode", {"mode": mode})
 
     def list_tasks(self) -> List[Dict[str, Any]]:

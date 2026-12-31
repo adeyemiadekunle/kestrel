@@ -335,9 +335,11 @@ Keys are saved in the macOS Keychain, Windows Credential Manager or Linux Secret
 
 | Mode | |
 |---|---|
-| `read-only` | Reads files, and changes and runs nothing |
-| `workspace-write` | Changes files in the project and runs commands, without asking (default). Asks before a command uses the network |
-| `interactive` | Asks before each change and command |
+| `auto` | Changes files in the project and runs commands, without asking (default). Asks before a command uses the network |
+| `accept-edits` | Changes files in the project without asking, and asks before everything else, such as a command |
+| `manual` | Asks before each change and command |
+
+Choose one with `--mode`, `/mode` or `default_mode` in the settings. `auto` is also called `workspace-write`, and `manual` is `interactive`: these are the names in saved settings, the SDKs and `kestrel serve`. For scripts, servers and the [GitHub Action](https://kunemi-group.github.io/kestrel/code/#github-actions) there is `read-only` too, which changes and runs nothing. The apps do not offer it.
 
 On macOS, on Windows, and on Linux with `bubblewrap` installed, commands and language servers run in a sandbox: they can change files only in the project and in temporary folders, and have no network unless you allow it. [Windows cannot fully keep the last part](#the-sandbox-on-windows). If you start Kestrel in a subfolder or a linked worktree of a Git repository, they can also commit to it, but not change its settings and hooks. They can read most of your files, but not the keys in `~/.ssh`, `~/.aws`, `~/.azure`, `~/.config/gcloud`, `~/.kube`, `~/.gnupg` and the macOS Keychain, except for programs such as `git` and `aws` that you allow to use the network. `kestrel doctor` shows whether yours works. In WSL, commands in the sandbox cannot start programs of Windows, such as `cmd.exe` or the Git Credential Manager, unless you allow it. Commands do not get Kestrel's API keys, and neither do they get `GH_TOKEN` and `GITHUB_TOKEN`, except for `gh` when you allow it to use the network. Without a sandbox, sign in with `gh auth login` instead. Every tool call is logged in `.kestrel/audit.jsonl`.
 

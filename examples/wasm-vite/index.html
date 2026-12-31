@@ -118,7 +118,7 @@
           <div class="hero-preview" aria-label="Example Kestrel terminal session">
             <div class="hero-preview-bar">
               <span class="dots" aria-hidden="true"><span></span><span></span><span></span></span>
-              <span class="hero-preview-title">kestrel · workspace-write</span>
+              <span class="hero-preview-title">kestrel · Auto</span>
               <span class="hero-preview-branch" id="hero-preview-branch">fix-checkout</span>
             </div>
             <pre class="hero-preview-code" id="hero-preview-code"><code><div class="preview-line"><span class="tok-k">$ </span><span class="tok-f">kestrel</span> <span class="tok-flag">--worktree</span> fix-checkout <span class="tok-flag">--max-cost</span> <span class="tok-n">2</span></div><div class="preview-line"><span class="tok-k">› </span><span class="tok-c">Fix rounding bug in checkout total &amp; run tests</span></div><div class="preview-line preview-gap"><span class="tok-add">✓</span> <span class="tok-t">edit_file</span> src/checkout.ts <span class="tok-c">line 42</span></div><div class="preview-line preview-diff-del"><span class="tok-del">- return items.reduce((s, i) =&gt; s + i.price, 0);</span></div><div class="preview-line preview-diff-add"><span class="tok-add">+ return Math.round(sumCents(items)) / 100;</span></div><div class="preview-line preview-gap"><span class="tok-add">✓</span> <span class="tok-t">bash</span> <span class="tok-s">npm test -- checkout.test.ts</span></div><div class="preview-line"><span class="tok-add">✓ </span><span class="tok-n">4 passed</span> <span class="tok-c">(118 ms · net off · $0.014)</span></div></code></pre>
@@ -337,9 +337,10 @@
             </div>
             <div class="sandbox-preview">
               <div class="mode-tabs" role="tablist" aria-label="Preview permission mode">
-                <button type="button" role="tab" class="mode-tab" aria-selected="true" data-mode="interactive">Interactive</button>
-                <button type="button" role="tab" class="mode-tab" aria-selected="false" data-mode="workspace-write">Workspace write</button>
-                <button type="button" role="tab" class="mode-tab" aria-selected="false" data-mode="read-only">Read-only</button>
+                <button type="button" role="tab" class="mode-tab" aria-selected="true" data-mode="interactive">Manual</button>
+                <button type="button" role="tab" class="mode-tab" aria-selected="false" data-mode="accept-edits">Accept edits</button>
+                <button type="button" role="tab" class="mode-tab" aria-selected="false" data-mode="workspace-write">Auto</button>
+                <button type="button" role="tab" class="mode-tab" aria-selected="false" data-mode="read-only">Read only</button>
               </div>
               <div class="mode-rules" id="mode-rules" aria-live="polite">
                 <div class="mode-rule"><strong>File edits</strong><span class="state-ask">Ask before write</span></div>

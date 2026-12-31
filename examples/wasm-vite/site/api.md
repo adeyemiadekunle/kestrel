@@ -31,7 +31,7 @@ A `?` marks what you can leave out.
 | `session.prompt` | `prompt`, `images?` (list of `{"media_type", "data_base64"}`), `expand_commands?` (default true: a `/command` stands for its text), `queue?` (wait for the running turn instead of failing), `questions?` (the model and MCP servers [can ask you](#questions)), `approvals?` (Kestrel asks your program via `approval.ask` before commands or edits in interactive mode), `schema?` (the answer has to be [JSON that fits it](#answers-as-json)) | `reply`, `answer` (with a `schema`), `stopped`, `outcome` (as in [`turn_finished`](#events)), `usage`, `estimated_cost_usd`, `turns_completed`, `session_id`, `unsent` (messages that the model never saw) |
 | `session.steer` | `message`, for the running turn | `accepted` |
 | `session.stop` | | `stopped`: whether a turn was running |
-| `session.set_mode` | `mode`: `read-only`, `workspace-write`, or `interactive` | `permission_mode`, `label` |
+| `session.set_mode` | `mode`: `read-only`, `interactive`, `accept-edits`, or `workspace-write` | `permission_mode`, `label` |
 | `session.switch_model` | `model`, `base_url?`, `api_key?`, `queue?` | `model`, `context_window`, `base_url` |
 | `session.set_max_cost` | `max_cost_usd`: what the whole session may cost, or null for no limit | `max_cost_usd` |
 | `session.set_thinking` | `level`: `low`, `medium`, `high`, `xhigh`, `max`, or null for what the settings say | `level`: what the model really gets, `levels`: those it has |

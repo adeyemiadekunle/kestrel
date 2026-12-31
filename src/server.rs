@@ -1136,15 +1136,16 @@ fn answer_session_rpc(
         }
         "session.set_mode" => {
             let raw = text(&params, "mode").trim();
-            let mode = match raw {
-                "read-only" | "readonly" => PermissionMode::ReadOnly,
-                "workspace-write" | "write" => PermissionMode::WorkspaceWrite,
-                "interactive" | "ask" => PermissionMode::Interactive,
-                other => {
+            let mode = match (raw, PermissionMode::named(raw)) {
+                (_, Some(mode)) => mode,
+                ("readonly", _) => PermissionMode::ReadOnly,
+                ("write", _) => PermissionMode::WorkspaceWrite,
+                ("ask", _) => PermissionMode::Interactive,
+                (other, _) => {
                     return Err(RpcError::new(
                         BAD_PARAMS,
                         format!(
-                            "unknown mode '{other}'; expected read-only, workspace-write, or interactive"
+                            "unknown mode '{other}'; expected read-only, interactive, accept-edits, or workspace-write"
                         ),
                     ));
                 }

@@ -326,7 +326,7 @@ const COMMANDS: &[(&str, &str)] = &[
         "Choose the model; `/model <model> --default` keeps it",
     ),
     ("/models", "List, add or remove models"),
-    ("/mode", "read-only, interactive or workspace-write"),
+    ("/mode", "manual, accept-edits or auto"),
     ("/diff", "Show what the last turn changed"),
     (
         "/copy",

@@ -603,6 +603,7 @@ export function createLocalWorkspaceTools(storage, options = {}) {
   const tools = [
     {
       name: `${prefix}read_file`,
+      kind: "read",
       description:
         "Read a local workspace file (automatically extracts text from .pdf and .ipynb files)",
       parameters: {
@@ -628,6 +629,7 @@ export function createLocalWorkspaceTools(storage, options = {}) {
     },
     {
       name: `${prefix}list_files`,
+      kind: "read",
       description: "List relative file paths inside the local workspace",
       parameters: {
         type: "object",
@@ -640,6 +642,7 @@ export function createLocalWorkspaceTools(storage, options = {}) {
     },
     {
       name: `${prefix}search_files`,
+      kind: "read",
       description: "Search lines across local workspace files (case-insensitive substring match)",
       parameters: {
         type: "object",
@@ -675,6 +678,7 @@ export function createLocalWorkspaceTools(storage, options = {}) {
     tools.push(
       {
         name: `${prefix}write_file`,
+        kind: "edit",
         description: "Write or overwrite a text file in the local workspace",
         parameters: {
           type: "object",
@@ -692,6 +696,7 @@ export function createLocalWorkspaceTools(storage, options = {}) {
       },
       {
         name: `${prefix}edit_file`,
+        kind: "edit",
         description: "Replace the first occurrence of `find` with `replace` in a local file",
         parameters: {
           type: "object",
@@ -717,6 +722,7 @@ export function createLocalWorkspaceTools(storage, options = {}) {
       },
       {
         name: `${prefix}delete_file`,
+        kind: "edit",
         description: "Delete a file from the local workspace",
         parameters: {
           type: "object",

@@ -103,6 +103,37 @@ function mergeLimits(base = {}, override = {}) {
   };
 }
 
+/** The permission modes, the strictest first, with the names that the Kestrel apps show. */
+export const PERMISSION_MODES = Object.freeze([
+  Object.freeze({ value: "read-only", label: "Read only" }),
+  Object.freeze({ value: "interactive", label: "Manual" }),
+  Object.freeze({ value: "accept-edits", label: "Accept edits" }),
+  Object.freeze({ value: "workspace-write", label: "Auto" }),
+]);
+
+/** A mode by its value, or `auto` and `manual`. One that is not known must not allow anything. */
+function modeOf(mode) {
+  if (mode === undefined || mode === null) return undefined;
+  const value = { auto: "workspace-write", manual: "interactive" }[mode] ?? mode;
+  if (!PERMISSION_MODES.some((known) => known.value === value)) {
+    throw new KestrelError("VALIDATION_ERROR", `Unknown permission mode '${String(mode)}'`);
+  }
+  return value;
+}
+
+function stricterMode(a, b) {
+  const [first, second] = [modeOf(a), modeOf(b)];
+  if (!first || !second) return first ?? second;
+  return PERMISSION_MODES.find(({ value }) => value === first || value === second).value;
+}
+
+/** Asks both hooks, if there are two. */
+function bothAllow(first, second) {
+  if (!first || !second || first === second) return second ?? first;
+  return async (name, args) =>
+    Boolean(await first(name, args)) && Boolean(await second(name, args));
+}
+
 function mergePolicies(base = {}, override = {}) {
   let allowTools;
   if (Array.isArray(base.allowTools) && Array.isArray(override.allowTools)) {
@@ -120,26 +151,27 @@ function mergePolicies(base = {}, override = {}) {
   ]);
   const denyTools = denySet.size > 0 ? [...denySet] : undefined;
 
-  let beforeToolCall;
-  if (
-    base.beforeToolCall &&
-    override.beforeToolCall &&
-    base.beforeToolCall !== override.beforeToolCall
-  ) {
-    beforeToolCall = async (name, args) => {
-      const baseOk = await base.beforeToolCall(name, args);
-      if (!baseOk) return false;
-      return Boolean(await override.beforeToolCall(name, args));
-    };
-  } else {
-    beforeToolCall = override.beforeToolCall ?? base.beforeToolCall;
-  }
-
-  return { allowTools, denyTools, beforeToolCall };
+  return {
+    allowTools,
+    denyTools,
+    mode: stricterMode(base.mode, override.mode),
+    beforeToolCall: bothAllow(base.beforeToolCall, override.beforeToolCall),
+    approve: bothAllow(base.approve, override.approve),
+  };
 }
 
-/** Throws `POLICY_DENIED` unless `policy` lets `name` run. `runHook` awaits `beforeToolCall`. */
-async function assertToolPolicy(policy, name, args, runHook = (call) => call()) {
+/** Whether a mode lets a tool of this kind run, denies it, or leaves it to `approve`. */
+function verdict(mode, kind) {
+  if (!mode || mode === "workspace-write" || kind === "read") return "allow";
+  if (mode === "read-only") return "deny";
+  return mode === "accept-edits" && kind === "edit" ? "allow" : "ask";
+}
+
+/**
+ * Throws `POLICY_DENIED` unless `policy` lets `name` run, a tool of this `kind`. `runHook` awaits
+ * `beforeToolCall` and `approve`.
+ */
+async function assertToolPolicy(policy, name, args, kind, runHook = (call) => call()) {
   if (policy.denyTools?.includes(name)) {
     throw new KestrelError("POLICY_DENIED", `Tool '${name}' is denied by policy`, {
       details: { tool: name, reason: "denyTools" },
@@ -150,11 +182,29 @@ async function assertToolPolicy(policy, name, args, runHook = (call) => call()) 
       details: { tool: name, reason: "allowTools" },
     });
   }
+  const answer = verdict(policy.mode, kind);
+  if (answer === "deny" || (answer === "ask" && !policy.approve)) {
+    const why = answer === "deny" ? "" : " without approval, and there is no `approve` to ask";
+    throw new KestrelError("POLICY_DENIED", `Tool '${name}' cannot run in ${policy.mode} mode${why}`, {
+      details: { tool: name, reason: "mode" },
+    });
+  }
   if (policy.beforeToolCall && !(await runHook(() => policy.beforeToolCall(name, args)))) {
     throw new KestrelError("POLICY_DENIED", `Tool '${name}' was rejected by beforeToolCall`, {
       details: { tool: name, reason: "beforeToolCall" },
     });
   }
+  // Last, so that nobody is asked about a call that the rest refuses.
+  if (answer === "ask" && (await runHook(() => policy.approve(name, args))) !== true) {
+    throw new KestrelError("POLICY_DENIED", `Tool '${name}' was not approved`, {
+      details: { tool: name, reason: "approve" },
+    });
+  }
+}
+
+function kindOf(tool) {
+  if (tool.kind === undefined || tool.kind === "read" || tool.kind === "edit") return tool.kind;
+  throw new KestrelError("VALIDATION_ERROR", `Tool '${tool.name}' has an unknown kind`);
 }
 
 function buildLimitsPayload(limits, remainingMs) {
@@ -305,8 +355,11 @@ export class Kestrel {
     this._harness = harness;
     this._defaultLimits = defaults.limits ?? {};
     this._defaultPolicy = defaults.policy ?? {};
+    modeOf(this._defaultPolicy.mode);
     /** @type {Map<string, Function>} */
     this._toolHandlers = new Map();
+    /** What the tools do, as far as their definitions say. */
+    this._toolKinds = new Map();
     this._disposed = false;
     this._activeRuns = 0;
   }
@@ -374,8 +427,10 @@ export class Kestrel {
     try {
       const defs = [];
       const nextHandlers = new Map();
+      const nextKinds = new Map();
       for (const item of tools) {
         const { handler, ...def } = item;
+        nextKinds.set(def.name, kindOf(def));
         defs.push({
           name: def.name,
           description: def.description ?? "",
@@ -387,6 +442,7 @@ export class Kestrel {
       }
       const count = this._harness.register_tools(JSON.stringify(defs));
       this._toolHandlers = nextHandlers;
+      this._toolKinds = nextKinds;
       return count;
     } catch (err) {
       throw wrapWasmError("VALIDATION_ERROR", err);
@@ -402,7 +458,9 @@ export class Kestrel {
         description: tool.description ?? "",
         parameters: tool.parameters ?? { type: "object", properties: {} },
       };
+      const kind = kindOf(tool);
       const count = this._harness.upsert_tool(JSON.stringify(def));
+      this._toolKinds.set(def.name, kind);
       if (typeof fn === "function") {
         this._toolHandlers.set(def.name, fn);
       }
@@ -415,6 +473,7 @@ export class Kestrel {
   removeTool(name) {
     this._assertAlive();
     this._toolHandlers.delete(name);
+    this._toolKinds.delete(name);
     return Boolean(this._harness.remove_tool(name));
   }
 
@@ -428,13 +487,25 @@ export class Kestrel {
     return this._toolHandlers.get(name);
   }
 
+  /** The mode that every call keeps to, or `undefined` if there is none. */
+  get permissionMode() {
+    return modeOf(this._defaultPolicy.mode);
+  }
+
+  /** Changes the mode for the scripts that start from now on. */
+  setPermissionMode(mode) {
+    this._assertAlive();
+    this._defaultPolicy = { ...this._defaultPolicy, mode: modeOf(mode) };
+  }
+
   /**
    * Throws `POLICY_DENIED` unless the policy of this instance, and `policy` too, let the tool run.
    * For hosts that call the handler of a tool themselves.
    */
   async checkToolPolicy(name, args = {}, policy = {}) {
     this._assertAlive();
-    await assertToolPolicy(mergePolicies(this._defaultPolicy, policy), name, args);
+    const merged = mergePolicies(this._defaultPolicy, policy);
+    await assertToolPolicy(merged, name, args, this._toolKinds.get(name));
   }
 
   searchTools(query, options = {}) {
@@ -707,10 +778,14 @@ export class Kestrel {
     // not change what this one sees, or its tools would be called again with other arguments.
     const stateJson = this._harness.get_vm_state();
 
-    const checkPolicy = (name, args, remainingMs) =>
-      assertToolPolicy(policy, name, args, (call) =>
+    const checkPolicy = (name, args, remainingMs) => {
+      // A handler of this call can do something else than the tool that was registered.
+      const isOwn = Object.prototype.hasOwnProperty.call(toolMap, name);
+      const kind = isOwn ? undefined : this._toolKinds.get(name);
+      return assertToolPolicy(policy, name, args, kind, (call) =>
         raceWithTimeoutAndAbort(Promise.resolve().then(call), remainingMs, timeoutMs, signal),
       );
+    };
 
     const invokeHost = async (name, args, remainingMs) => {
       const handler = Object.prototype.hasOwnProperty.call(toolMap, name)
@@ -923,6 +998,7 @@ export class Kestrel {
     if (this._disposed) return;
     this._disposed = true;
     this._toolHandlers.clear();
+    this._toolKinds.clear();
     this._harness.free();
   }
 }

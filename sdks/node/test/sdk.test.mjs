@@ -637,6 +637,13 @@ test("approvals, mode switching, tasks, and image prompts work over stdio RPC", 
     assert.ok(model.asked[0].includes("iVBORw0KGgo="));
     const modeRes = await client.setMode("read-only");
     assert.equal(modeRes.permission_mode, "read-only");
+    for (const [name, permission_mode, label] of [
+      ["manual", "interactive", "Manual"],
+      ["accept-edits", "accept-edits", "Accept edits"],
+      ["auto", "workspace-write", "Auto"],
+    ]) {
+      assert.deepEqual(await client.setMode(name), { permission_mode, label });
+    }
     assert.deepEqual(await client.listTasks(), []);
   } finally {
     await client.close();

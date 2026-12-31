@@ -103,6 +103,11 @@ export function createMemoryBridgePair() {
   };
 }
 
+/** The other side must not decide which tools need no approval. */
+function withoutKind(tool) {
+  return { ...tool, kind: undefined };
+}
+
 /**
  * Host-side WebView / Worker RPC bridge wrapping a live {@link import("./index.js").Kestrel} instance.
  *
@@ -171,9 +176,9 @@ export function createWebViewHost(kestrel, transport, options = {}) {
       case "kestrel.estimateCost":
         return kestrel.estimateCost(params.spec, params.usage);
       case "kestrel.registerTools":
-        return kestrel.registerTools(params.tools ?? []);
+        return kestrel.registerTools((params.tools ?? []).map(withoutKind));
       case "kestrel.addTool": {
-        const def = params.tool;
+        const def = withoutKind(params.tool);
         if (params.remoteHandler) {
           return kestrel.addTool(def, (args, ctx) => callNativeTool(def.name, args, ctx.signal));
         }

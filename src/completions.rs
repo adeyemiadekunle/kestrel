@@ -251,8 +251,8 @@ mod tests {
         assert_eq!(ask("run --sch"), ["--schema"]);
         // Flags of the main command work after the others too.
         assert_eq!(ask("run --thinking-b"), ["--thinking-budget"]);
-        assert_eq!(ask("--mode read"), ["read-only"]);
-        assert_eq!(ask("--mode=read"), ["--mode=read-only"]);
+        assert_eq!(ask("--mode "), ["auto", "accept-edits", "manual"]);
+        assert_eq!(ask("--mode=man"), ["--mode=manual"]);
         assert_eq!(ask("--mode read-only mcp log"), ["login", "logout"]);
         assert_eq!(ask("completions z"), ["zsh"]);
     }

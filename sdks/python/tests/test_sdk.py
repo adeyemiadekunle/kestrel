@@ -750,6 +750,13 @@ for line in sys.stdin:
                 self.assertIn("iVBORw0KGgo=", asked[0])
                 mode = client.set_mode("read-only")
                 self.assertEqual(mode["permission_mode"], "read-only")
+                for name, value, label in [
+                    ("manual", "interactive", "Manual"),
+                    ("accept-edits", "accept-edits", "Accept edits"),
+                    ("auto", "workspace-write", "Auto"),
+                ]:
+                    mode = client.set_mode(name)
+                    self.assertEqual((mode["permission_mode"], mode["label"]), (value, label))
                 self.assertEqual(client.list_tasks(), [])
 
     def test_breaking_out_of_a_stream_frees_the_session(self) -> None:
