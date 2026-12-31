@@ -669,6 +669,37 @@ test("multi-question progress parsing and background tracking work cleanly", asy
   assert.equal(chat.backgrounds[1].status, "completed");
 });
 
+test("the end of a background command counts for that command", () => {
+  const connection = new EventEmitter();
+  connection.request = async () => ({});
+  const chat = new Chat(connection, "/project");
+  chat.id = "s";
+  const start = (toolCallId, title, id) => {
+    const _meta = { kestrel: { tool: "task_start" } };
+    chat._update({ sessionUpdate: "tool_call", toolCallId, title, status: "in_progress", _meta });
+    const content = id && [{ type: "content", content: { type: "text", text: `{\n  "id": "${id}",\n  "label": null` } }];
+    chat._update({ sessionUpdate: "tool_call_update", toolCallId, status: "completed", content });
+  };
+  const statuses = () => chat.backgrounds.map(({ status }) => status);
+  start("1", "node error-page.js", "task_1");
+  start("2", "npm run dev", "task_2");
+
+  const text = "The background command `node error-page.js` ended with exit code 0.";
+  connection.emit("taskEnded", "s", text, { taskId: "task_1", exitCode: 0 });
+  assert.deepEqual(statuses(), ["completed", "running"]);
+  connection.emit("taskEnded", "s", "The background command `npm run dev` was ended by a signal.", {
+    taskId: "task_2",
+    exitCode: null,
+  });
+  assert.deepEqual(statuses(), ["completed", "failed"]);
+
+  // An older Kestrel does not say which one it was, so with two of them it is not guessed.
+  start("3", "a");
+  start("4", "b");
+  connection.emit("taskEnded", "s", "The background command `a` ended with exit code 0.", {});
+  assert.deepEqual(statuses(), ["completed", "failed", "running", "running", "completed"]);
+});
+
 test("reusable VS Code Select helpers group provider models and navigate by key", async () => {
   const { moveByKey, normalizeSelectOptions } = await import("../media/select.js");
 

@@ -430,7 +430,12 @@ impl Server {
         let shown = Arc::downgrade(&view);
         harness.tasks.on_end(move |task| {
             if let Some(view) = shown.upgrade() {
-                let params = json!({ "sessionId": view.id(), "text": task.news() });
+                let params = json!({
+                    "sessionId": view.id(),
+                    "text": task.news(),
+                    "taskId": task.id,
+                    "exitCode": task.exit_code,
+                });
                 let note =
                     json!({ "jsonrpc": "2.0", "method": "_kestrel/task_ended", "params": params });
                 view.wire.send(&note);

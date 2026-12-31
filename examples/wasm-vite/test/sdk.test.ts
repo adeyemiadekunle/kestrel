@@ -472,3 +472,28 @@ test("dispose() frees the session idempotently and rejects subsequent calls", as
     (err: unknown) => err instanceof KestrelError && err.code === "DISPOSED",
   );
 });
+
+test("scripts that overlap on one instance call each tool once", async () => {
+  const kestrel = await Kestrel.create({ wasm: wasmBytes });
+  try {
+    const orders: unknown[] = [];
+    const code = `state.n = (state.n || 0) + 1; tools.charge({ order: state.n }); return state.n;`;
+    const tools = {
+      charge: async (args: Record<string, unknown>) => {
+        orders.push(args.order);
+        await sleep(orders.length === 1 ? 40 : 5);
+        return "ok";
+      },
+    };
+    assert.equal(kestrel.busy, false);
+    const runs = Promise.all([kestrel.executeCode({ code, tools }), kestrel.executeCode({ code, tools })]);
+    assert.equal(kestrel.busy, true);
+    await runs;
+    assert.equal(orders.length, 2);
+    assert.equal(kestrel.busy, false);
+    // One after the other, a script sees what the one before it left.
+    assert.equal((await kestrel.executeCode({ code, tools })).return_value, 2);
+  } finally {
+    kestrel.dispose();
+  }
+});

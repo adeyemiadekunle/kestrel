@@ -46,9 +46,9 @@ class Chat extends EventEmitter {
       else if (id === this.id) this._update(update);
     };
     connection.on("update", this._onUpdate);
-    this._onTaskEnd = (id, text) => {
+    this._onTaskEnd = (id, text, how) => {
       if (id !== this.id) return;
-      this._recordTaskEnded(text);
+      this._recordTaskEnded(text, how);
       this._add({ kind: "note", text });
       if (!this.isBusy) this.emit("news");
     };
@@ -345,11 +345,12 @@ class Chat extends EventEmitter {
     this.emit("item", number);
   }
 
-  _recordTaskEnded(text) {
-    const failed = /exit code [1-9]|failed|error/i.test(text);
-    const running = [...this.backgrounds]
-      .reverse()
-      .find((b) => b.kind === "task" && b.status === "running");
+  /** `how` says which command it was and its exit code. An older Kestrel leaves it out. */
+  _recordTaskEnded(text, { taskId, exitCode } = {}) {
+    const failed = taskId ? exitCode !== 0 : !/exit code 0\b(?!.*exit code)/.test(text);
+    const all = this.backgrounds.filter((b) => b.kind === "task" && b.status === "running");
+    // Without an id, it is only sure which one it was if there is just one.
+    const running = taskId ? all.find((b) => b.taskId === taskId) : all.length === 1 ? all[0] : undefined;
     if (running) {
       running.status = failed ? "failed" : "completed";
       running.output = text;
@@ -382,6 +383,8 @@ class Chat extends EventEmitter {
     }
     if (title) entry.title = title;
     if (text) entry.output = text;
+    // The answer of `task_start` is about the command, and begins with its id.
+    if (entry.kind === "task") entry.taskId ??= /"id":\s*"([^"]+)"/.exec(text ?? "")?.[1];
     if (status) {
       if (entry.kind === "task" && status === "completed") {
         // `task_start` returns immediately while the command continues running in the background.

@@ -587,6 +587,9 @@ impl WasmHarness {
     /// Executes a TypeScript/JS Code Mode script in `CodeModeVm` with full sandbox limits,
     /// wall-clock timeout, cancellation checks, and async suspend/replay support.
     ///
+    /// `state_json` is the `state` that the script begins with, instead of that of the session. The
+    /// rounds of one replayed script have to begin alike, also if another script ends in between.
+    ///
     /// Returns a JSON envelope with one of three statuses:
     /// - `{"status": "completed", "report": VmExecutionReport}`
     /// - `{"status": "suspended", "calls": [{"name": string, "args": any}]}`
@@ -598,6 +601,7 @@ impl WasmHarness {
         parallel_callback: Option<js_sys::Function>,
         limits_json: Option<String>,
         cancel_check: Option<js_sys::Function>,
+        state_json: Option<String>,
     ) -> Result<String, JsValue> {
         let (limits, max_output_bytes, max_state_bytes) =
             match parse_wasm_limits(limits_json.as_deref()) {
@@ -607,6 +611,19 @@ impl WasmHarness {
                         "status": "error",
                         "code": "VALIDATION_ERROR",
                         "message": message,
+                    })
+                    .to_string());
+                }
+            };
+
+        let given_state: Option<BTreeMap<String, Value>> =
+            match state_json.as_deref().map(serde_json::from_str).transpose() {
+                Ok(state) => state,
+                Err(e) => {
+                    return Ok(json!({
+                        "status": "error",
+                        "code": "VALIDATION_ERROR",
+                        "message": format!("invalid state JSON: {e}"),
                     })
                     .to_string());
                 }
@@ -784,7 +801,7 @@ impl WasmHarness {
         let timeout_ms = limits.timeout.as_secs_f64() * 1000.0;
         let mut host = OptionsVmHost {
             catalog: &self.catalog,
-            state: &self.vm_state,
+            state: given_state.as_ref().unwrap_or(&self.vm_state),
             pending_state: None,
             cb: host_callback,
             parallel_cb: parallel_callback,
@@ -1085,6 +1102,7 @@ return { top: found[0].name, count: [1, 2, 3].reduce((a, b) => a + b, 0) };
                 None,
                 Some(r#"{"max_steps": 5000, "max_state_bytes": 1024}"#.into()),
                 None,
+                None,
             )
             .unwrap();
         let ok: Value = serde_json::from_str(&ok_raw).unwrap();
@@ -1099,6 +1117,7 @@ return { top: found[0].name, count: [1, 2, 3].reduce((a, b) => a + b, 0) };
                 None,
                 Some(r#"{"max_steps": 200}"#.into()),
                 None,
+                None,
             )
             .unwrap();
         let fuel: Value = serde_json::from_str(&fuel_raw).unwrap();
@@ -1111,6 +1130,7 @@ return { top: found[0].name, count: [1, 2, 3].reduce((a, b) => a + b, 0) };
                 None,
                 None,
                 Some(r#"{"max_output_bytes": 64}"#.into()),
+                None,
                 None,
             )
             .unwrap();
@@ -1127,6 +1147,7 @@ return { top: found[0].name, count: [1, 2, 3].reduce((a, b) => a + b, 0) };
                 None,
                 Some(r#"{"max_state_bytes": 64}"#.into()),
                 None,
+                None,
             )
             .unwrap();
         let state_err: Value = serde_json::from_str(&state_raw).unwrap();
@@ -1135,11 +1156,26 @@ return { top: found[0].name, count: [1, 2, 3].reduce((a, b) => a + b, 0) };
         assert_eq!(h.get_vm_state(), r#"{"count":42}"#);
 
         let bad_limits_raw = h
-            .execute_code_with_options("return 1;", None, None, Some("{bad".into()), None)
+            .execute_code_with_options("return 1;", None, None, Some("{bad".into()), None, None)
             .unwrap();
         let bad_limits: Value = serde_json::from_str(&bad_limits_raw).unwrap();
         assert_eq!(bad_limits["status"], "error");
         assert_eq!(bad_limits["code"], "VALIDATION_ERROR");
+
+        // A script that is replayed begins with the state it is given, and not with the newest.
+        let given_raw = h
+            .execute_code_with_options(
+                "state.count += 1; return state.count;",
+                None,
+                None,
+                None,
+                None,
+                Some(r#"{"count":7}"#.into()),
+            )
+            .unwrap();
+        let given: Value = serde_json::from_str(&given_raw).unwrap();
+        assert_eq!(given["report"]["return_value"], 8);
+        assert_eq!(h.get_vm_state(), r#"{"count":8}"#);
 
         h.reset_vm_state();
         assert_eq!(h.get_vm_state(), "{}");

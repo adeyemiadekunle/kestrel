@@ -43,6 +43,17 @@ function deserializeError(payload) {
   );
 }
 
+/** Bytes in a form that JSON keeps, which would make an object with numbered keys of them. */
+function encodeBytes(input, serializeJson) {
+  if (!serializeJson || !(input instanceof Uint8Array)) return input;
+  if (typeof btoa !== "function") return Array.from(input);
+  let bin = "";
+  for (let i = 0; i < input.length; i += 0x8000) {
+    bin += String.fromCharCode(...input.subarray(i, i + 0x8000));
+  }
+  return btoa(bin);
+}
+
 function decodeBytes(input) {
   if (input instanceof Uint8Array) return input;
   if (Array.isArray(input)) return new Uint8Array(input);
@@ -532,7 +543,7 @@ export function createWebViewClient(transport, options = {}) {
     extractXml: (rawText, opts) => rpc("kestrel.extractXml", { rawText, options: opts }),
     checkJson: (schema, value) => rpc("kestrel.checkJson", { schema, value }),
     exportMarkdown: (title, messages) => rpc("kestrel.exportMarkdown", { title, messages }),
-    readPdf: (bytes) => rpc("kestrel.readPdf", { bytes }),
+    readPdf: (bytes) => rpc("kestrel.readPdf", { bytes: encodeBytes(bytes, serializeJson) }),
     readNotebook: (notebookJson) => rpc("kestrel.readNotebook", { notebookJson }),
     editNotebook: (cells, notebookJson) => rpc("kestrel.editNotebook", { cells, notebookJson }),
     getState: () => rpc("kestrel.getState"),

@@ -236,7 +236,11 @@ fn commands_reach_only_what_the_user_allows() {
     {
         let place = home.join(".docker/desktop");
         std::fs::create_dir_all(&place).unwrap();
-        let _open = std::os::unix::net::UnixListener::bind(place.join("docker.sock")).unwrap();
+        // By a short way, as the path of a socket may have only 108 bytes.
+        let short = TempDir::new().unwrap();
+        let link = short.path().join("d");
+        std::os::unix::fs::symlink(&place, &link).unwrap();
+        let _open = std::os::unix::net::UnixListener::bind(link.join("docker.sock")).unwrap();
         let look = "ls ~/.docker/desktop; test -S ~/.docker/desktop/docker.sock && echo reached";
         let seen = run("", look);
         assert!(seen.contains("docker.sock"), "{seen}");

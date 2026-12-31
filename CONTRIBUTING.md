@@ -9,7 +9,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all
 node --test sdks/node/test/sdk.test.mjs
 PYTHONPATH=sdks/python/src python3 -m unittest discover -s sdks/python/tests
-node --test editors/vscode/test/chat.test.js
+node --test editors/vscode/test/*.test.js
 ```
 
 Kestrel compiles with Rust 1.91 or newer. The tests of the SDKs and the VS Code extension use the program in `target`, so build it first. `kestrel demo` shows a whole turn without a model.
@@ -55,7 +55,7 @@ It says `better`, `worse` or `no clear difference`, and how often chance alone w
 
 ## Release
 
-1. Set the new version in every `Cargo.toml` and `package.json`, in `pyproject.toml` and in `kestrel_sdk/__init__.py`, and give the unreleased notes in [CHANGELOG.md](CHANGELOG.md) that version.
+1. Set the new version in every `Cargo.toml` and `package.json`, in `pyproject.toml`, in `kestrel_sdk/__init__.py`, in the manifests of `editors/zed` and `editors/acp-registry`, in `kestrel.wit`, and in `edge.js` and `mcp.js` of the WebAssembly package, and give the unreleased notes in [CHANGELOG.md](CHANGELOG.md) that version.
    `scripts/check-versions.sh` finds one that you missed.
    Each entry has to be under `Added`, `Changed`, `Security` or `Fixed`: the page of the release shows them the same way. `scripts/release-notes.sh vX.Y.Z` prints it.
 2. After the merge, start **Cross-Platform Nightly** on `main`. It needs to pass on Windows and Linux.

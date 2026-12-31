@@ -5,7 +5,7 @@ edition = "2021"
 rust-version = "1.91"
 license = "MIT"
 repository = "https://github.com/kunemi-group/kestrel"
-description = "WASI Preview 2 / Component Model single-artifact runtime for embedding Kestrel in Go, Python, Java, .NET, and polyglot hosts"
+description = "Single-artifact WASI runtime (JSON-RPC over stdin and stdout) for embedding Kestrel in Go, Python, Java, .NET, and polyglot hosts"
 keywords = ["ai", "coding-agent", "llm", "wasi", "webassembly"]
 categories = ["wasm", "development-tools"]
 

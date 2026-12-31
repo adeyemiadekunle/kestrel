@@ -446,7 +446,7 @@ struct TerminalPrintState {
     batch_failed: usize,
     batch_edits: Vec<String>,
     batch_plan: Option<(usize, usize)>,
-    pending_edits: BTreeMap<String, String>,
+    pending_edits: BTreeMap<String, Vec<String>>,
 }
 
 impl TerminalPrintState {
@@ -515,6 +515,19 @@ fn format_work_summary(
         parts.push(format!("{failed} failed"));
     }
     Some(parts.join(" · "))
+}
+
+/// The files that a call changes if it succeeds.
+fn edited_paths(tool: &str, args: &Value) -> Vec<String> {
+    match tool {
+        "edit_file" | "write_file" => args["path"]
+            .as_str()
+            .map(String::from)
+            .into_iter()
+            .collect(),
+        "apply_patch" => crate::tools::patch::touched_paths(args),
+        _ => Vec::new(),
+    }
 }
 
 fn plan_counts(args: &Value) -> Option<(usize, usize)> {
@@ -625,10 +638,9 @@ impl EventSink for TerminalEventSink {
                     st.in_text = false;
                 }
                 if self.compact {
-                    if matches!(name.as_str(), "edit_file" | "write_file") {
-                        if let Some(path) = arguments.get("path").and_then(|v| v.as_str()) {
-                            st.pending_edits.insert(id.clone(), path.to_string());
-                        }
+                    let edited = edited_paths(name, arguments);
+                    if !edited.is_empty() {
+                        st.pending_edits.insert(id.clone(), edited);
                     } else if matches!(name.as_str(), "task_plan" | "exit_plan_mode") {
                         if let Some(counts) = plan_counts(arguments) {
                             st.batch_plan = Some(counts);
@@ -653,7 +665,7 @@ impl EventSink for TerminalEventSink {
                 ..
             } => {
                 if self.compact {
-                    let edited_path = st.pending_edits.remove(id);
+                    let edited = st.pending_edits.remove(id).unwrap_or_default();
                     if !matches!(name.as_str(), "task_plan" | "exit_plan_mode") {
                         st.batch_tools += 1;
                         st.batch_ms = st.batch_ms.saturating_add(*duration_ms);
@@ -672,9 +684,11 @@ impl EventSink for TerminalEventSink {
                             terminal_safe(name),
                             terminal_safe(&first_line)
                         );
-                    } else if let Some(path) = edited_path {
-                        if !st.batch_edits.contains(&path) {
-                            st.batch_edits.push(path);
+                    } else {
+                        for path in edited {
+                            if !st.batch_edits.contains(&path) {
+                                st.batch_edits.push(path);
+                            }
                         }
                     }
                     return;
@@ -5012,6 +5026,22 @@ mod tests {
             before_len,
             "/btw must not append to session history"
         );
+    }
+
+    #[test]
+    fn work_summary_counts_the_files_of_a_patch() {
+        let patch = "*** Begin Patch\n*** Add File: a.txt\n+hi\n*** Update File: b.txt\n@@\n-x\n+y\n*** Delete File: c.txt\n*** End Patch\n";
+        assert_eq!(
+            edited_paths("apply_patch", &json!({ "patch": patch })),
+            ["a.txt", "b.txt", "c.txt"]
+        );
+        let unified = "--- a/src/x.rs\n+++ b/src/x.rs\n@@ -1 +1 @@\n-x\n+y\n";
+        assert_eq!(
+            edited_paths("apply_patch", &json!({ "patch": unified })),
+            ["src/x.rs"]
+        );
+        assert_eq!(edited_paths("write_file", &json!({ "path": "d" })), ["d"]);
+        assert!(edited_paths("bash", &json!({ "command": "ls" })).is_empty());
     }
 
     #[test]

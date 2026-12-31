@@ -1,5 +1,5 @@
 #!/usr/bin/env sh
-# Build the single-artifact WASI Preview 2 component (`kestrel-wasi.wasm`) + WIT contract.
+# Build the single-artifact WASI runtime (`kestrel-wasi.wasm`), with the draft of its WIT interface.
 # Usage:
 #   ./scripts/build-wasi.sh [output-dir] [target]
 

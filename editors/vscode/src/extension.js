@@ -116,9 +116,7 @@ class ChatView {
         await this.compare(number);
         break;
       case "compareMany":
-        for (const n of Array.isArray(number) ? number : [number]) {
-          await this.compare(n);
-        }
+        await this.compareMany(number);
         break;
       case "undo":
         await this.send("/undo");
@@ -462,16 +460,32 @@ class ChatView {
     await this.focus();
   }
 
-  async compare(number) {
+  /** A change as `{ name, path, before, after }`, where the last two can be opened. */
+  sides(number) {
     const change = this.chat?.change(number);
-    if (!change) return;
+    if (!change) return undefined;
     const name = path.basename(change.path);
     const [before, after] = ["before", "after"].map((side) => {
       const uri = vscode.Uri.from({ scheme: COMPARED, path: `/${number}/${side}/${name}`, query: this.chat.id });
       this.compared.set(uri.toString(), change[side]);
       return uri;
     });
+    return { name, path: change.path, before, after };
+  }
+
+  async compare(number) {
+    const sides = this.sides(number);
+    if (!sides) return;
+    const { name, before, after } = sides;
     await vscode.commands.executeCommand("vscode.diff", before, after, `${name}: change by Kestrel`, { preview: true });
+  }
+
+  /** Shows several changes in one editor, as each preview would take the place of the one before. */
+  async compareMany(numbers) {
+    if (numbers.length === 1) return this.compare(numbers[0]);
+    const all = numbers.map((number) => this.sides(number)).filter(Boolean);
+    const files = all.map(({ path: file, before, after }) => [vscode.Uri.file(file), before, after]);
+    if (files.length) await vscode.commands.executeCommand("vscode.changes", "Changes by Kestrel", files);
   }
 
   async openTarget(target) {

@@ -232,7 +232,8 @@ jobs:
           test "$SIZE" -le 3670016
       - name: Build Release WASI Component (wasm32-wasip2)
         run: |
-          sh ./scripts/build-wasi.sh
+          # Run as release.yml runs it, so that a script which is not executable fails here.
+          ./scripts/build-wasi.sh
           WASI_SIZE=$(stat -c%s "dist/wasi/kestrel-wasi.wasm")
           echo "WASI component size: ${WASI_SIZE} bytes"
           test -s dist/wasi/kestrel.wit
@@ -314,7 +315,7 @@ jobs:
       - name: Test the VS Code Extension
         env:
           KESTREL_BIN: ${{ github.workspace }}/target/debug/kestrel
-        run: node --test editors/vscode/test/chat.test.js
+        run: node --test editors/vscode/test/*.test.js
       - name: Package the VS Code Extension
         working-directory: editors/vscode
         run: npx --yes @vscode/vsce@4.1.1 package --no-dependencies --out "$RUNNER_TEMP/kestrel.vsix"

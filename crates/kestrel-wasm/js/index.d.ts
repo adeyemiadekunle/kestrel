@@ -311,6 +311,8 @@ export declare class Kestrel {
   );
 
   readonly disposed: boolean;
+  /** Whether a script is running, also while it waits for a tool. */
+  readonly busy: boolean;
   readonly raw: RawWasmHarness;
 
   listModels(provider?: string): ModelCatalogEntry[];
@@ -327,6 +329,11 @@ export declare class Kestrel {
   removeTool(name: string): boolean;
   listTools(): ToolDefinition[];
   getToolHandler(name: string): ToolHandler | undefined;
+  /**
+   * Rejects with `POLICY_DENIED` unless the policy of this instance, and `policy` too, let the
+   * tool run. For hosts that call the handler of a tool themselves.
+   */
+  checkToolPolicy(name: string, args?: Record<string, unknown>, policy?: ToolPolicy): Promise<void>;
   searchTools(query: string, options?: number | { limit?: number }): ToolSearchHit[];
 
   registerSkill(markdown: string, fallbackName?: string): ParsedSkill;

@@ -1,5 +1,6 @@
 import { formatDuration, groupTurns, splitChoiceLabel, splitQuestionProgress } from "./format.js";
 import { codeBlock, make, markdown } from "./markdown.js";
+import { createReconciler } from "./reconcile.js";
 import { createSelect } from "./select.js";
 
 const editor = acquireVsCodeApi();
@@ -100,65 +101,78 @@ const iconButton = (iconName, title, onclick, extraClass = "") =>
 
 /* Conversation rendering */
 
+const updateLog = createReconciler(log);
+
 function renderLog() {
   const turns = groupTurns(items);
   const lastTurnIndex = turns.length - 1;
-  const nodes = [];
+  const parts = [];
+  // What a part shows has to be in `deps`. An item that changes is always a new object.
+  const add = (key, deps, build) => parts.push({ key, deps, build });
+  const plan = JSON.stringify(state.plan);
 
   for (const turn of turns) {
     const isLastTurn = turn.index === lastTurnIndex;
 
     if (turn.user) {
-      const { item } = turn.user;
-      const files = (item.attached ?? []).map(({ name }) => make("span", { class: "chip" }, name));
-      nodes.push(
-        make(
+      const { item, number } = turn.user;
+      add(`item-${number}`, [item], () => {
+        const files = (item.attached ?? []).map(({ name }) => make("span", { class: "chip" }, name));
+        return make(
           "div",
           { class: "item user" },
           make("div", { class: "text" }, item.text),
           files.length > 0 && make("div", { class: "chips" }, ...files),
-        ),
-      );
+        );
+      });
     }
 
     const showInlinePlanHere = isLastTurn && state.plan.length > 0;
     if (showInlinePlanHere && turn.lastWorkIndex === -1) {
-      nodes.push(renderStandalonePlan(`plan-${turn.key}`));
+      const key = `plan-${turn.key}`;
+      add(key, [plan, expandedPlan.has(key)], () => renderStandalonePlan(key));
     }
 
     turn.blocks.forEach((block, blockIdx) => {
       if (block.kind === "work") {
-        const attachPlan = showInlinePlanHere && blockIdx === turn.lastWorkIndex;
-        nodes.push(renderWorkGroup(block, attachPlan ? state.plan : null));
-      } else if (block.kind === "agent") {
-        nodes.push(make("div", { class: "item reply" }, markdown(block.item.text, open)));
-      } else if (block.kind === "error") {
-        nodes.push(
-          make(
-            "div",
-            { class: "item error", role: "alert" },
-            make("div", { class: "text" }, block.item.text),
-            ...(block.item.actions ?? []).map(({ name, does }) =>
-              make("button", { type: "button", onclick: () => send(does) }, name),
-            ),
+        const steps = showInlinePlanHere && blockIdx === turn.lastWorkIndex ? state.plan : null;
+        const deps = [
+          steps && plan,
+          expandedWork.has(block.key),
+          expandedPlan.has(`plan-${block.key}`),
+          ...block.entries.map(({ item }) => item),
+        ];
+        add(block.key, deps, () => renderWorkGroup(block, steps));
+        return;
+      }
+      const { item, number } = block;
+      add(`item-${number}`, [item], () => {
+        if (block.kind === "agent") return make("div", { class: "item reply" }, markdown(item.text, open));
+        if (block.kind !== "error") return make("div", { class: "item note" }, item.text);
+        return make(
+          "div",
+          { class: "item error", role: "alert" },
+          make("div", { class: "text" }, item.text),
+          ...(item.actions ?? []).map(({ name, does }) =>
+            make("button", { type: "button", onclick: () => send(does) }, name),
           ),
         );
-      } else {
-        nodes.push(make("div", { class: "item note" }, block.item.text));
-      }
+      });
     });
 
     if (turn.changes.length > 0) {
-      nodes.push(renderChangesCard(turn));
+      const deps = [expandedChanges.has(turn.key), JSON.stringify(turn.changes)];
+      add(`changes-${turn.key}`, deps, () => renderChangesCard(turn));
     }
 
     const turnDone = !(isLastTurn && state.isBusy);
     if (turnDone && (turn.replyText.trim() || turn.changes.length > 0)) {
-      nodes.push(renderTurnFooter(turn, isLastTurn));
+      const deps = [turn.replyText, turn.changes.length, turn.durationMs, isLastTurn];
+      add(`footer-${turn.key}`, deps, () => renderTurnFooter(turn, isLastTurn));
     }
   }
 
-  log.replaceChildren(...nodes);
+  updateLog(parts);
 }
 
 function renderPlanChecklist(steps) {
@@ -717,8 +731,7 @@ function renderQueue() {
       "aria-expanded": String(queueExpanded),
       onclick: () => {
         queueExpanded = !queueExpanded;
-        renderBackgrounds();
-  renderQueue();
+        renderQueue();
       },
     },
     make("span", { class: "queue-title" }, "Queued Messages"),

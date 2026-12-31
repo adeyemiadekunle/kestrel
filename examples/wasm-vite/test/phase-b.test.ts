@@ -102,6 +102,27 @@ test("createLocalModelAdapter streams Ollama NDJSON, OpenAI-compatible SSE, and 
   const webRes = await webllm.chat([{ role: "user", content: "Ping" }]);
   assert.equal(webRes.content, "Zero cloud!");
   assert.deepEqual(webRes.usage, { input_tokens: 4, output_tokens: 2 });
+
+  // WebLLM streams tool calls in parts, as OpenAI does.
+  const calling = createLocalModelAdapter({
+    provider: "webllm",
+    engine: {
+      chat: {
+        completions: {
+          create: async () => ({
+            async *[Symbol.asyncIterator]() {
+              yield { choices: [{ delta: { tool_calls: [{ index: 0, id: "w1", function: { name: "read_file", arguments: '{"pa' } }] } }] };
+              yield { choices: [{ delta: { tool_calls: [{ index: 0, function: { arguments: 'th":"a"}' } }, { index: 1, function: { name: "list_files" } }] } }] };
+            },
+          }),
+        },
+      },
+    },
+  });
+  assert.deepEqual((await calling.chat([{ role: "user", content: "Read" }])).toolCalls, [
+    { id: "w1", name: "read_file", arguments: { path: "a" } },
+    { id: "local_call_1", name: "list_files", arguments: {} },
+  ]);
 });
 
 test("registerLocalWorkspaceTools enforces path safety, edits files, parses notebooks, and mounts OPFS", async () => {
@@ -223,6 +244,11 @@ test("createWebViewHost and createWebViewClient bridge RPC, native tools, stream
       },
       async () => "en-NG",
     );
+
+    // Bytes survive JSON: what comes back is about the PDF, and not about how it was sent.
+    const pdf = new Uint8Array(70_000).fill(65);
+    const inProcess = (() => { try { return kestrel.readPdf(pdf); } catch (err) { return (err as Error).message; } })();
+    assert.deepEqual(await client.readPdf(pdf).catch((err: Error) => err.message), inProcess);
 
     const hits = await client.searchTools("mobile device locale", { limit: 2 });
     assert.equal(hits[0]?.name, "device_locale");

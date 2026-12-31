@@ -1,4 +1,4 @@
-import { Kestrel, KestrelError } from "./index.js";
+import { Kestrel } from "./index.js";
 
 const DEFAULT_PROTOCOL_VERSION = "2025-03-26";
 const SEARCH_TOOL_NAME = "kestrel_search_tools";
@@ -61,22 +61,6 @@ function rpcError(id, code, message, cors, httpStatus = 200) {
     httpStatus,
     cors,
   );
-}
-
-async function checkEdgePolicy(policy, name, args) {
-  if (!policy) return;
-  if (Array.isArray(policy.denyTools) && policy.denyTools.includes(name)) {
-    throw new KestrelError("POLICY_DENIED", `Tool '${name}' is denied by policy`);
-  }
-  if (Array.isArray(policy.allowTools) && !policy.allowTools.includes(name)) {
-    throw new KestrelError("POLICY_DENIED", `Tool '${name}' is not in allowTools`);
-  }
-  if (typeof policy.beforeToolCall === "function") {
-    const allowed = await policy.beforeToolCall(name, args);
-    if (!allowed) {
-      throw new KestrelError("POLICY_DENIED", `Tool '${name}' was rejected by beforeToolCall`);
-    }
-  }
 }
 
 function formatToolText(value) {
@@ -276,7 +260,8 @@ export function createMcpEdgeHandler(options = {}) {
       }
 
       try {
-        await checkEdgePolicy(options.policy, toolName, toolArgs);
+        // Both the policy of the instance and that of the handler count, as in Code Mode.
+        await kestrel.checkToolPolicy(toolName, toolArgs, options.policy);
         const raw = await handler(toolArgs, { name: toolName, signal: request.signal });
         const { text, isError } = formatToolText(raw);
         return rpcResult(

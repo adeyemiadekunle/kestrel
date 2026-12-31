@@ -57,7 +57,7 @@ export class KestrelPool {
     }
     let evicted = 0;
     for (const [id, entry] of this._sessions.entries()) {
-      if (now - entry.lastUsedAt >= this._idleTtlMs) {
+      if (!entry.instance.busy && now - entry.lastUsedAt >= this._idleTtlMs) {
         this._sessions.delete(id);
         entry.instance.dispose();
         evicted += 1;
@@ -66,13 +66,19 @@ export class KestrelPool {
     return evicted;
   }
 
+  /** Makes room for one more. A sandbox that runs a script is never taken away from its tenant. */
   _evictOldestIfNeeded() {
-    while (this._sessions.size >= this._maxSessions) {
-      const oldestKey = this._sessions.keys().next().value;
-      if (oldestKey === undefined) break;
-      const entry = this._sessions.get(oldestKey);
-      this._sessions.delete(oldestKey);
-      entry?.instance.dispose();
+    for (const [id, entry] of this._sessions) {
+      if (this._sessions.size < this._maxSessions) return;
+      if (entry.instance.busy) continue;
+      this._sessions.delete(id);
+      entry.instance.dispose();
+    }
+    if (this._sessions.size >= this._maxSessions) {
+      throw new KestrelError(
+        "LIMIT_EXCEEDED",
+        `All ${this._maxSessions} sandboxes of the pool are running scripts`,
+      );
     }
   }
 
@@ -142,13 +148,15 @@ export class KestrelPool {
    * @param {string | object} options
    */
   async executeForTenant(tenantId, options) {
-    const kestrel = await this.acquire(tenantId);
-    const report = await kestrel.executeCode(options);
-    const entry = this._sessions.get(tenantId);
-    if (entry) {
-      entry.lastUsedAt = Date.now();
+    let kestrel = await this.acquire(tenantId);
+    // Another tenant may have taken its place before this one could begin.
+    while (kestrel.disposed) kestrel = await this.acquire(tenantId);
+    try {
+      return await kestrel.executeCode(options);
+    } finally {
+      const entry = this._sessions.get(tenantId);
+      if (entry) entry.lastUsedAt = Date.now();
     }
-    return report;
   }
 
   /**

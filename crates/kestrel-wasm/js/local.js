@@ -81,6 +81,25 @@ function normalizeToolCall(raw, index) {
   };
 }
 
+/** Collects the parts of tool calls that an OpenAI-style stream sends one after another. */
+function addToolCallDeltas(partials, deltas) {
+  for (const tc of deltas) {
+    const idx = typeof tc.index === "number" ? tc.index : partials.size;
+    const cur = partials.get(idx) ?? { id: `local_call_${idx}`, name: "", args: "" };
+    if (tc.id) cur.id = tc.id;
+    if (tc.function?.name) cur.name += tc.function.name;
+    if (tc.function?.arguments) cur.args += tc.function.arguments;
+    partials.set(idx, cur);
+  }
+}
+
+function finishToolCalls(partials) {
+  const inOrder = [...partials.entries()].sort((a, b) => a[0] - b[0]);
+  return inOrder.map(([, { id, name, args }], index) =>
+    normalizeToolCall({ id, function: { name, arguments: args || "{}" } }, index),
+  );
+}
+
 /**
  * Create a privacy-first local model adapter supporting Ollama, local OpenAI-compatible
  * servers (LM Studio, llama.cpp, vLLM), and in-browser WebGPU engines (WebLLM).
@@ -230,30 +249,12 @@ export function createLocalModelAdapter(options) {
         yield { type: "text_delta", text: delta.content };
       }
       if (Array.isArray(delta.tool_calls)) {
-        for (const tc of delta.tool_calls) {
-          const idx = typeof tc.index === "number" ? tc.index : partials.size;
-          const cur = partials.get(idx) ?? {
-            id: tc.id ?? `local_call_${idx}`,
-            name: "",
-            args: "",
-          };
-          if (tc.id) cur.id = tc.id;
-          if (tc.function?.name) cur.name += tc.function.name;
-          if (tc.function?.arguments) cur.args += tc.function.arguments;
-          partials.set(idx, cur);
-        }
+        addToolCallDeltas(partials, delta.tool_calls);
       }
     }
 
-    const toolCalls = [];
-    for (const [, item] of [...partials.entries()].sort((a, b) => a[0] - b[0])) {
-      const normalized = normalizeToolCall(
-        { id: item.id, function: { name: item.name, arguments: item.args } },
-        toolCalls.length,
-      );
-      toolCalls.push(normalized);
-      yield { type: "tool_call", call: normalized };
-    }
+    const toolCalls = finishToolCalls(partials);
+    for (const call of toolCalls) yield { type: "tool_call", call };
 
     yield {
       type: "done",
@@ -279,6 +280,7 @@ export function createLocalModelAdapter(options) {
     let usage = { input_tokens: 0, output_tokens: 0 };
 
     if (response && typeof response[Symbol.asyncIterator] === "function") {
+      const partials = new Map();
       for await (const chunk of response) {
         if (callOpts.signal?.aborted) {
           throw new KestrelError("ABORTED", "Local WebLLM stream was aborted");
@@ -288,12 +290,17 @@ export function createLocalModelAdapter(options) {
           fullText += delta.content;
           yield { type: "text_delta", text: delta.content };
         }
+        if (Array.isArray(delta?.tool_calls)) addToolCallDeltas(partials, delta.tool_calls);
         if (chunk?.usage) {
           usage = {
             input_tokens: Number(chunk.usage.prompt_tokens ?? 0),
             output_tokens: Number(chunk.usage.completion_tokens ?? 0),
           };
         }
+      }
+      for (const call of finishToolCalls(partials)) {
+        toolCalls.push(call);
+        yield { type: "tool_call", call };
       }
     } else {
       const msg = response?.choices?.[0]?.message ?? {};

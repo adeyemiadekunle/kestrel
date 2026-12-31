@@ -18,11 +18,7 @@
 2. Run `kestrel` once in a terminal, to choose a model and save its key.
 3. Open a folder, and then Kestrel in the bar at the side.
 
-It works on macOS, Linux and Windows, also with WSL, SSH and containers. Install Kestrel where the project is.
-
-## VS Code for the Web (`vscode.dev` / `github.dev`)
-
-The extension also ships a browser entrypoint (`src/web.js`, registered via `"browser"` in `package.json`) backed by [`@kestrel-code/wasm`](https://www.npmjs.com/package/@kestrel-code/wasm) and `@kestrel-code/wasm/ide`. In virtual workspaces without a local `kestrel` binary, it mounts `vscode.workspace.fs` as a path-confined virtual workspace for BM25 tool discovery, Code Mode execution, and cursor suggestion prompts.
+It works on macOS, Linux and Windows, also with WSL, SSH and containers. Install Kestrel where the project is. It does not work in VS Code for the Web (`vscode.dev`), which cannot run programs.
 
 ## Suggestions
 

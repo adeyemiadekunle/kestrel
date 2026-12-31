@@ -873,6 +873,11 @@ fn an_editor_hears_when_a_background_command_ends() {
         text.contains("sleep 1; exit 4") && text.contains("exit code 4"),
         "{text}"
     );
+    // Tells the chat which of its commands has ended.
+    assert_eq!(news["params"]["exitCode"], 4);
+    let id = news["params"]["taskId"].as_str().unwrap();
+    let names_it = |m: &Value| m["params"]["update"]["content"].to_string().contains(id);
+    assert!(seen.iter().any(names_it), "{id}");
 }
 
 #[test]

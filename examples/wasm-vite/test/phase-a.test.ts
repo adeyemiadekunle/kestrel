@@ -231,3 +231,64 @@ test("KestrelPool isolates tenants, enforces LRU maxSessions, sweeps idle TTL, a
     (err: unknown) => err instanceof KestrelError && err.code === "DISPOSED",
   );
 });
+
+test("tools/call follows the policy of the Kestrel instance and that of the handler", async () => {
+  const ran: string[] = [];
+  let asked = 0;
+  const beforeToolCall = () => {
+    asked += 1;
+    return true;
+  };
+  const kestrel = await Kestrel.create({ wasm: wasmBytes, policy: { denyTools: ["drop_db"], beforeToolCall } });
+  try {
+    for (const name of ["drop_db", "wipe", "read"]) {
+      kestrel.addTool({ name, description: name, parameters: { type: "object", properties: {} } }, () => {
+        ran.push(name);
+        return name;
+      });
+    }
+    const handler = createMcpEdgeHandler({ kestrel, policy: { denyTools: ["wipe"], beforeToolCall } });
+    const call = async (name: string) => {
+      const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name } });
+      const reply = await handler(new Request("https://edge.local/mcp", { method: "POST", body }));
+      return ((await reply.json()) as { result: { isError: boolean } }).result.isError;
+    };
+    assert.deepEqual([await call("drop_db"), await call("wipe"), await call("read")], [true, true, false]);
+    assert.deepEqual(ran, ["read"]);
+    // The same hook in both places is asked once.
+    assert.equal(asked, 1);
+  } finally {
+    kestrel.dispose();
+  }
+});
+
+test("KestrelPool never takes a sandbox away from a running script", async () => {
+  const pool = new KestrelPool({ wasm: wasmBytes, maxSessions: 1, idleTtlMs: 1_000 });
+  try {
+    let finish = () => {};
+    const waits = new Promise<void>((resolve) => { finish = resolve; });
+    const run = pool.executeForTenant("a", {
+      code: `return tools.slow({}).content;`,
+      tools: { slow: async () => { await waits; return "ok"; } },
+    });
+    while (!(pool.has("a") && (await pool.acquire("a")).busy)) await new Promise((resolve) => setTimeout(resolve, 1));
+    assert.equal(pool.sweep(Date.now() + 5_000), 0);
+    await assert.rejects(
+      () => pool.acquire("b"),
+      (err: unknown) => err instanceof KestrelError && err.code === "LIMIT_EXCEEDED",
+    );
+    finish();
+    assert.equal((await run).return_value, "ok");
+    await pool.acquire("b");
+    assert.deepEqual([pool.has("a"), pool.has("b")], [false, true]);
+
+    // Tenants that come at the same time do not break each other either.
+    const both = await Promise.allSettled(["c", "d"].map((id) => pool.executeForTenant(id, "return 1;")));
+    for (const one of both) {
+      if (one.status === "rejected") assert.equal((one.reason as KestrelError).code, "LIMIT_EXCEEDED");
+    }
+    assert.ok(both.some(({ status }) => status === "fulfilled"));
+  } finally {
+    pool.disposeAll();
+  }
+});

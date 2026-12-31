@@ -1,6 +1,8 @@
-# `kestrel-wasi` — Single-Artifact Polyglot WASI / Component Model Runtime
+# `kestrel-wasi` — Single-Artifact Polyglot WASI Runtime
 
-Embed Kestrel's portable Rust core (Code Mode VM, Okapi BM25 tool discovery, universal LLM request normalizer, XML tag extraction/filtering, `SKILL.md` matching, JSON Schema validation, PDF & Jupyter notebook extraction, and token cost estimation) in **Go, Python, Java, C# / .NET, Ruby, or any WASI host** using a single `.wasm` artifact — with **zero native FFI builds** and hardware-enforced WASM sandboxing.
+Embed Kestrel's portable Rust core (Code Mode VM, Okapi BM25 tool discovery, universal LLM request normalizer, XML tag extraction/filtering, `SKILL.md` matching, JSON Schema validation, PDF & Jupyter notebook extraction, and token cost estimation) in **Go, Python, Java, C# / .NET, Ruby, or any WASI host** using a single `.wasm` artifact — with **zero native FFI builds**, inside the sandbox of the WASM runtime.
+
+It is a WASI command: the host starts it and exchanges [JSON-RPC 2.0](#supported-json-rpc-methods) messages with it, one per line, over stdin and stdout.
 
 ## Build the Single Artifact
 
@@ -21,7 +23,7 @@ printf '%s\n' \
   | wasmtime run dist/wasi/kestrel-wasi.wasm
 ```
 
-Inspect the embedded WIT Component Model contract (`wit/kestrel.wit`):
+[`wit/kestrel.wit`](wit/kestrel.wit) is a draft of the same operations as a typed Component Model interface. The artifact **does not import or export it yet**, so bindings generated from it (`wit-bindgen`, `componentize-py`, `jco`) do not work with it. To print it:
 
 ```bash
 wasmtime run dist/wasi/kestrel-wasi.wasm -- --wit
@@ -49,7 +51,10 @@ The polyglot host executes the tool and writes one JSON-RPC response line back t
 - **Python (`wasmtime`)**: [examples/python/host.py](examples/python/host.py)
 - **C# / .NET (`Wasmtime`)**: [examples/dotnet/Program.cs](examples/dotnet/Program.cs)
 - **Java (`Chicory`, pure JVM)**: [examples/java/KestrelWasiHost.java](examples/java/KestrelWasiHost.java)
-- **WIT Component Model contract**: [wit/kestrel.wit](wit/kestrel.wit)
+
+Requests that the host sends while a script waits for a tool are answered afterwards, in order.
+
+The starters send all requests at once. A host whose scripts call tools has to answer `host.call_tool` while the program runs, as described above.
 
 ## Supported JSON-RPC Methods
 

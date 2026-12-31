@@ -21,7 +21,10 @@ export interface McpEdgeHandlerOptions {
   skills?: Array<string | { markdown: string; fallbackName?: string }>;
   /** Default Code Mode limits when `exposeCodeMode` is enabled. */
   limits?: VmExecutionLimits;
-  /** Tool permission policy enforced on both `tools/call` and Code Mode runs. */
+  /**
+   * Tool permission policy enforced on both `tools/call` and Code Mode runs, on top of the policy
+   * that the {@link Kestrel} instance has itself.
+   */
   policy?: ToolPolicy;
   /** Expose built-in `kestrel_search_tools` BM25 router tool (default: `true`). */
   exposeSearchTool?: boolean;

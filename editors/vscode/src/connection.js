@@ -109,7 +109,8 @@ class Connection extends EventEmitter {
     if (method === "session/update") {
       this.emit("update", params.sessionId, params.update);
     } else if (method === "_kestrel/task_ended") {
-      this.emit("taskEnded", params.sessionId, params.text);
+      const { sessionId, text, taskId, exitCode } = params;
+      this.emit("taskEnded", sessionId, text, { taskId, exitCode });
     } else if (method === "session/request_permission") {
       const { optionId, words } = (await this._ask?.(params)) ?? {};
       const outcome = optionId ? { outcome: "selected", optionId } : { outcome: "cancelled" };

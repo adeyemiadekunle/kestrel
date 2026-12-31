@@ -168,10 +168,10 @@ const changed = kestrel.editNotebook(cells.replace("price = 5", "price = 6"), no
 
 Where `@kestrel-code/wasm` fits across environments:
 
-1. **Browser IDEs & extensions** (`@kestrel-code/wasm/ide` `registerBrowserIdeAdapter` / `createVsCodeWebFs`, plus VS Code Web `editors/vscode/src/web.js` and Zed WASM/Edge MCP workflows) without requiring a local native binary.
+1. **Browser IDEs & extensions** (`@kestrel-code/wasm/ide` `registerBrowserIdeAdapter` / `createVsCodeWebFs`, and Zed WASM/Edge MCP workflows) without requiring a local native binary.
 2. **Multi-tenant server-side sandboxing** (`@kestrel-code/wasm/sandbox` `KestrelPool`) with ~1 ms isolation, fuel/time/state ceilings, and LRU eviction.
 3. **Offline / privacy-first local agents** (`@kestrel-code/wasm/local` `createLocalModelAdapter` + `registerLocalWorkspaceTools`) running over OPFS files, PDFs, notebooks, and Ollama / LM Studio / WebLLM so sensitive files stay on-device.
-4. **Single-artifact polyglot SDKs** ([`crates/kestrel-wasi`](https://github.com/kunemi-group/kestrel/tree/main/crates/kestrel-wasi) — `wasm32-wasip2` / `wasm32-wasip1` + `wit/kestrel.wit` with starters for Go `wazero`, Python `wasmtime`, Java `Chicory`, and C#/.NET `Wasmtime`).
+4. **Single-artifact polyglot SDKs** ([`crates/kestrel-wasi`](https://github.com/kunemi-group/kestrel/tree/main/crates/kestrel-wasi) — `wasm32-wasip2` / `wasm32-wasip1`, JSON-RPC over stdin and stdout, with starters for Go `wazero`, Python `wasmtime`, Java `Chicory`, and C#/.NET `Wasmtime`).
 5. **Remote / Edge MCP servers & BM25 tool routers** (`@kestrel-code/wasm/edge` `createMcpEdgeHandler`) on Cloudflare Workers, Durable Objects, Deno Deploy, and Vercel Edge.
 6. **Interactive docs, prompt & eval playgrounds** running normalization, tool search, cost checks, and Code Mode scripts directly in the browser.
 7. **Mobile & hybrid WebView apps** (`@kestrel-code/wasm/bridge` `createWebViewHost` / `createWebViewClient`) for Capacitor, React Native WebView, Electron, and Tauri with bidirectional native tool RPC and streaming.

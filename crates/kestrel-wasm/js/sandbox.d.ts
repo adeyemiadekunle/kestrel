@@ -10,7 +10,10 @@ import type {
 export interface KestrelPoolOptions {
   /** Custom `.wasm` module/bytes/URL used for every tenant instance. */
   wasm?: WasmInitSource;
-  /** Maximum live tenant WASM instances before LRU eviction (default: 64). */
+  /**
+   * Maximum live tenant WASM instances before LRU eviction (default: 64). One that runs a script is
+   * not evicted. If all do, a new tenant is refused with `LIMIT_EXCEEDED`.
+   */
   maxSessions?: number;
   /** Idle duration in ms before a tenant sandbox is automatically disposed (default: 300,000). */
   idleTtlMs?: number;

@@ -1,4 +1,4 @@
-//! Portable WASI Preview 2 / Component Model runtime for Kestrel.
+//! Portable WASI runtime for Kestrel, which speaks JSON-RPC over stdin and stdout.
 //!
 //! Embeds Kestrel's zero-OS core (Code Mode VM, Okapi BM25 tool search, universal LLM request
 //! normalization, XML extraction/filtering, `SKILL.md` matching, JSON Schema validation, PDF &
@@ -27,11 +27,11 @@ use kestrel_core::vm::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::cell::Cell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::{BufRead, Write};
 use std::time::{Duration, Instant};
 
-/// Embedded canonical WIT Component Model contract (`wit/kestrel.wit`).
+/// Draft of a WIT interface with the same operations (`wit/kestrel.wit`). Not exported yet.
 pub const WIT_CONTRACT: &str = include_str!("../wit/kestrel.wit");
 
 const DEFAULT_MAX_OUTPUT_BYTES: usize = 262_144;
@@ -103,7 +103,7 @@ fn report_output_bytes(report: &VmExecutionReport) -> usize {
     ret.saturating_add(logs)
 }
 
-/// Stateful Kestrel WASI session implementing the `kestrel:runtime` WIT interface.
+/// Stateful Kestrel WASI session, with the operations that the JSON-RPC methods call.
 #[derive(Default)]
 pub struct WasiSession {
     tool_defs: Vec<ToolDefinition>,
@@ -572,13 +572,19 @@ impl WasiSession {
         mut reader: R,
         mut writer: W,
     ) -> std::io::Result<()> {
-        let mut line = String::new();
+        // Lines that came while a script waited for a tool
+        let mut waiting = VecDeque::new();
         loop {
-            line.clear();
-            let n = reader.read_line(&mut line)?;
-            if n == 0 {
-                break;
-            }
+            let line = match waiting.pop_front() {
+                Some(line) => line,
+                None => {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line)? == 0 {
+                        break;
+                    }
+                    line
+                }
+            };
             let trimmed = line.trim();
             if trimmed.is_empty() {
                 continue;
@@ -605,14 +611,16 @@ impl WasiSession {
                 .to_string();
             let params = req.get("params").cloned().unwrap_or_else(|| json!({}));
 
-            let response = match self.dispatch_method(&method, params, &mut reader, &mut writer) {
-                Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
-                Err(err) => json!({
-                    "jsonrpc": "2.0",
-                    "id": id,
-                    "error": { "code": -32000, "message": err.to_string() },
-                }),
-            };
+            let response =
+                match self.dispatch_method(&method, params, &mut reader, &mut writer, &mut waiting)
+                {
+                    Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
+                    Err(err) => json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "error": { "code": -32000, "message": err.to_string() },
+                    }),
+                };
             write_json_line(&mut writer, &response)?;
         }
         Ok(())
@@ -624,6 +632,7 @@ impl WasiSession {
         params: Value,
         reader: &mut R,
         writer: &mut W,
+        waiting: &mut VecDeque<String>,
     ) -> Result<Value> {
         match method {
             "wit" => Ok(json!({ "wit": WIT_CONTRACT })),
@@ -790,12 +799,28 @@ impl WasiSession {
                             "params": { "name": name, "args": args },
                         }),
                     )?;
-                    let mut reply_line = String::new();
-                    let read = reader.read_line(&mut reply_line)?;
-                    if read == 0 {
-                        bail!("host closed stdin while awaiting tool '{name}'");
-                    }
-                    let reply: Value = serde_json::from_str(reply_line.trim())?;
+                    let reply = loop {
+                        let mut line = String::new();
+                        if reader.read_line(&mut line)? == 0 {
+                            bail!("host closed stdin while awaiting tool '{name}'");
+                        }
+                        if line.trim().is_empty() {
+                            continue;
+                        }
+                        let message: Value = serde_json::from_str(line.trim())?;
+                        // A host may send its next requests without waiting for this one to end.
+                        if message.get("method").is_some() {
+                            waiting.push_back(line);
+                            continue;
+                        }
+                        if message["id"] != call_id.as_str() {
+                            bail!(
+                                "expected the answer to {call_id}, but got one to {}",
+                                message["id"]
+                            );
+                        }
+                        break message;
+                    };
                     if let Some(err) = reply.get("error") {
                         let msg = err
                             .get("message")
@@ -820,9 +845,9 @@ impl WasiSession {
                             content: result.to_string(),
                         })
                     }
-                })?;
+                });
                 self.next_host_call_id = next_id;
-                Ok(serde_json::to_value(report)?)
+                Ok(serde_json::to_value(report?)?)
             }
             other => bail!("unknown method: {other}"),
         }
@@ -989,5 +1014,36 @@ mod tests {
         // Normalized request for id 3:
         assert_eq!(lines[3]["id"], 3);
         assert_eq!(lines[3]["result"]["request"]["thinking_level"], "xhigh");
+    }
+
+    #[test]
+    fn requests_that_come_while_a_tool_runs_wait_for_their_turn() {
+        let lines = [
+            json!({ "jsonrpc": "2.0", "id": 1, "method": "execute_code", "params": {
+                "code": "state.a = tools.ask({}).content; return state.a;"
+            }}),
+            // Sent before the answer to the tool call
+            json!({ "jsonrpc": "2.0", "id": 2, "method": "get_state" }),
+            json!({ "jsonrpc": "2.0", "id": "host_tool_1", "result": { "is_error": false, "content": "51" } }),
+            json!({ "jsonrpc": "2.0", "id": 3, "method": "list_tools" }),
+        ];
+        let input: String = lines.iter().map(|line| format!("{line}\n")).collect();
+        let mut output = Vec::new();
+        let mut session = WasiSession::new();
+        session
+            .run_stdio_loop(std::io::Cursor::new(input), &mut output)
+            .unwrap();
+        let out: Vec<Value> = String::from_utf8(output)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let ids: Vec<&Value> = out.iter().map(|message| &message["id"]).collect();
+        assert_eq!(
+            ids,
+            [&json!("host_tool_1"), &json!(1), &json!(2), &json!(3)]
+        );
+        assert_eq!(out[1]["result"]["return_value"], "51");
+        assert_eq!(out[2]["result"]["a"], "51");
     }
 }

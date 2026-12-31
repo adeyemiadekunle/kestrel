@@ -38,6 +38,20 @@ impl Tool for ApplyPatchTool {
     }
 }
 
+/// The files that a call of `apply_patch` changes. None if the patch cannot be read.
+pub(crate) fn touched_paths(args: &Value) -> Vec<String> {
+    let patch = args["patch"].as_str().unwrap_or_default();
+    let ops = if patch.contains("*** Begin Patch") {
+        parse_structured(patch)
+    } else {
+        parse_unified(patch)
+    };
+    let path = |op| match op {
+        FileOp::Add { path, .. } | FileOp::Delete { path } | FileOp::Update { path, .. } => path,
+    };
+    ops.unwrap_or_default().into_iter().map(path).collect()
+}
+
 #[derive(Debug, Default)]
 struct Hunk {
     /// 0-indexed line the hunk header points at, when the format provides one.

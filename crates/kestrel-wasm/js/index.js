@@ -121,7 +121,11 @@ function mergePolicies(base = {}, override = {}) {
   const denyTools = denySet.size > 0 ? [...denySet] : undefined;
 
   let beforeToolCall;
-  if (base.beforeToolCall && override.beforeToolCall) {
+  if (
+    base.beforeToolCall &&
+    override.beforeToolCall &&
+    base.beforeToolCall !== override.beforeToolCall
+  ) {
     beforeToolCall = async (name, args) => {
       const baseOk = await base.beforeToolCall(name, args);
       if (!baseOk) return false;
@@ -132,6 +136,25 @@ function mergePolicies(base = {}, override = {}) {
   }
 
   return { allowTools, denyTools, beforeToolCall };
+}
+
+/** Throws `POLICY_DENIED` unless `policy` lets `name` run. `runHook` awaits `beforeToolCall`. */
+async function assertToolPolicy(policy, name, args, runHook = (call) => call()) {
+  if (policy.denyTools?.includes(name)) {
+    throw new KestrelError("POLICY_DENIED", `Tool '${name}' is denied by policy`, {
+      details: { tool: name, reason: "denyTools" },
+    });
+  }
+  if (policy.allowTools && !policy.allowTools.includes(name)) {
+    throw new KestrelError("POLICY_DENIED", `Tool '${name}' is not in allowTools`, {
+      details: { tool: name, reason: "allowTools" },
+    });
+  }
+  if (policy.beforeToolCall && !(await runHook(() => policy.beforeToolCall(name, args)))) {
+    throw new KestrelError("POLICY_DENIED", `Tool '${name}' was rejected by beforeToolCall`, {
+      details: { tool: name, reason: "beforeToolCall" },
+    });
+  }
 }
 
 function buildLimitsPayload(limits, remainingMs) {
@@ -285,10 +308,16 @@ export class Kestrel {
     /** @type {Map<string, Function>} */
     this._toolHandlers = new Map();
     this._disposed = false;
+    this._activeRuns = 0;
   }
 
   get disposed() {
     return this._disposed;
+  }
+
+  /** Whether a script is running, also while it waits for a tool. */
+  get busy() {
+    return this._activeRuns > 0;
   }
 
   get raw() {
@@ -397,6 +426,15 @@ export class Kestrel {
   getToolHandler(name) {
     this._assertAlive();
     return this._toolHandlers.get(name);
+  }
+
+  /**
+   * Throws `POLICY_DENIED` unless the policy of this instance, and `policy` too, let the tool run.
+   * For hosts that call the handler of a tool themselves.
+   */
+  async checkToolPolicy(name, args = {}, policy = {}) {
+    this._assertAlive();
+    await assertToolPolicy(mergePolicies(this._defaultPolicy, policy), name, args);
   }
 
   searchTools(query, options = {}) {
@@ -665,34 +703,14 @@ export class Kestrel {
     /** @type {Array<{ name: string, argsJson: string, output: { is_error: boolean, content: string } }>} */
     const cache = [];
     let totalEmittedCalls = 0;
+    // Every round replays the script from the beginning. Another script that ends in between must
+    // not change what this one sees, or its tools would be called again with other arguments.
+    const stateJson = this._harness.get_vm_state();
 
-    yield { type: "start" };
-
-    const checkPolicy = async (name, args, remainingMs) => {
-      if (policy.denyTools && policy.denyTools.includes(name)) {
-        throw new KestrelError("POLICY_DENIED", `Tool '${name}' is denied by policy`, {
-          details: { tool: name, reason: "denyTools" },
-        });
-      }
-      if (policy.allowTools && !policy.allowTools.includes(name)) {
-        throw new KestrelError("POLICY_DENIED", `Tool '${name}' is not in allowTools`, {
-          details: { tool: name, reason: "allowTools" },
-        });
-      }
-      if (policy.beforeToolCall) {
-        const permitted = await raceWithTimeoutAndAbort(
-          Promise.resolve().then(() => policy.beforeToolCall(name, args)),
-          remainingMs,
-          timeoutMs,
-          signal,
-        );
-        if (!permitted) {
-          throw new KestrelError("POLICY_DENIED", `Tool '${name}' was rejected by beforeToolCall`, {
-            details: { tool: name, reason: "beforeToolCall" },
-          });
-        }
-      }
-    };
+    const checkPolicy = (name, args, remainingMs) =>
+      assertToolPolicy(policy, name, args, (call) =>
+        raceWithTimeoutAndAbort(Promise.resolve().then(call), remainingMs, timeoutMs, signal),
+      );
 
     const invokeHost = async (name, args, remainingMs) => {
       const handler = Object.prototype.hasOwnProperty.call(toolMap, name)
@@ -727,7 +745,9 @@ export class Kestrel {
       }
     };
 
+    this._activeRuns += 1;
     try {
+      yield { type: "start" };
       for (let round = 0; round < maxRounds; round++) {
         this._assertAlive();
         if (signal?.aborted) {
@@ -792,6 +812,7 @@ export class Kestrel {
           syncParallelCallback,
           limitsJson,
           cancelCheck,
+          stateJson,
         );
         const envelope = parseJson(rawEnvelope);
 
@@ -881,6 +902,8 @@ export class Kestrel {
       const kestrelErr = wrapWasmError("EXECUTION_ERROR", err);
       yield { type: "error", error: kestrelErr };
       return undefined;
+    } finally {
+      this._activeRuns -= 1;
     }
   }
 
