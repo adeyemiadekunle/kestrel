@@ -7,7 +7,7 @@ use crate::session_commands::Watch;
 use crate::turn::TurnControl;
 use anyhow::{Context, Result};
 use std::collections::VecDeque;
-use std::io::{self, BufRead, IsTerminal, Write};
+use std::io::{self, IsTerminal, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
@@ -56,19 +56,15 @@ pub fn run_repl(
         write_out!("\x1b[1;34m>\x1b[0m ");
         let _ = io::stdout().flush();
 
-        // Bytes, because pasted text that is not valid UTF-8 should not end the session.
-        let mut raw = Vec::new();
-        // Locked only while reading, because questions during a turn read answers too.
         waits.store(true, Ordering::Relaxed);
-        let n = io::stdin().lock().read_until(b'\n', &mut raw)?;
+        let message = crate::input::read_message();
         waits.store(false, Ordering::Relaxed);
         crate::notify::seen();
-        let line = String::from_utf8_lossy(&raw);
-        if n == 0 {
+        let Some(message) = message? else {
             println!();
             break;
-        }
-        if !handle_line(line.trim(), harness, config, &sink, &mut queued) {
+        };
+        if !handle_line(&message, harness, config, &sink, &mut queued) {
             break;
         }
     }
@@ -103,6 +99,11 @@ fn handle_line(
     queued: &mut VecDeque<String>,
 ) -> bool {
     if input.is_empty() {
+        return true;
+    }
+    // Only a line on its own is a command. In text that was pasted, one may start alike.
+    if input.contains('\n') {
+        run_turn(input.trim(), Vec::new(), harness, sink, queued);
         return true;
     }
     // A script must not run commands because a line of it happens to start like this.
@@ -237,10 +238,9 @@ fn with_typing<T>(
                     control.stop();
                 }
                 let line = TERMINAL_INPUT.try_lock().ok().and_then(|_reading| {
-                    let mut raw = Vec::new();
-                    let read = line_ready(Duration::ZERO)
-                        && io::stdin().lock().read_until(b'\n', &mut raw).is_ok();
-                    read.then(|| String::from_utf8_lossy(&raw).trim().to_string())
+                    line_ready(Duration::ZERO)
+                        .then(|| crate::input::read_message().ok()?)
+                        .flatten()
                 });
                 if let Some(line) = line {
                     crate::notify::seen();
@@ -271,7 +271,9 @@ fn typed_during_turn(
     watch: &Watch,
     queued: &mut VecDeque<String>,
 ) {
-    let (command, rest) = line.split_once(char::is_whitespace).unwrap_or((&line, ""));
+    // Text that was pasted is a message, whatever its first line starts with.
+    let words = if line.contains('\n') { "text" } else { &line };
+    let (command, rest) = words.split_once(char::is_whitespace).unwrap_or((words, ""));
     match command {
         "" => return,
         "/stop" => {

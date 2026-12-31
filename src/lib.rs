@@ -71,6 +71,7 @@ mod git_dirs;
 pub mod hooks;
 #[doc(hidden)]
 pub mod images;
+mod input;
 mod instructions;
 pub mod intel;
 pub mod llm;

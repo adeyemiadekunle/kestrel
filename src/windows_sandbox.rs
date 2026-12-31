@@ -21,7 +21,7 @@ use std::fs::{File, OpenOptions};
 use std::io;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::OpenOptionsExt;
-use std::os::windows::io::AsRawHandle;
+use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::ptr::{null, null_mut};
@@ -164,11 +164,39 @@ extern "system" {
         needed: *mut u32,
     ) -> i32;
     fn SetKernelObjectSecurity(object: Handle, what: u32, descriptor: *const c_void) -> i32;
+    fn GetSecurityDescriptorOwner(
+        descriptor: *const c_void,
+        owner: *mut *const c_void,
+        defaulted: *mut i32,
+    ) -> i32;
+    fn GetSecurityDescriptorDacl(
+        descriptor: *const c_void,
+        present: *mut i32,
+        acl: *mut *const c_void,
+        defaulted: *mut i32,
+    ) -> i32;
+    fn SetSecurityDescriptorDacl(
+        descriptor: *mut c_void,
+        present: i32,
+        acl: *const c_void,
+        defaulted: i32,
+    ) -> i32;
+    fn AddAccessAllowedAce(acl: *mut c_void, revision: u32, rights: u32, sid: *const c_void)
+        -> i32;
 }
 
 #[link(name = "kernel32")]
 extern "system" {
     fn GetCurrentProcess() -> Handle;
+    fn GetFileInformationByHandle(file: Handle, about: *mut [u32; 13]) -> i32;
+    fn OpenFileById(
+        on_same_disk: Handle,
+        id: *const [u32; 6],
+        rights: u32,
+        share: u32,
+        security: *const c_void,
+        flags: u32,
+    ) -> Handle;
     fn GetCommandLineW() -> *const u16;
     fn GetStdHandle(which: u32) -> Handle;
     fn SetHandleInformation(handle: Handle, mask: u32, flags: u32) -> i32;
@@ -182,6 +210,16 @@ extern "system" {
 }
 
 const LABEL: u32 = 0x10;
+
+/// The right to mark a file.
+const WRITE_OWNER: u32 = 0x8_0000;
+
+fn worked_io(result: i32) -> io::Result<()> {
+    if result == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
 
 fn worked(result: i32, what: &'static str) -> Result<()> {
     if result == 0 {
@@ -229,15 +267,76 @@ const FOLDER_OF_KEYS: Mark = Mark {
 /// this way, it cannot be moved away and replaced.
 fn open_for_mark(path: &Path, is_dir: bool) -> io::Result<File> {
     const READ_CONTROL: u32 = 0x2_0000;
-    const WRITE_OWNER: u32 = 0x8_0000;
+    const WRITE_DAC: u32 = 0x4_0000;
     const LIST: u32 = 1;
     const BACKUP_SEMANTICS: u32 = 0x0200_0000;
     const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-    let mut how = OpenOptions::new();
-    how.access_mode(READ_CONTROL | WRITE_OWNER | if is_dir { LIST } else { 0 })
-        .share_mode(if is_dir { 3 } else { 7 })
-        .custom_flags(BACKUP_SEMANTICS | OPEN_REPARSE_POINT);
-    how.open(path)
+    let open = |right: u32| {
+        let mut how = OpenOptions::new();
+        how.access_mode(READ_CONTROL | right | if is_dir { LIST } else { 0 })
+            .share_mode(if is_dir { 3 } else { 7 })
+            .custom_flags(BACKUP_SEMANTICS | OPEN_REPARSE_POINT);
+        how.open(path)
+    };
+    // In a folder that was made directly under `C:\`, the user may change the files, but not their
+    // marks. As their owner, the user may still decide who can, which `set_mark` then uses.
+    open(WRITE_OWNER).or_else(|e| open(WRITE_DAC).map_err(|_| e))
+}
+
+/// Does `what` with a file whose owner lacks the right to mark it, and has that right meanwhile.
+fn with_right(file: &File, what: impl FnOnce(&File) -> io::Result<()>) -> io::Result<()> {
+    const ACCESS: u32 = 4;
+    const OWNER: u32 = 1;
+    /// Keeps in mind that some of the rights are from the folder.
+    const KEEP_INHERITED: u16 = 0x100;
+    const BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    let handle = file.as_raw_handle() as Handle;
+    let mut needed = 0;
+    // SAFETY: Windows writes at most as many bytes as each buffer has, and says how many it needs.
+    // The lists are copied into buffers that have room for one more entry, and live until the end.
+    unsafe {
+        GetKernelObjectSecurity(handle, ACCESS | OWNER, null_mut(), 0, &mut needed);
+        let mut before = vec![0u64; needed as usize / 8 + 1];
+        let size = before.len() as u32 * 8;
+        let now: *mut c_void = before.as_mut_ptr().cast();
+        let is_read = GetKernelObjectSecurity(handle, ACCESS | OWNER, now, size, &mut needed);
+        let (mut owner, mut acl) = (null(), null());
+        let (mut present, mut defaulted) = (0, 0);
+        if is_read == 0
+            || GetSecurityDescriptorOwner(now, &mut owner, &mut defaulted) == 0
+            || GetSecurityDescriptorDacl(now, &mut present, &mut acl, &mut defaulted) == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        if present == 0 || acl.is_null() || owner.is_null() {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        let length = usize::from(acl.cast::<u16>().add(1).read_unaligned());
+        let mut list = vec![0u64; length / 8 + 16];
+        let more: *mut c_void = list.as_mut_ptr().cast();
+        std::ptr::copy_nonoverlapping(acl.cast::<u8>(), more.cast::<u8>(), length);
+        more.cast::<u16>().add(1).write(list.len() as u16 * 8);
+        let mut about = [0; 13];
+        worked_io(GetFileInformationByHandle(handle, &mut about))?;
+        let mut meanwhile = [0u64; 8];
+        let meanwhile: *mut c_void = meanwhile.as_mut_ptr().cast();
+        worked_io(AddAccessAllowedAce(more, 2, WRITE_OWNER, owner))?;
+        worked_io(InitializeSecurityDescriptor(meanwhile, 1))?;
+        worked_io(SetSecurityDescriptorDacl(meanwhile, 1, more, 0))?;
+        worked_io(SetKernelObjectSecurity(handle, ACCESS, meanwhile))?;
+        // By its number, so that it is this one, whatever has its name by now.
+        let id = [24, 0, about[12], about[11], 0, 0];
+        let flags = BACKUP_SEMANTICS | OPEN_REPARSE_POINT;
+        let opened = OpenFileById(handle, &id, WRITE_OWNER, 7, null(), flags);
+        let done = match opened as isize {
+            -1 => Err(io::Error::last_os_error()),
+            _ => what(&File::from_raw_handle(opened)),
+        };
+        // Its flags are the second number.
+        *now.cast::<u16>().add(1) |= KEEP_INHERITED;
+        done.and(worked_io(SetKernelObjectSecurity(handle, ACCESS, now)))
+    }
 }
 
 fn mark_of(file: &File) -> Option<Mark> {
@@ -270,6 +369,15 @@ fn mark_of(file: &File) -> Option<Mark> {
 }
 
 fn set_mark(file: &File, mark: Mark, is_dir: bool) -> io::Result<()> {
+    match write_mark(file, mark, is_dir) {
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+            with_right(file, |file| write_mark(file, mark, is_dir))
+        }
+        other => other,
+    }
+}
+
+fn write_mark(file: &File, mark: Mark, is_dir: bool) -> io::Result<()> {
     const ONLY_FOR_NEW: u32 = 0x8;
     let (sid, keys) = (sid_of(mark.level), sid_of(KEYS));
     let (mut acl, mut descriptor) = ([0u64; 16], [0u64; 8]);
@@ -1219,7 +1327,50 @@ mod tests {
         assert!(!folder(&keys.join("sub")).unwrap().holds_keys);
     }
 
-    /// `ssh` makes a `known_hosts` that its owner may change, but not mark.
+    /// Lets the user change files, and no more, as Windows does with those directly under `C:\`.
+    fn limit(path: &Path, to: &[&str]) {
+        let user = Command::new("whoami").output().unwrap().stdout;
+        let user = String::from_utf8(user).unwrap();
+        let limited = Command::new("icacls")
+            .arg(path)
+            .args(["/inheritance:r", "/grant:r"])
+            .arg(format!("{}:(OI)(CI)(M)", user.trim()))
+            .args(to)
+            .output()
+            .unwrap();
+        assert!(limited.status.success(), "{limited:?}");
+    }
+
+    #[test]
+    fn the_owner_can_mark_what_they_may_only_change() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let project = dir.path().join("project");
+        std::fs::create_dir(&project).unwrap();
+        limit(&project, &[]);
+        std::fs::create_dir(project.join("src")).unwrap();
+        std::fs::write(project.join("src/main.rs"), "x").unwrap();
+
+        let rights = || {
+            let all = ["", "src", "src/main.rs"].map(|name| {
+                let out = Command::new("icacls").arg(project.join(name)).output();
+                let out = String::from_utf8_lossy(&out.unwrap().stdout).into_owned();
+                let is_mark = |line: &&str| line.contains("Mandatory") || line.contains("S-1-16-");
+                out.lines()
+                    .filter(|line| !is_mark(line))
+                    .collect::<String>()
+            });
+            all.join("\n")
+        };
+        let before = rights();
+        open_to(&project, WORKS, true).unwrap();
+        for name in ["", "src", "src/main.rs"] {
+            let mark = mark_at(&project.join(name)).unwrap();
+            assert_eq!((mark.0, mark.1), (WORKS, NO_WRITE), "{name}");
+        }
+        assert_eq!(rights(), before);
+    }
+
+    /// `ssh` makes a `known_hosts` that the user may change, but not mark.
     #[test]
     fn a_public_file_that_cannot_be_marked_stops_no_command() {
         let dir = tempfile::TempDir::new().unwrap();
@@ -1229,15 +1380,8 @@ mod tests {
         for file in [&secret, &hosts] {
             std::fs::write(file, "x").unwrap();
         }
-        let user = Command::new("whoami").output().unwrap().stdout;
-        let user = String::from_utf8(user).unwrap();
-        let limited = Command::new("icacls")
-            .arg(&hosts)
-            .args(["/inheritance:r", "/grant:r"])
-            .arg(format!("{}:(M)", user.trim()))
-            .output()
-            .unwrap();
-        assert!(limited.status.success(), "{limited:?}");
+        // Its owner may do no more than others either.
+        limit(&hosts, &["*S-1-3-4:(M)"]);
         let refused = open_for_mark(&hosts, false).err();
 
         let mut private = Private {
