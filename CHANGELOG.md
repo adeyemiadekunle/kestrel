@@ -68,6 +68,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Windows hidden child console windows (`CREATE_NO_WINDOW`)**: suppressed visible console window flashes on Windows when spawning child processes across `process.rs`, `llm/transport.rs`, `git.rs`, `windows_sandbox.rs`, `plugins.rs`, `clipboard.rs`, and `images.rs`.
 - **Enter no longer approves a command that appears while you type** in the full-screen interface. It sends your message, and pressing it again right away does nothing.
 - **Characters that need AltGr**, such as `@`, `\`, `{` and `€` on many keyboards, can be typed in the full-screen interface on Windows.
+- **Pasted text on Windows** stays in the input of the full-screen interface until you press Enter. Before, each line was sent as a message of its own, a line that starts with `!` ran as a command, `/quit` ended Kestrel, and an empty line could allow what Kestrel had asked.
+- **Several lines pasted into `kestrel repl`** are one message on every system. Lines in it that start with `!` or `/` are no commands, and none of them answers a question of Kestrel on its own.
+- **Alt codes and more characters on Windows**: Alt+0233 types `é`, and pasted characters such as `€`, `“`, `–` and `✓` no longer get lost.
+- **Projects directly under `C:\`**, such as `C:\dev\app`, work with the sandbox if they are yours. Before, every command was refused.
 - **The share of cached tokens** is that of the session you switched to, no longer of the one before.
 - **PDF files with a font that claims millions of characters** no longer take half a minute and a gigabyte of memory.
 - **`stop_sequences` reach Ollama** when set through the Rust API.

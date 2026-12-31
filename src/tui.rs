@@ -1,6 +1,7 @@
 use crate::agent::{AgentHarness, EventSink, HarnessEvent};
 use crate::config::{CatalogItem, HarnessConfig};
 use crate::credentials::{account, clean_key};
+use crate::input;
 use crate::llm::capabilities::ProviderKind;
 use crate::llm::types::ContentPart;
 use crate::llm::{check_api_key, effective_base_url, is_key_missing, KeyCheck, LlmClient};
@@ -14,7 +15,7 @@ use crate::theme::Theme;
 use crate::turn::TurnControl;
 use anyhow::Result;
 use crossterm::event::{
-    self, DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, EnableBracketedPaste,
+    DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, EnableBracketedPaste,
     EnableFocusChange, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers,
     MouseEventKind,
 };
@@ -2531,10 +2532,14 @@ fn take_terminal() -> Result<()> {
         EnableFocusChange,
         EnableMouseCapture
     )?;
+    #[cfg(windows)]
+    input::start()?;
     Ok(())
 }
 
 fn restore_terminal() {
+    #[cfg(windows)]
+    input::stop();
     let _ = disable_raw_mode();
     let _ = execute!(
         io::stdout(),
@@ -2789,9 +2794,9 @@ fn run_tui_loop(
 
         let is_waiting = app.busy || is_checking || app.files.reading.is_some();
         let wait = if is_waiting { 33 } else { 1000 };
-        if event::poll(Duration::from_millis(wait))? {
+        if input::poll(Duration::from_millis(wait))? {
             changed = true;
-            let event = event::read()?;
+            let event = input::read()?;
             match &event {
                 Event::FocusGained => crate::notify::focus(true),
                 Event::FocusLost => crate::notify::focus(false),

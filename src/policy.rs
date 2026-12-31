@@ -6,7 +6,7 @@ use anyhow::{bail, Context, Result};
 use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
-use std::io::{self, BufRead, Write};
+use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{mpsc, Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
@@ -303,6 +303,10 @@ pub struct StdinApprovalHandler {
 impl StdinApprovalHandler {
     fn meaning(answer: &str, can_save: bool) -> ApprovalDecision {
         let trimmed = answer.trim();
+        // Several lines were pasted. That is no yes, whatever is in them.
+        if answer.trim_end().contains('\n') {
+            return ApprovalDecision::DenyWithNote(trimmed.to_string());
+        }
         let lower = trimmed.to_ascii_lowercase();
         match lower.as_str() {
             "y" | "yes" => ApprovalDecision::AllowOnce,
@@ -345,10 +349,10 @@ impl StdinApprovalHandler {
                 }
             }
         }
-        let mut line = String::new();
-        io::stdin().lock().read_line(&mut line).ok()?;
+        // All that was pasted, so that its first line alone allows nothing.
+        let answer = crate::input::read_message().ok()?;
         crate::notify::seen();
-        Some(line)
+        Some(answer.unwrap_or_default())
     }
 }
 
@@ -1496,6 +1500,10 @@ mod tests {
         assert_eq!(meaning("s", true), ApprovalDecision::AlwaysSave);
         for answer in ["", "n", "x"] {
             assert_eq!(meaning(answer, true), ApprovalDecision::Deny);
+        }
+        for pasted in ["\ny\n", "y\nmore", "a\r\na\r\n"] {
+            let meant = meaning(pasted, true);
+            assert!(matches!(meant, ApprovalDecision::DenyWithNote(_)));
         }
         assert_eq!(meaning("s", false), ApprovalDecision::Deny);
         assert_eq!(
