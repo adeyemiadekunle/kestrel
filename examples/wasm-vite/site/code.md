@@ -201,7 +201,7 @@ jobs:
           fetch-depth: 2
           persist-credentials: false
       - run: git diff HEAD^1 HEAD > "$RUNNER_TEMP/changes.diff"
-      - uses: kunemi-group/kestrel@v0.13.0
+      - uses: kunemi-group/kestrel@v0.14.0
         id: kestrel
         with:
           model: anthropic/claude-sonnet-5-6

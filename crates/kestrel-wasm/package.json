@@ -1,6 +1,6 @@
 {
   "name": "@kestrel-code/wasm",
-  "version": "0.13.0",
+  "version": "0.14.0",
   "description": "WebAssembly AI-agent runtime for Browsers, Edge Workers, Node, and multi-tenant sandboxes — Code Mode VM, Okapi BM25 tool search, external MCP tools, portable skills, and universal LLM normalizer",
   "license": "MIT",
   "type": "module",

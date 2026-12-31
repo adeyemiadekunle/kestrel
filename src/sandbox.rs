@@ -176,6 +176,7 @@ pub fn os_sandbox_available() -> bool {
                 protect_git: false,
                 network: false,
                 localhost: false,
+                windows_programs: false,
                 caches: Vec::new(),
                 private: Private::default(),
                 left_alone: LeftAlone::default(),
@@ -225,6 +226,9 @@ pub struct SandboxExtra {
     pub readable: Vec<String>,
     /// Lets commands use the network addresses of this computer itself, also without asking.
     pub localhost: bool,
+    /// In WSL, lets commands that may use the network start programs of Windows. Those run outside
+    /// of the sandbox.
+    pub windows_programs: bool,
 }
 
 fn folders(names: &[String]) -> Vec<PathBuf> {
@@ -379,6 +383,13 @@ fn programs_of(command: &str) -> Option<Vec<String>> {
     }
 }
 
+/// The variables of Kestrel itself. Those that are not Unicode are left out: `std::env::vars` panics
+/// on them.
+pub(crate) fn variables() -> impl Iterator<Item = (String, String)> {
+    std::env::vars_os()
+        .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
+}
+
 /// The variables with a password or key in them that a command did not get, and that it or its
 /// output names.
 pub(crate) fn hidden_variables(command: &str, output: &str, allowed: &[String]) -> Vec<String> {
@@ -389,7 +400,7 @@ pub(crate) fn hidden_variables(command: &str, output: &str, allowed: &[String]) 
         })
     };
     let for_github = mentions(command, &["gh"]);
-    std::env::vars()
+    variables()
         .filter(|(name, value)| !value.is_empty() && is_secret_env(name, value))
         .map(|(name, _)| name)
         .filter(|name| !allowed.contains(name))
@@ -820,6 +831,9 @@ pub(crate) struct Access {
     /// Only the addresses of this computer. On Linux each command has a network of its own anyway.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub localhost: bool,
+    /// Whether it may start programs of Windows from WSL.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub windows_programs: bool,
     pub private: Private,
     /// Files that the user keeps from the agent.
     pub left_alone: LeftAlone,
@@ -1091,6 +1105,27 @@ fn sockets_in(dir: &Path) -> Vec<PathBuf> {
     found
 }
 
+/// Through the sockets here, `/init` starts programs on Windows, outside of the sandbox.
+const WINDOWS_FROM_WSL: &str = "/run/WSL";
+
+/// Where else WSL leads out of the sandbox. The first shows the whole disk again, with the keys, and
+/// the sockets of the desktop. The others are those of programs for containers.
+#[cfg(any(target_os = "linux", test))]
+const OF_WSL: [&str; 5] = [
+    "/mnt/wslg",
+    "/mnt/wsl/docker-desktop/shared-sockets",
+    "/mnt/wsl/docker-desktop-bind-mounts",
+    "/mnt/wsl/podman-sockets",
+    "/mnt/wsl/rancher-desktop",
+];
+
+/// Whether a command failed because it may not start programs of Windows from WSL.
+pub(crate) fn lacked_windows_programs(output: &str) -> bool {
+    let is_refused =
+        |line: &str| line.contains(".exe") && line.to_lowercase().contains("permission denied");
+    Path::new(WINDOWS_FROM_WSL).is_dir() && output.lines().any(is_refused)
+}
+
 /// The arguments of `bwrap`, up to the program to run.
 #[cfg(any(target_os = "linux", test))]
 fn bwrap_args(root: &Path, access: &Access, hidden: &[PathBuf]) -> Vec<std::ffi::OsString> {
@@ -1107,6 +1142,17 @@ fn bwrap_args(root: &Path, access: &Access, hidden: &[PathBuf]) -> Vec<std::ffi:
     let session = Path::new("/run/user");
     if session.exists() {
         add("--tmpfs", &[session]);
+    }
+    for dir in OF_WSL.map(Path::new).iter().filter(|dir| dir.is_dir()) {
+        add("--tmpfs", &[dir]);
+    }
+    let windows = Path::new(WINDOWS_FROM_WSL);
+    if windows.is_dir() && !access.windows_programs {
+        add("--tmpfs", &[windows]);
+        let init = Path::new("/init");
+        if init.is_file() {
+            add("--ro-bind", &[Path::new("/dev/null"), init]);
+        }
     }
     add("--bind", &[tmp, tmp]);
     // Programs on the screen can be controlled through this one.
@@ -1308,6 +1354,7 @@ pub(crate) fn build_command(
             protect_git: true,
             network,
             localhost: extra.localhost,
+            windows_programs: network && extra.windows_programs,
             private: Private::for_command(shell_cmd, network, extra),
             left_alone,
         };
@@ -1324,7 +1371,7 @@ pub(crate) fn build_command(
         cmd.env_clear();
         // Without a sandbox, nobody was asked about the network.
         let for_github = enforced && network && is_for_github(shell_cmd);
-        for (k, v) in std::env::vars() {
+        for (k, v) in variables() {
             let is_wanted = for_github && GITHUB_TOKENS.contains(&k.as_str());
             if is_wanted {
                 crate::secrets::register(&v);
@@ -1623,6 +1670,7 @@ mod tests {
             protect_git: true,
             network: false,
             localhost: false,
+            windows_programs: false,
             private: Private::default(),
             left_alone: LeftAlone {
                 hidden: vec![root.join("app/keys"), root.join("app/one.pem")],

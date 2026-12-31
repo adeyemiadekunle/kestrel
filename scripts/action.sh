@@ -239,5 +239,6 @@ case "$outcome" in
   checks_failed) echo "::warning title=Kestrel::The edited code does not pass its checks." ;;
   step_limit) fail "The steps ran out, so the work may be half done. Raise max-steps." ;;
   spending_limit) fail "The spending limit was reached, so the work may be half done. Raise max-cost." ;;
+  no_answer) fail "The model refused or gave no answer." ;;
   *) fail "Kestrel did not finish. The log above says why." ;;
 esac

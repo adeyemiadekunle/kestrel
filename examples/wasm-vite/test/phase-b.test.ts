@@ -313,3 +313,21 @@ test("createWebViewHost and createWebViewClient bridge RPC, native tools, stream
     kestrel.dispose();
   }
 });
+
+test("local adapter rejects when the server reports an error mid-stream", async () => {
+  const ask = (provider: "ollama" | "openai-compatible", chunks: string[]) =>
+    createLocalModelAdapter({ provider, model: "m", fetch: async () => streamResponse(chunks) }).chat([
+      { role: "user", content: "Hi" },
+    ]);
+  const half = JSON.stringify({ message: { content: "Half" }, done: false });
+  await assert.rejects(ask("ollama", [`${half}\n`, '{"error":"out of memory"}\n']), /out of memory/);
+  await assert.rejects(ask("ollama", [`${half}\n`]), /before the answer was complete/);
+
+  const delta = (finish_reason: string | null) =>
+    `data: ${JSON.stringify({ choices: [{ delta: { content: "Half" }, finish_reason }] })}\n\n`;
+  const error = 'data: {"error":{"message":"out of memory"}}\n\n';
+  await assert.rejects(ask("openai-compatible", [delta(null), error]), /out of memory/);
+  await assert.rejects(ask("openai-compatible", [delta(null)]), /before the answer was complete/);
+  // Not every server sends `[DONE]`.
+  assert.equal((await ask("openai-compatible", [delta("stop")])).content, "Half");
+});

@@ -638,7 +638,7 @@ impl WorktreeManager {
             let note = if commit && uncommitted_base.is_some() {
                 " (without committing, because the workspace had uncommitted work)"
             } else {
-                " (uncommitted in your working tree; use `/undo` or `git checkout` to revert)"
+                " (uncommitted in your working tree)"
             };
             let cleaned_note = if cleaned_up {
                 " Ephemeral worktree cleaned up."

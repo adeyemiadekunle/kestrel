@@ -356,6 +356,37 @@ fn write_adopted_line(line: String, prefix: Option<&'static str>, adopted: &Adop
     }
 }
 
+/// How many bytes there are up to a character that is not complete yet.
+fn whole_characters(bytes: &[u8]) -> usize {
+    match std::str::from_utf8(&bytes[bytes.len().saturating_sub(4)..]) {
+        Ok(_) => bytes.len(),
+        Err(_) => {
+            // The last character starts at most three bytes before the end.
+            let start = (1..=bytes.len().min(3)).find(|n| bytes[bytes.len() - n] >= 0xC0);
+            let is_part = |n: &usize| {
+                std::str::from_utf8(&bytes[bytes.len() - n..])
+                    .is_err_and(|e| e.error_len().is_none())
+            };
+            bytes.len() - start.filter(is_part).unwrap_or(0)
+        }
+    }
+}
+
+/// Where the first line ends, where the next one starts, and what ended it. One that is too long is
+/// cut between two characters.
+fn end_of_line(bytes: &[u8]) -> Option<(usize, usize, u8)> {
+    let longest = crate::tasks::LONGEST_LINE;
+    let end = bytes.iter().position(|b| matches!(b, b'\n' | b'\r'));
+    match end {
+        Some(at) if at <= longest => Some((at, at + 1, bytes[at])),
+        _ if bytes.len() > longest => {
+            let at = whole_characters(&bytes[..longest]);
+            Some((at, at, b'\n'))
+        }
+        _ => None,
+    }
+}
+
 fn spawn_handoff_reader<R: Read + Send + 'static>(
     pipe: Option<R>,
     done: mpsc::Sender<()>,
@@ -367,39 +398,51 @@ fn spawn_handoff_reader<R: Read + Send + 'static>(
     std::thread::spawn(move || {
         if let Some(mut pipe) = pipe {
             let mut chunk = [0u8; 16 * 1024];
-            let mut pending = String::new();
+            // What is not shown yet: a part of a line, or before that of a character.
+            let mut pending: Vec<u8> = Vec::new();
+            let mut progress = None;
             loop {
                 match pipe.read(&mut chunk) {
                     Ok(0) => break,
                     Ok(n) => {
+                        pending.extend_from_slice(&chunk[..n]);
                         let adopted = {
                             let guard = sink.lock().unwrap_or_else(|e| e.into_inner());
-                            if let Some(adopted) = guard.as_ref() {
-                                Some(adopted.clone())
-                            } else {
+                            if guard.is_none() {
+                                let whole = whole_characters(&pending);
                                 buf_clone
                                     .lock()
                                     .unwrap_or_else(|e| e.into_inner())
-                                    .push(&chunk[..n]);
-                                None
+                                    .push(&pending[..whole]);
+                                pending.drain(..whole);
                             }
+                            guard.clone()
                         };
-                        if let Some(adopted) = adopted {
-                            pending.push_str(&String::from_utf8_lossy(&chunk[..n]));
-                            while let Some(pos) = pending.find('\n') {
-                                let line = pending[..pos].trim_end_matches('\r').to_string();
-                                pending.drain(..=pos);
-                                write_adopted_line(line, prefix, &adopted);
-                            }
+                        let Some((ring, log)) = adopted else {
+                            continue;
+                        };
+                        let mut start = 0;
+                        while let Some((end, next, by)) = end_of_line(&pending[start..]) {
+                            let line = &pending[start..start + end];
+                            crate::tasks::write_line(line, by, prefix, &ring, &log, &mut progress);
+                            start += next;
                         }
+                        pending.drain(..start);
                     }
                     Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
                     Err(_) => break,
                 }
             }
             if !pending.is_empty() {
-                if let Some(adopted) = sink.lock().unwrap_or_else(|e| e.into_inner()).clone() {
-                    write_adopted_line(pending, prefix, &adopted);
+                let guard = sink.lock().unwrap_or_else(|e| e.into_inner());
+                match guard.as_ref() {
+                    Some((ring, log)) => {
+                        crate::tasks::write_line(&pending, b'\n', prefix, ring, log, &mut progress)
+                    }
+                    None => buf_clone
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .push(&pending),
                 }
             }
         }

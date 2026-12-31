@@ -62,7 +62,7 @@ export interface WebViewClient {
   registerSkill(markdown: string, fallbackName?: string): Promise<ParsedSkill>;
   listSkills(): Promise<SkillSummary[]>;
   removeSkill(name: string): Promise<boolean>;
-  matchSkillTriggers(prompt: string, paths?: string[]): Promise<SkillSummary[]>;
+  matchSkillTriggers(prompt: string, paths?: string[]): Promise<string[]>;
   searchSkills(query: string, options?: number | { limit?: number }): Promise<SkillSummary[]>;
   normalizeRequest(
     spec: string,

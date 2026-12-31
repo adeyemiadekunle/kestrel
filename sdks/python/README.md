@@ -28,6 +28,8 @@ with KestrelClient(workspace=".", model="gemini/gemini-4-neon") as client:
     print(out.content)
 ```
 
+Leaving the loop early stops the turn.
+
 Prompts and Code Mode runs have no time limit unless you pass `timeout=<seconds>`; other calls use the client's `timeout` (120 s).
 
 ## Steer, stop and queue
@@ -78,7 +80,7 @@ print(result.answer["risk"] if result.answer else "no answer")
 
 `answer` is None if there is none, for example because the turn was stopped. `stream_prompt`, `AsyncKestrelClient` and the HTTP client take `schema` as well.
 
-`outcome` is `finished`, `step_limit`, `spending_limit`, `checks_failed` or `stopped`. Costs are estimated from list prices.
+`outcome` is `finished`, `step_limit`, `spending_limit`, `checks_failed`, `no_answer` (the model refused, or said nothing) or `stopped`. Costs are estimated from list prices.
 
 ## How much the model thinks
 

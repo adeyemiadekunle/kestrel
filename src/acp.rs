@@ -136,6 +136,8 @@ struct Opened {
     control: TurnControl,
     view: Arc<View>,
     suggestions: Arc<crate::suggest::Suggestions>,
+    /// What can be chosen, to answer while the harness is busy with a turn.
+    options: Mutex<Value>,
 }
 
 /// What the editor shows of a session.
@@ -366,9 +368,8 @@ impl Server {
             "session/set_config_option" => {
                 let session =
                     self.set(params, text(params, "configId")?, text(params, "value")?)?;
-                let harness = session.harness.lock().unwrap();
-                let harness = harness.as_ref().ok_or_else(busy)?;
-                Ok(json!({ "configOptions": config_options(harness, &session.config) }))
+                let options = session.options.lock().unwrap().clone();
+                Ok(json!({ "configOptions": options }))
             }
             _ => Err((NO_METHOD, format!("Kestrel does not know `{method}`"))),
         }
@@ -489,6 +490,7 @@ impl Server {
         let session = Opened {
             control: harness.control.clone(),
             suggestions,
+            options: Mutex::new(reply["configOptions"].clone()),
             harness: Mutex::new(Some(harness)),
             config,
             view,
@@ -634,6 +636,18 @@ impl Server {
                 return Err((INVALID_PARAMS, rules.refuse(&format!("the mode {value}"))));
             }
             session.control.set_mode(mode);
+            for option in session
+                .options
+                .lock()
+                .unwrap()
+                .as_array_mut()
+                .into_iter()
+                .flatten()
+            {
+                if option["id"] == "mode" {
+                    option["currentValue"] = json!(mode.as_str());
+                }
+            }
             let id = session.view.id();
             self.wire.update(
                 &id,
@@ -661,6 +675,8 @@ impl Server {
                 if rules.mode(mode) != mode {
                     return Err((INVALID_PARAMS, rules.refuse(&format!("the mode {value}"))));
                 }
+                // One that a turn did not get to must not replace this one later.
+                session.control.take_mode();
                 harness.set_permission_mode(mode);
             }
             "model" => {
@@ -690,6 +706,7 @@ impl Server {
         let id = session.view.id();
         let mode = harness.policy.mode.as_str();
         let options = config_options(harness, &session.config);
+        *session.options.lock().unwrap() = options.clone();
         let usage = harness.usage();
         drop(slot);
         if option == "mode" {
@@ -716,6 +733,7 @@ impl Server {
         // Also after a panic, the session can go on.
         let mut harness = PutBack(Some(harness), &session.harness);
         let harness = harness.0.as_mut().expect("just put in");
+        use_waiting_mode(harness);
         let view = &session.view;
         let id = view.id();
         {
@@ -857,9 +875,16 @@ impl Server {
             _ => harness.run_prompt(&line, images, &sink),
         };
         let stopped = harness.was_stopped;
-        // Drop any late steering messages that arrived right as the turn ended/stopped so they
-        // never leak into a later unrelated turn.
-        let _ = harness.control.take_unsent();
+        // They must not get into a later turn, but the user should not lose them either. The protocol
+        // has nothing for that, so this is for the extension of Kestrel.
+        let unsent = harness.control.take_unsent();
+        if !unsent.is_empty() {
+            let params = json!({ "sessionId": id, "messages": unsent });
+            let note = json!({ "jsonrpc": "2.0", "method": "_kestrel/unsent", "params": params });
+            self.wire.send(&note);
+        }
+        use_waiting_mode(harness);
+        *session.options.lock().unwrap() = config_options(harness, &session.config);
         view.show_usage(&harness.usage());
         if let Err(e) = harness.session.save() {
             eprintln!("warning: this session could not be saved: {e:#}");
@@ -878,6 +903,13 @@ impl Server {
             _ => "end_turn",
         };
         Ok(json!({ "stopReason": reason }))
+    }
+}
+
+/// Uses a mode that the user chose during a turn that was over before it got to it.
+fn use_waiting_mode(harness: &mut AgentHarness) {
+    if let Some(mode) = harness.control.take_mode() {
+        harness.set_permission_mode(mode);
     }
 }
 

@@ -561,7 +561,16 @@ impl GeminiProvider {
             }
         }
 
-        let stop_reason = if parts.iter().any(|p| matches!(p, ContentPart::ToolCall(_))) {
+        // Part of a reply can come before the filter stops it.
+        let is_filtered = finish_reason.as_deref().is_some_and(|reason| {
+            matches!(
+                reason,
+                "SAFETY" | "RECITATION" | "BLOCKLIST" | "PROHIBITED_CONTENT" | "SPII"
+            )
+        });
+        let stop_reason = if is_filtered {
+            StopReason::Refused
+        } else if parts.iter().any(|p| matches!(p, ContentPart::ToolCall(_))) {
             StopReason::ToolUse
         } else if finish_reason.as_deref() == Some("MAX_TOKENS") {
             StopReason::MaxTokens

@@ -1,6 +1,6 @@
 // A draft: `kestrel-wasi.wasm` does not import or export these yet. It speaks the same operations as
 // JSON-RPC over stdin and stdout; see the README.
-package kestrel:runtime@0.13.0;
+package kestrel:runtime@0.14.0;
 
 /// Host-provided tool execution callback imported by the Kestrel WASI component.
 interface host-tools {

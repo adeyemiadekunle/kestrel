@@ -72,16 +72,25 @@ class KestrelClient {
 
     this.worktrees = {
       list: () => this.rpc("worktree.list", {}).then((r) => r.worktrees || []),
-      create: (opts = {}) =>
+      create: async (opts = {}) =>
         this.rpc("worktree.create", {
           label: opts.label ?? null,
           base: opts.base ?? null,
+          ...(await this._asking("worktree")),
         }),
       diff: (id) => this.rpc("worktree.diff", { id }).then((r) => r.diff),
-      merge: (id, opts = {}) =>
-        this.rpc("worktree.merge", { id, cleanup: opts.cleanup ?? true }),
-      remove: (id, opts = {}) =>
-        this.rpc("worktree.remove", { id, force: opts.force ?? true }),
+      merge: async (id, opts = {}) =>
+        this.rpc("worktree.merge", {
+          id,
+          cleanup: opts.cleanup ?? true,
+          ...(await this._asking("worktree")),
+        }),
+      remove: async (id, opts = {}) =>
+        this.rpc("worktree.remove", {
+          id,
+          force: opts.force ?? true,
+          ...(await this._asking("worktree")),
+        }),
     };
 
     this.models = {
@@ -350,6 +359,14 @@ class KestrelClient {
     return typeof this.options.onApproval === "function";
   }
 
+  /** What to send with `what` so that it asks this program. Older versions of Kestrel cannot. */
+  async _asking(what) {
+    const asking = { questions: this._takesQuestions(), approvals: this._takesApprovals() };
+    if (!asking.questions && !asking.approvals) return {};
+    this._asksFor ??= (await this.info()).asks_for ?? [];
+    return this._asksFor.includes(what) ? asking : {};
+  }
+
   async steer(message) {
     return (await this.rpc("session.steer", { message })).accepted;
   }
@@ -360,7 +377,7 @@ class KestrelClient {
 
   /**
    * Async iterator yielding live HarnessEvent objects while a prompt runs,
-   * ending with `{ type: "PromptCompleted", result }`.
+   * ending with `{ type: "PromptCompleted", result }`. Leaving the loop early stops the turn.
    */
   async *streamPrompt(promptText, opts = {}) {
     const queue = [];
@@ -417,6 +434,11 @@ class KestrelClient {
       if (finalError) throw finalError;
       yield { type: "PromptCompleted", result: finalResult };
     } finally {
+      if (!done) {
+        // Left early. The session is free again only when the turn has ended.
+        await this.stop().catch(() => {});
+        await reqPromise;
+      }
       off();
     }
   }
@@ -426,6 +448,7 @@ class KestrelClient {
       code,
       dry_run: opts.dryRun ?? false,
       atomic: opts.atomic ?? true,
+      ...(await this._asking("codemode.exec")),
     });
   }
 
@@ -660,7 +683,9 @@ class KestrelHttpClient {
     } catch {
       parsed = { raw: text };
     }
-    if (status < 200 || status > 299) {
+    // A script that failed also has a result, as over stdio.
+    const isResult = typeof parsed?.is_error === "boolean" && "content" in parsed;
+    if ((status < 200 || status > 299) && !isResult) {
       throw new KestrelRpcError(parsed.error || `HTTP ${status}`, status, parsed);
     }
     return parsed;

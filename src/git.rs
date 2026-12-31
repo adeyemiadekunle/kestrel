@@ -155,6 +155,7 @@ pub(crate) fn work(dir: &Path, args: &[&str], env: &[(&str, &Path)]) -> Result<O
             protect_git: false,
             network: false,
             localhost: false,
+            windows_programs: false,
             // It brings back what is there, and shows the model nothing.
             left_alone: Default::default(),
             // Git itself may need a key, as to sign a commit.

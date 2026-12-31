@@ -615,44 +615,58 @@ fn spawn_log_reader<R: std::io::Read + Send + 'static>(
     std::thread::spawn(move || {
         let mut reader = BufReader::new(pipe);
         let mut bytes = Vec::new();
-        // What the last `\r` ended. The next line replaces it, as on a screen.
-        let mut progress: Option<String> = None;
+        let mut progress = None;
         // By bytes, as programs may write something else than UTF-8.
         while let Some(ended_by) = read_line(&mut reader, &mut bytes) {
-            let replaced = progress.take();
-            if bytes.is_empty() && (ended_by == b'\r' || replaced.is_some()) {
-                // The other half of `\r\n`, or nothing new.
-                progress = replaced.filter(|_| ended_by == b'\r');
-                continue;
-            }
-            let clean = String::from_utf8_lossy(&bytes);
-            let formatted = match prefix {
-                Some(p) => format!("{p}{clean}"),
-                None => clean.to_string(),
-            };
-            {
-                let mut r = ring.lock().unwrap();
-                if replaced.is_some() && r.back() == replaced.as_ref() {
-                    r.pop_back();
-                }
-                if r.len() >= RING_CAP {
-                    r.pop_front();
-                }
-                r.push_back(formatted.clone());
-            }
-            if let Ok(mut f) = log_file.lock() {
-                let _ = writeln!(f, "{formatted}");
-            }
-            progress = (ended_by == b'\r').then_some(formatted);
+            write_line(&bytes, ended_by, prefix, &ring, &log_file, &mut progress);
         }
     });
 }
+
+/// Adds one line of output to the log. `progress` is what the last `\r` ended: the next line replaces
+/// it, as on a screen.
+pub(crate) fn write_line(
+    bytes: &[u8],
+    ended_by: u8,
+    prefix: Option<&'static str>,
+    ring: &Mutex<VecDeque<String>>,
+    log_file: &Mutex<std::fs::File>,
+    progress: &mut Option<String>,
+) {
+    let replaced = progress.take();
+    if bytes.is_empty() && (ended_by == b'\r' || replaced.is_some()) {
+        // The other half of `\r\n`, or nothing new.
+        *progress = replaced.filter(|_| ended_by == b'\r');
+        return;
+    }
+    let formatted = format!(
+        "{}{}",
+        prefix.unwrap_or_default(),
+        String::from_utf8_lossy(bytes)
+    );
+    {
+        let mut r = ring.lock().unwrap_or_else(|e| e.into_inner());
+        if replaced.is_some() && r.back() == replaced.as_ref() {
+            r.pop_back();
+        }
+        if r.len() >= RING_CAP {
+            r.pop_front();
+        }
+        r.push_back(formatted.clone());
+    }
+    if let Ok(mut f) = log_file.lock() {
+        let _ = writeln!(f, "{formatted}");
+    }
+    *progress = (ended_by == b'\r').then_some(formatted);
+}
+
+/// The longest part of a line that is kept as one.
+pub(crate) const LONGEST_LINE: usize = 8 * 1024;
 
 /// Reads up to the end of a line, which is also a `\r` as progress bars write it. Returns what ended
 /// it, or `None` after the last one. A line without an end is cut into parts, so that it does not
 /// grow without limit.
 fn read_line(reader: &mut impl BufRead, line: &mut Vec<u8>) -> Option<u8> {
-    const LONGEST: usize = 8 * 1024;
     line.clear();
     loop {
         let new = reader.fill_buf().unwrap_or_default();
@@ -664,7 +678,7 @@ fn read_line(reader: &mut impl BufRead, line: &mut Vec<u8>) -> Option<u8> {
         let ended_by = end.map(|at| new[at]);
         let count = end.map_or(new.len(), |at| at + 1);
         reader.consume(count);
-        if ended_by.is_some() || line.len() >= LONGEST {
+        if ended_by.is_some() || line.len() >= LONGEST_LINE {
             return ended_by.or(Some(b'\n'));
         }
     }
@@ -675,4 +689,44 @@ fn epoch_secs() -> u64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs()
+}
+
+#[cfg(all(test, unix))]
+mod adopted_output {
+    use super::*;
+    #[test]
+    fn output_of_a_command_that_moved_to_the_background_is_whole() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let policy = WorkspacePolicy::new(
+            dir.path().into(),
+            crate::policy::PermissionMode::WorkspaceWrite,
+        )
+        .unwrap();
+        let tasks = BackgroundTaskManager::new(dir.path().into());
+        // A character is cut in two when the command moves, and others by the size of a read.
+        let script = "printf 'caf\\303'; sleep 2; printf '\\251\\n'; \
+                  i=0; while [ $i -lt 9000 ]; do printf '\\342\\202\\254'; i=$((i+1)); done; \
+                  printf '\\n 10%%\\r 50%%\\r100%%\\nend\\n'; sleep 30";
+        let command = policy.shell(script, dir.path(), false).unwrap();
+        let limit = std::time::Duration::from_secs(1);
+        let running = match crate::process::run_captured_or_keep(command, limit).unwrap() {
+            crate::process::CapturedOrRunning::Running(running) => running,
+            _ => panic!("it ended"),
+        };
+        let id = tasks
+            .adopt_running(&policy, script, running, None)
+            .unwrap()
+            .id;
+        let begun = std::time::Instant::now();
+        while !tasks.output(&id, 9).unwrap().1.contains("end") {
+            assert!(begun.elapsed().as_secs() < 20, "the output did not come");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let shown = tasks.output(&id, 100).unwrap().1;
+        tasks.stop(&id).unwrap();
+        assert!(shown.contains("caf") && shown.contains('é'), "{shown}");
+        assert!(!shown.contains('\u{fffd}'), "{shown}");
+        assert_eq!(shown.matches('€').count(), 9000);
+        assert!(shown.contains("100%") && !shown.contains("50%"), "{shown}");
+    }
 }

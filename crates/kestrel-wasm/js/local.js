@@ -64,6 +64,26 @@ async function* readLines(body) {
   }
 }
 
+/** One piece of an answer. Servers also report in it what fails after the answer has begun. */
+function parseChunk(text) {
+  let chunk;
+  try {
+    chunk = JSON.parse(text);
+  } catch {
+    throw new KestrelError("EXECUTION_ERROR", `The model server sent no valid JSON: ${text.slice(0, 200)}`);
+  }
+  if (chunk?.error) {
+    const { error } = chunk;
+    const why = typeof error === "string" ? error : (error.message ?? JSON.stringify(error));
+    throw new KestrelError("EXECUTION_ERROR", `The model server failed during the answer: ${why}`);
+  }
+  return chunk ?? {};
+}
+
+function cutOff() {
+  return new KestrelError("EXECUTION_ERROR", "The connection to the model server ended before the answer was complete");
+}
+
 function normalizeToolCall(raw, index) {
   const fn = raw?.function ?? raw ?? {};
   let args = fn.arguments ?? raw?.arguments ?? {};
@@ -157,11 +177,12 @@ export function createLocalModelAdapter(options) {
     let fullThinking = "";
     const toolCalls = [];
     let usage = { input_tokens: 0, output_tokens: 0 };
+    let isComplete = false;
 
     for await (const line of readLines(res.body)) {
       const trimmed = line.trim();
       if (!trimmed) continue;
-      const chunk = JSON.parse(trimmed);
+      const chunk = parseChunk(trimmed);
       const msg = chunk.message ?? {};
       if (typeof msg.thinking === "string" && msg.thinking.length > 0) {
         fullThinking += msg.thinking;
@@ -179,6 +200,7 @@ export function createLocalModelAdapter(options) {
         }
       }
       if (chunk.done) {
+        isComplete = true;
         usage = {
           input_tokens: Number(chunk.prompt_eval_count ?? 0),
           output_tokens: Number(chunk.eval_count ?? 0),
@@ -186,6 +208,7 @@ export function createLocalModelAdapter(options) {
       }
     }
 
+    if (!isComplete) throw cutOff();
     yield {
       type: "done",
       content: fullText,
@@ -225,13 +248,17 @@ export function createLocalModelAdapter(options) {
     /** @type {Map<number, { id: string, name: string, args: string }>} */
     const partials = new Map();
     let usage = { input_tokens: 0, output_tokens: 0 };
+    let isComplete = false;
 
     for await (const line of readLines(res.body)) {
       const trimmed = line.trim();
       if (!trimmed.startsWith("data:")) continue;
       const data = trimmed.slice(5).trim();
+      if (data === "[DONE]") isComplete = true;
       if (!data || data === "[DONE]") continue;
-      const chunk = JSON.parse(data);
+      const chunk = parseChunk(data);
+      // Some servers leave out `[DONE]`.
+      if (chunk.choices?.[0]?.finish_reason) isComplete = true;
       if (chunk.usage) {
         usage = {
           input_tokens: Number(chunk.usage.prompt_tokens ?? 0),
@@ -253,6 +280,7 @@ export function createLocalModelAdapter(options) {
       }
     }
 
+    if (!isComplete) throw cutOff();
     const toolCalls = finishToolCalls(partials);
     for (const call of toolCalls) yield { type: "tool_call", call };
 

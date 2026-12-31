@@ -185,6 +185,7 @@ impl OpenAiResponsesProvider {
         if let Some(err) = provider_error(v) {
             return Err(err);
         }
+        let mut is_refused = false;
         let mut parts = Vec::new();
         if let Some(outputs) = v.get("output").and_then(|o| o.as_array()) {
             for item in outputs {
@@ -204,7 +205,11 @@ impl OpenAiResponsesProvider {
                     Some("message") => {
                         if let Some(content) = item.get("content").and_then(|c| c.as_array()) {
                             for c in content {
-                                if let Some(text) = c.get("text").and_then(|t| t.as_str()) {
+                                let refusal = c.get("refusal").filter(|r| r.is_string());
+                                is_refused |= refusal.is_some();
+                                if let Some(text) =
+                                    c.get("text").or(refusal).and_then(|t| t.as_str())
+                                {
                                     if !text.is_empty() {
                                         parts.push(ContentPart::text(text));
                                     }
@@ -244,13 +249,13 @@ impl OpenAiResponsesProvider {
         }
 
         let usage = parse_responses_usage(v.get("usage"));
-        let stop_reason = if parts.iter().any(|p| matches!(p, ContentPart::ToolCall(_))) {
+        let cut_by = v.pointer("/incomplete_details/reason");
+        let cut_by = cut_by.and_then(|r| r.as_str());
+        let stop_reason = if is_refused || cut_by == Some("content_filter") {
+            StopReason::Refused
+        } else if parts.iter().any(|p| matches!(p, ContentPart::ToolCall(_))) {
             StopReason::ToolUse
-        } else if v
-            .pointer("/incomplete_details/reason")
-            .and_then(|r| r.as_str())
-            == Some("max_output_tokens")
-        {
+        } else if cut_by == Some("max_output_tokens") {
             StopReason::MaxTokens
         } else {
             StopReason::EndTurn
@@ -353,6 +358,7 @@ impl OpenAiResponsesProvider {
         let mut usage = TokenUsage::default();
         let mut cb = on_event.as_deref_mut();
 
+        let mut is_refused = false;
         let mut handle_event = |ev: Option<String>, data: &str| -> Result<(), LlmError> {
             let trimmed = data.trim();
             if trimmed.is_empty() || trimmed == "[DONE]" {
@@ -379,6 +385,15 @@ impl OpenAiResponsesProvider {
                         thinking_buf.push_str(d);
                         if let Some(ref mut f) = cb {
                             f(StreamEvent::ThinkingDelta(d.to_string()));
+                        }
+                    }
+                }
+                "response.refusal.delta" => {
+                    is_refused = true;
+                    if let Some(d) = v.get("delta").and_then(|s| s.as_str()) {
+                        text_buf.push_str(d);
+                        if let Some(ref mut f) = cb {
+                            f(StreamEvent::TextDelta(d.to_string()));
                         }
                     }
                 }
@@ -466,13 +481,13 @@ impl OpenAiResponsesProvider {
             },
         )?;
 
-        let mut stopped_early = false;
+        let mut stopped_early = None;
         if let Some(resp) = completed_resp {
             let parsed = self.parse_response_object(&resp, &prep.request.model)?;
             if !parsed.message.parts.is_empty() {
                 return Ok(parsed);
             }
-            stopped_early = parsed.stop_reason == StopReason::MaxTokens;
+            stopped_early = Some(parsed.stop_reason);
         }
 
         let mut parts = Vec::new();
@@ -496,12 +511,12 @@ impl OpenAiResponsesProvider {
                 }));
             }
         }
-        let stop_reason = if parts.iter().any(|p| matches!(p, ContentPart::ToolCall(_))) {
-            StopReason::ToolUse
-        } else if stopped_early {
-            StopReason::MaxTokens
-        } else {
-            StopReason::EndTurn
+        let stop_reason = match stopped_early {
+            _ if is_refused => StopReason::Refused,
+            Some(StopReason::Refused) => StopReason::Refused,
+            _ if parts.iter().any(|p| matches!(p, ContentPart::ToolCall(_))) => StopReason::ToolUse,
+            Some(StopReason::MaxTokens) => StopReason::MaxTokens,
+            _ => StopReason::EndTurn,
         };
 
         Ok(CompletionResponse {

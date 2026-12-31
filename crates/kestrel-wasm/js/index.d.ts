@@ -344,7 +344,7 @@ export declare class Kestrel {
   loadSkillFromUrl(url: string | URL, options?: LoadSkillOptions): Promise<ParsedSkill>;
   listSkills(): SkillSummary[];
   renderSkillsPromptIndex(): string;
-  matchSkillTriggers(prompt: string, paths?: string[]): SkillSummary[];
+  matchSkillTriggers(prompt: string, paths?: string[]): string[];
   searchSkills(query: string, options?: number | { limit?: number }): SkillSummary[];
 
   normalizeRequest(

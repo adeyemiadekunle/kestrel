@@ -64,11 +64,12 @@ export class McpHttpClient {
     this.url = typeof url === "string" ? url : url.toString();
     this._headers = { ...(options.headers ?? {}) };
     this._fetch = options.fetch ?? globalThis.fetch;
-    this._clientInfo = options.clientInfo ?? { name: "@kestrel-code/wasm", version: "0.13.0" };
+    this._clientInfo = options.clientInfo ?? { name: "@kestrel-code/wasm", version: "0.14.0" };
     this._protocolVersion = options.protocolVersion ?? DEFAULT_PROTOCOL_VERSION;
     this._nextId = 1;
     this._sessionId = null;
     this._initialized = false;
+    this._renewal = null;
   }
 
   get sessionId() {
@@ -99,6 +100,20 @@ export class McpHttpClient {
       body: JSON.stringify(body),
       signal: options.signal,
     });
+
+    // The server has forgotten the session, for example after a restart. A new one goes on.
+    const used = headers["mcp-session-id"];
+    if (res.status === 404 && used && !options.notification && !options.isRetry) {
+      if (this._sessionId === used) {
+        this._sessionId = null;
+        this._initialized = false;
+        this._renewal = this.initialize().finally(() => {
+          this._renewal = null;
+        });
+      }
+      await this._renewal;
+      return this._rpc(method, params, { ...options, isRetry: true });
+    }
 
     const sid = res.headers?.get?.("mcp-session-id");
     if (sid) {

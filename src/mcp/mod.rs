@@ -1410,6 +1410,9 @@ pub fn write_jsonrpc_message<W: Write>(
 #[error("this is not valid JSON: {0}")]
 pub(crate) struct NotJson(pub String);
 
+/// The longest message that says its length. The room for it is made before it is there.
+const MAX_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
+
 /// Reads either a newline-delimited JSON-RPC frame or an LSP/MCP `Content-Length:` frame.
 pub fn read_jsonrpc_message<R: BufRead>(r: &mut R) -> Result<(Value, bool)> {
     let parse = |text: &[u8]| {
@@ -1435,6 +1438,9 @@ pub fn read_jsonrpc_message<R: BufRead>(r: &mut R) -> Result<(Value, bool)> {
                 .ok()
                 .and_then(|length| length.trim().parse().ok())
                 .context("invalid Content-Length")?;
+            if length > MAX_MESSAGE_BYTES {
+                bail!("a message of {length} bytes is over the limit of {MAX_MESSAGE_BYTES}");
+            }
             loop {
                 let mut header = Vec::new();
                 if r.read_until(b'\n', &mut header)? == 0 || header.trim_ascii().is_empty() {
@@ -1469,4 +1475,16 @@ pub(crate) fn write_in_background(
         }
     });
     sender
+}
+
+#[cfg(test)]
+mod framing_tests {
+    #[test]
+    fn a_huge_length_is_an_error() {
+        for length in ["99999999999999999", "18446744073709551615", "67108865"] {
+            let text = format!("Content-Length: {length}\r\n\r\n{{}}");
+            let read = super::read_jsonrpc_message(&mut text.as_bytes());
+            assert!(read.unwrap_err().to_string().contains("limit"));
+        }
+    }
 }

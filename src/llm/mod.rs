@@ -620,12 +620,17 @@ impl LlmClient {
                     role: resp.message.role,
                     parts: new_parts,
                 };
-                if resp.message.has_tool_calls() {
+                if resp.message.has_tool_calls() && resp.stop_reason != StopReason::Refused {
                     resp.stop_reason = StopReason::ToolUse;
                 }
             }
         }
 
+        if resp.stop_reason == StopReason::Refused {
+            // It may be half a call, and the model did not stand by it.
+            let is_call = |part: &ContentPart| matches!(part, ContentPart::ToolCall(_));
+            resp.message.parts.retain(|part| !is_call(part));
+        }
         make_tool_call_ids_unique(&mut resp.message, &req.messages);
         Ok((resp, activated_fallback))
     }
