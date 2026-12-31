@@ -622,8 +622,12 @@ impl TuiApp {
     /// Whether the user is in the middle of typing. An approval question that appears then must not
     /// take the next letter for an answer.
     fn is_typing(&self) -> bool {
+        !self.input.is_empty() && self.typed_just_now()
+    }
+
+    fn typed_just_now(&self) -> bool {
         let pause = Duration::from_secs(1);
-        !self.input.is_empty() && self.last_typed.is_some_and(|at| at.elapsed() < pause)
+        self.last_typed.is_some_and(|at| at.elapsed() < pause)
     }
 
     /// Gives a message to the running turn, or keeps it for the next one if this one is over.
@@ -1249,6 +1253,7 @@ impl TuiApp {
         self.session_id = harness.session.id.clone();
         self.total_in_tokens = harness.session.total_usage.input_tokens;
         self.total_out_tokens = harness.session.total_usage.output_tokens;
+        self.total_cached_tokens = harness.session.total_usage.cached_tokens;
         self.total_cost_usd = harness.session.total_cost_usd;
         self.show_earlier(&harness.session);
         self.read_older();
@@ -1569,7 +1574,9 @@ impl TuiApp {
                 self.status_message =
                     format!("Done ({steps} step(s), +{added_in} in / +{added_out} out tokens)");
             }
-            HarnessEvent::Subagent { id, role, event } => match *event {
+            HarnessEvent::Subagent {
+                id, role, event, ..
+            } => match *event {
                 HarnessEvent::ToolCallRequested {
                     id: call_id,
                     name,
@@ -2958,6 +2965,17 @@ fn handle_key_prompt(app: &mut TuiApp, key: KeyEvent, harness_slot: &mut Option<
     }
 }
 
+/// Windows reports AltGr as Ctrl with Alt, also for `@`, `\`, `{` and others that many keyboards only
+/// have there. No shortcut here uses such a character, so it was typed.
+fn without_alt_gr(mut key: KeyEvent) -> KeyEvent {
+    let alt_gr = KeyModifiers::CONTROL | KeyModifiers::ALT;
+    let is_text = |c: char| !c.is_control() && !c.is_ascii_alphanumeric() && c != ' ';
+    if key.modifiers.contains(alt_gr) && matches!(key.code, KeyCode::Char(c) if is_text(c)) {
+        key.modifiers.remove(alt_gr);
+    }
+    key
+}
+
 fn handle_question(app: &mut TuiApp, key: KeyEvent) {
     let Some(open) = app.pending_question.as_mut() else {
         return;
@@ -3048,6 +3066,7 @@ fn handle_key(
     worker_rx: &mut Option<Receiver<WorkerMsg>>,
     config: &mut HarnessConfig,
 ) {
+    let key = without_alt_gr(key);
     let control = key.modifiers.contains(KeyModifiers::CONTROL);
     if control && key.code == KeyCode::Char('c') {
         app.interrupt();
@@ -3055,9 +3074,16 @@ fn handle_key(
     }
     app.quit_asked = None;
 
-    let typed =
-        matches!(key.code, KeyCode::Char(_)) && !key.modifiers.contains(KeyModifiers::CONTROL);
+    // Enter then sends what was typed.
+    let typed = match key.code {
+        KeyCode::Char(_) => !control,
+        code => code == KeyCode::Enter,
+    };
     if app.pending_approval.is_some() && !(typed && app.is_typing()) {
+        if key.code == KeyCode::Enter && app.typed_just_now() {
+            // Pressed again or held after a message was sent, before the user can have read this.
+            return;
+        }
         let can_save = app
             .pending_approval
             .as_ref()
@@ -3161,8 +3187,6 @@ fn handle_key(
         return;
     }
 
-    // Enter then sends what was typed.
-    let typed = typed || key.code == KeyCode::Enter;
     if app.pending_question.is_some() && !(typed && app.is_typing()) {
         handle_question(app, key);
         return;
@@ -4076,6 +4100,11 @@ mod tests {
             &[KeyCode::Char('a'), KeyCode::Char('y')],
         );
         assert!(app.input == "may" && reply.try_recv().is_err());
+        // Enter sends the message. Pressed twice, it still answers nothing.
+        press(&mut app, &mut config, &[KeyCode::Enter, KeyCode::Enter]);
+        assert_eq!(app.steering, ["may"]);
+        assert!(app.input.is_empty() && reply.try_recv().is_err());
+        assert!(app.pending_approval.is_some());
         app.last_typed = Instant::now().checked_sub(Duration::from_secs(2));
         // A single letter never approves without Enter (`6a`).
         press(&mut app, &mut config, &[KeyCode::Char('y')]);
@@ -4234,6 +4263,14 @@ mod tests {
         key(&mut app, KeyCode::Right, ctrl);
         assert_eq!(app.cursor, 3);
 
+        // AltGr on Windows, and a shortcut with the same keys.
+        let mut typed = idle_app(&tmp).0;
+        for c in ['@', '\\', '{', '€', 'ć'] {
+            key(&mut typed, KeyCode::Char(c), ctrl | KeyModifiers::ALT);
+        }
+        key(&mut typed, KeyCode::Char('x'), ctrl | KeyModifiers::ALT);
+        assert_eq!(typed.input, "@\\{€ć");
+
         // An earlier message does not replace what is being written.
         app.history.push("earlier".into());
         key(&mut app, KeyCode::Up, none);
@@ -4339,6 +4376,7 @@ mod tests {
         let role = "explorer".to_string();
         app.ingest_event(HarnessEvent::Subagent {
             id: 1,
+            parent: None,
             role: role.clone(),
             event: Box::new(asked(
                 "a",
@@ -4348,6 +4386,7 @@ mod tests {
         });
         app.ingest_event(HarnessEvent::Subagent {
             id: 1,
+            parent: None,
             role,
             event: Box::new(done("a", "code_execute", false, "script done")),
         });

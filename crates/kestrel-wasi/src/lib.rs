@@ -577,13 +577,14 @@ impl WasiSession {
         loop {
             let line = match waiting.pop_front() {
                 Some(line) => line,
-                None => {
-                    let mut line = String::new();
-                    if reader.read_line(&mut line)? == 0 {
-                        break;
+                None => match read_line(&mut reader)? {
+                    None => break,
+                    Some(Ok(line)) => line,
+                    Some(Err(e)) => {
+                        write_json_line(&mut writer, &parse_error(&e))?;
+                        continue;
                     }
-                    line
-                }
+                },
             };
             let trimmed = line.trim();
             if trimmed.is_empty() {
@@ -592,14 +593,7 @@ impl WasiSession {
             let req: Value = match serde_json::from_str(trimmed) {
                 Ok(v) => v,
                 Err(e) => {
-                    write_json_line(
-                        &mut writer,
-                        &json!({
-                            "jsonrpc": "2.0",
-                            "id": Value::Null,
-                            "error": { "code": -32700, "message": format!("parse error: {e}") },
-                        }),
-                    )?;
+                    write_json_line(&mut writer, &parse_error(&e))?;
                     continue;
                 }
             };
@@ -800,10 +794,10 @@ impl WasiSession {
                         }),
                     )?;
                     let reply = loop {
-                        let mut line = String::new();
-                        if reader.read_line(&mut line)? == 0 {
+                        let Some(line) = read_line(reader)? else {
                             bail!("host closed stdin while awaiting tool '{name}'");
-                        }
+                        };
+                        let line = line?;
                         if line.trim().is_empty() {
                             continue;
                         }
@@ -859,6 +853,23 @@ fn req_str<'a>(params: &'a Value, key: &str) -> Result<&'a str> {
         .get(key)
         .and_then(Value::as_str)
         .ok_or_else(|| anyhow!("missing string parameter '{key}'"))
+}
+
+/// The next line, which may not be text, or `None` at the end.
+fn read_line<R: BufRead>(
+    reader: &mut R,
+) -> std::io::Result<Option<Result<String, std::string::FromUtf8Error>>> {
+    let mut line = Vec::new();
+    let read = reader.read_until(b'\n', &mut line)?;
+    Ok((read > 0).then(|| String::from_utf8(line)))
+}
+
+fn parse_error(why: &dyn std::fmt::Display) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "id": Value::Null,
+        "error": { "code": -32700, "message": format!("parse error: {why}") },
+    })
 }
 
 fn write_json_line<W: Write>(writer: &mut W, value: &Value) -> std::io::Result<()> {
@@ -1014,6 +1025,25 @@ mod tests {
         // Normalized request for id 3:
         assert_eq!(lines[3]["id"], 3);
         assert_eq!(lines[3]["result"]["request"]["thinking_level"], "xhigh");
+    }
+
+    #[test]
+    fn a_line_that_is_not_text_does_not_end_the_program() {
+        let mut input = b"{\"id\": 1, \"method\": \"\xff\xfe\"}\n".to_vec();
+        input.extend(b"{\"jsonrpc\": \"2.0\", \"id\": 2, \"method\": \"list_tools\"}\n");
+        let mut output = Vec::new();
+        WasiSession::new()
+            .run_stdio_loop(Cursor::new(input), &mut output)
+            .unwrap();
+        let output = String::from_utf8(output).unwrap();
+        let out: Vec<Value> = output
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(out.len(), 2, "{output}");
+        assert_eq!(out[0]["error"]["code"], -32700);
+        assert_eq!(out[1]["id"], 2);
+        assert!(out[1].get("result").is_some(), "{output}");
     }
 
     #[test]

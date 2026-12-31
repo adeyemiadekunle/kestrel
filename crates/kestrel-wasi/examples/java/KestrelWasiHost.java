@@ -1,5 +1,6 @@
 // Pure-JVM Java host embedding Kestrel's single-artifact WASI runtime via Chicory (zero JNI).
 // Build first: ./scripts/build-wasi.sh dist/wasi-p1 wasm32-wasip1
+import com.dylibso.chicory.runtime.ImportValues;
 import com.dylibso.chicory.runtime.Instance;
 import com.dylibso.chicory.wasi.WasiOptions;
 import com.dylibso.chicory.wasi.WasiPreview1;
@@ -23,7 +24,8 @@ public final class KestrelWasiHost {
 
         try (WasiPreview1 wasi = WasiPreview1.builder().withOptions(options).build()) {
             Instance.builder(Parser.parse(Path.of("dist/wasi-p1/kestrel-wasi.wasm")))
-                .withImportValues(wasi.toHostFunctions())
+                .withImportValues(
+                    ImportValues.builder().addFunction(wasi.toHostFunctions()).build())
                 .build();
         }
         System.out.print(stdout.toString(StandardCharsets.UTF_8));

@@ -152,6 +152,54 @@ fn a_subagent_without_steps_left_is_not_merged() {
 }
 
 #[test]
+fn events_say_which_subagent_started_another() {
+    let dir = TempDir::new().unwrap();
+    let (mut agent, _) = agent(
+        dir.path(),
+        |_, body| {
+            let messages = body["messages"].as_array().unwrap();
+            let asked = |text: &str| messages[1].to_string().contains(text);
+            if messages.last().unwrap()["role"] == "tool" {
+                return says("Done.");
+            }
+            let task = |prompt: &str, role: &str| {
+                calls(
+                    "subagent",
+                    json!({ "prompt": prompt, "role": role, "mode": "worker" }),
+                )
+            };
+            match (asked("Start"), asked("Look into it")) {
+                (true, _) => task("Look into it", "lead"),
+                (_, true) => task("Count the files", "counter"),
+                _ => calls("glob_files", json!({ "pattern": "*" })),
+            }
+        },
+        9,
+    );
+    let sink = CollectingEventSink::default();
+    agent.run_prompt("Start", Vec::new(), &sink).unwrap();
+    let events = sink.events.lock().unwrap();
+    let mut seen: Vec<(u64, Option<u64>, String)> = Vec::new();
+    for event in events.iter() {
+        let json = serde_json::to_value(event).unwrap();
+        if let HarnessEvent::Subagent {
+            id, parent, role, ..
+        } = event
+        {
+            assert_eq!(json["parent"].as_u64(), *parent, "{json}");
+            if !seen.iter().any(|(known, ..)| known == id) {
+                seen.push((*id, *parent, role.clone()));
+            }
+        }
+    }
+    let [(lead, None, first), (_, Some(parent), second)] = seen.as_slice() else {
+        panic!("{seen:?}");
+    };
+    assert_eq!((first.as_str(), second.as_str()), ("lead", "counter"));
+    assert_eq!(parent, lead);
+}
+
+#[test]
 fn subagents_get_as_many_steps_as_the_user_allows() {
     let dir = TempDir::new().unwrap();
     // Counts how far a subagent comes that never ends by itself.

@@ -1150,7 +1150,9 @@ impl EventSink for Sink<'_> {
                     view.update(plan_update(&plan));
                 }
             }
-            HarnessEvent::Subagent { id, role, event } => match event.as_ref() {
+            HarnessEvent::Subagent {
+                id, role, event, ..
+            } => match event.as_ref() {
                 HarnessEvent::ToolCallRequested {
                     id: call_id,
                     name,
