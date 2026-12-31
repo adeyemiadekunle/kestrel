@@ -645,27 +645,34 @@ impl McpClient {
 
             let mut says = ServerSays::default();
             let mut collected = Vec::new();
-            let (status, answered) = transport
-                .send_raw_stream(
-                    "POST",
-                    url,
-                    &headers,
-                    Some(&body),
-                    timeout_secs,
-                    &mut |chunk| {
-                        if collected.len() + chunk.len() > MAX_ANSWER {
-                            let most = MAX_ANSWER >> 20;
-                            let why = format!("the answer is larger than {most} MiB");
-                            return Err(LlmError::Transport(why));
-                        }
-                        collected.extend_from_slice(chunk);
-                        for message in says.read(chunk) {
-                            self.hear(&message);
-                        }
-                        Ok(())
-                    },
-                )
-                .map_err(|e| anyhow::anyhow!("MCP HTTP error: {e}"))?;
+            let sent = transport.send_raw_stream(
+                "POST",
+                url,
+                &headers,
+                Some(&body),
+                timeout_secs,
+                &mut |chunk| {
+                    if collected.len() + chunk.len() > MAX_ANSWER {
+                        let most = MAX_ANSWER >> 20;
+                        let why = format!("the answer is larger than {most} MiB");
+                        return Err(LlmError::Transport(why));
+                    }
+                    collected.extend_from_slice(chunk);
+                    for message in says.read(chunk) {
+                        self.hear(&message);
+                    }
+                    Ok(())
+                },
+            );
+            let (status, answered) = match sent {
+                Ok(answered) => answered,
+                // It did the work, so the model must not think that it failed and ask again. The
+                // headers are lost, and only the first answer has one that is needed.
+                Err(_) if method_hdr != "initialize" && has_answer(&collected, &msg["id"]) => {
+                    (200, Vec::new())
+                }
+                Err(e) => bail!("MCP HTTP error: {e}"),
+            };
             let resp = HttpResponse {
                 status,
                 headers: answered,
@@ -1284,6 +1291,12 @@ fn header_value(raw: &str) -> String {
 }
 
 /// The answer to request `id`: the whole body, or one event of a stream.
+/// Whether the answer to a request is all there, although the connection broke after it.
+fn has_answer(body: &[u8], id: &Value) -> bool {
+    let answer = id.as_u64().and_then(|id| read_http_answer(body, id).ok());
+    answer.is_some_and(|answer| answer["id"] == *id)
+}
+
 fn read_http_answer(body: &[u8], id: u64) -> Result<Value> {
     if let Ok(answer) = serde_json::from_slice(body) {
         return Ok(answer);

@@ -4,12 +4,12 @@ use kestrel::agent::{AgentConfig, AgentHarness, CollectingEventSink, HarnessEven
 use kestrel::config::HarnessConfig;
 use kestrel::llm::transport::{HttpTransport, LlmError};
 use kestrel::llm::{ClientOptions, LlmClient};
-use kestrel::mcp::McpServerConfig;
+use kestrel::mcp::{McpClient, McpServerConfig};
 use kestrel::policy::{ApprovalHandler, PermissionMode, Question, WorkspacePolicy};
 use serde_json::{json, Value};
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{Shutdown, TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tempfile::TempDir;
@@ -173,6 +173,11 @@ where
                 let body = serde_json::from_slice(&body).unwrap_or_default();
                 let verb = head.split(' ').next().unwrap_or_default().to_string();
                 answer(&verb, &head, &body, &mut stream);
+                // Waits until the other side is done too, as Windows can otherwise reset the
+                // connection before everything was read.
+                let _ = stream.shutdown(Shutdown::Write);
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                let _ = std::io::copy(&mut reader, &mut std::io::sink());
             });
         }
     });
@@ -378,7 +383,8 @@ fn a_server_on_the_web_can_ask_during_a_call() {
         }
     });
     let mut run = agent(config, &["test"], Duration::ZERO);
-    assert!(run.turn(&[("web__deploy", json!({}))]).contains("test"));
+    let answer = run.turn(&[("web__deploy", json!({}))]);
+    assert!(answer.contains("test"), "{answer}");
     assert_eq!(answers.lock().unwrap()[0]["id"], "ask-1");
 }
 
@@ -592,4 +598,69 @@ fn an_older_server_may_refuse_the_new_version() {
     });
     let mut run = agent(config, &[], Duration::ZERO);
     assert!(run.turn(&[("web__deploy", json!({}))]).contains("deployed"));
+}
+
+/// Breaks the connection after this much of the answer to a call.
+struct Breaks(&'static str);
+
+impl HttpTransport for Breaks {
+    fn send_stream(
+        &self,
+        _method: &str,
+        _url: &str,
+        _headers: &[(&str, &str)],
+        body: Option<&[u8]>,
+        _timeout_secs: u64,
+        on_chunk: &mut dyn FnMut(&[u8]) -> Result<(), LlmError>,
+    ) -> Result<(u16, Vec<(String, String)>), LlmError> {
+        let body: Value = serde_json::from_slice(body.unwrap_or_default()).unwrap_or_default();
+        let result = match body["method"].as_str() {
+            Some("initialize") => {
+                json!({ "protocolVersion": "2025-06-18", "capabilities": { "tools": {} } })
+            }
+            Some("tools/call") => {
+                let id = body["id"].to_string();
+                on_chunk(self.0.replace("ID", &id).as_bytes())?;
+                return Err(LlmError::Transport("connection reset".into()));
+            }
+            _ => return Ok((202, Vec::new())),
+        };
+        let answer = json!({ "jsonrpc": "2.0", "id": body["id"], "result": result });
+        on_chunk(answer.to_string().as_bytes())?;
+        Ok((200, Vec::new()))
+    }
+
+    fn send_raw_stream(
+        &self,
+        method: &str,
+        url: &str,
+        headers: &[(&str, &str)],
+        body: Option<&[u8]>,
+        timeout_secs: u64,
+        on_chunk: &mut dyn FnMut(&[u8]) -> Result<(), LlmError>,
+    ) -> Result<(u16, Vec<(String, String)>), LlmError> {
+        self.send_stream(method, url, headers, body, timeout_secs, on_chunk)
+    }
+}
+
+#[test]
+fn an_answer_counts_if_the_connection_breaks_after_it() {
+    let call = |sent| {
+        let client =
+            McpClient::connect_http("web", "http://mock.local/mcp", Some(Arc::new(Breaks(sent))));
+        client.unwrap().call_tool("deploy", json!({}))
+    };
+    let whole = r#"data: {"jsonrpc":"2.0","id":ID,"result":{"content":[{"type":"text","text":"deployed"}]}}
+
+"#;
+    assert_eq!(call(whole).unwrap().content, "deployed");
+    // But not a part of one, or one to something else.
+    for sent in [
+        &whole[..60],
+        r#"data: {"jsonrpc":"2.0","id":999,"result":{}}"#,
+        "",
+    ] {
+        let error = call(sent).unwrap_err().to_string();
+        assert!(error.contains("connection reset"), "{sent}: {error}");
+    }
 }
