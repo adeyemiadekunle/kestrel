@@ -391,7 +391,7 @@ fn handle_slash_command(
                  /theme <name>         Change the colors, such as light or dark-colorblind\n\
                  /login [provider]     Save an API key\n\
                  /models               List the models; also live [provider], add and remove\n\
-                 /mode <mode>          Switch permission mode (read-only|workspace-write|interactive)\n\
+                 /mode <mode>          Switch permission mode (manual|accept-edits|auto)\n\
                  /bench                Run speed & token-efficiency benchmark suite\n\
                  /tasks                List background tasks; /tasks stop <number> ends one\n\
                  /memory               Show what is remembered; /memory delete <number>\n\

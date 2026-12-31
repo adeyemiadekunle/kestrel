@@ -1136,15 +1136,16 @@ fn answer_session_rpc(
         }
         "session.set_mode" => {
             let raw = text(&params, "mode").trim();
-            let mode = match raw {
-                "read-only" | "readonly" => PermissionMode::ReadOnly,
-                "workspace-write" | "write" => PermissionMode::WorkspaceWrite,
-                "interactive" | "ask" => PermissionMode::Interactive,
-                other => {
+            let mode = match (raw, PermissionMode::named(raw)) {
+                (_, Some(mode)) => mode,
+                ("readonly", _) => PermissionMode::ReadOnly,
+                ("write", _) => PermissionMode::WorkspaceWrite,
+                ("ask", _) => PermissionMode::Interactive,
+                (other, _) => {
                     return Err(RpcError::new(
                         BAD_PARAMS,
                         format!(
-                            "unknown mode '{other}'; expected read-only, workspace-write, or interactive"
+                            "unknown mode '{other}'; expected read-only, interactive, accept-edits, or workspace-write"
                         ),
                     ));
                 }
@@ -1850,7 +1851,7 @@ fn read_http_head<R: BufRead>(
 }
 
 struct LiveSseSink<'a> {
-    stream: Mutex<std::net::TcpStream>,
+    stream: Mutex<&'a std::net::TcpStream>,
     control: &'a TurnControl,
 }
 
@@ -1867,9 +1868,7 @@ impl LiveSseSink<'_> {
 
     /// Looks whether the client is still there, also while the model says nothing.
     fn watch(&self, is_over: &AtomicBool) {
-        let Ok(stream) = self.stream.lock().unwrap().try_clone() else {
-            return;
-        };
+        let stream = *self.stream.lock().unwrap();
         // Nobody else reads from it any more.
         let _ = stream.set_read_timeout(Some(Duration::from_millis(50)));
         let mut asked = std::time::Instant::now();
@@ -2021,16 +2020,18 @@ fn shared_http_route(
 }
 
 fn serve_http_connection(
-    mut stream: std::net::TcpStream,
+    connection: std::net::TcpStream,
     harness_lock: &Mutex<&mut AgentHarness>,
     shared: &RwLock<SharedRpcState>,
     control: &TurnControl,
     token: &str,
     loopback: bool,
 ) -> Result<()> {
+    // No `try_clone`: on Windows, a new copy may not know that it is connected.
+    let mut stream = &connection;
     stream.set_read_timeout(Some(Duration::from_secs(10)))?;
     stream.set_write_timeout(Some(Duration::from_secs(30)))?;
-    let mut reader = BufReader::new(stream.try_clone()?);
+    let mut reader = BufReader::new(stream);
 
     let head = match read_http_head(&mut reader) {
         Ok(Some(h)) => h,
@@ -2128,7 +2129,7 @@ fn serve_http_connection(
         )?;
         stream.flush()?;
         let sink = LiveSseSink {
-            stream: Mutex::new(stream.try_clone()?),
+            stream: Mutex::new(stream),
             control,
         };
         let is_over = AtomicBool::new(false);
@@ -2175,8 +2176,8 @@ fn serve_http_connection(
 /// Answers without having read the whole request. Closing a socket that still holds unread data
 /// resets the connection, and the client may never see the answer, so discard some of it first.
 fn reject_http(
-    mut stream: std::net::TcpStream,
-    mut reader: BufReader<std::net::TcpStream>,
+    mut stream: &std::net::TcpStream,
+    mut reader: BufReader<&std::net::TcpStream>,
     status: u16,
     msg: &str,
 ) -> Result<()> {
@@ -2194,7 +2195,7 @@ fn reject_http(
     Ok(())
 }
 
-fn write_http_error(stream: &mut std::net::TcpStream, status: u16, msg: &str) -> Result<()> {
+fn write_http_error(stream: &mut impl Write, status: u16, msg: &str) -> Result<()> {
     write_http_response(
         stream,
         status,
@@ -2204,7 +2205,7 @@ fn write_http_error(stream: &mut std::net::TcpStream, status: u16, msg: &str) ->
 }
 
 fn write_http_response(
-    stream: &mut std::net::TcpStream,
+    stream: &mut impl Write,
     status: u16,
     content_type: &str,
     body: &str,

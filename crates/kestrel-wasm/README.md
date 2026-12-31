@@ -185,6 +185,34 @@ Set defaults on `Kestrel.create({ limits, policy })` or per call on `executeCode
 | `policy.allowTools` | `string[]` | — | Allowlist of permitted tool names (intersected with instance defaults). |
 | `policy.denyTools` | `string[]` | — | Denylist of blocked tool names (unioned with instance defaults; takes precedence). |
 | `policy.beforeToolCall` | `(name, args) => boolean \| Promise<boolean>` | — | Dynamic approval hook; returning `false` rejects with `KestrelError("POLICY_DENIED")`. |
+| `policy.mode` | `PermissionMode` | — | What tools may do without a question, see below. The stricter of the instance and the call counts. |
+| `policy.approve` | `(name, args) => boolean \| Promise<boolean>` | — | Asks the user about what the mode does not allow by itself. Only `true` allows it. The time it takes counts for `timeoutMs`. |
+
+### Permission modes
+
+These are the modes of the Kestrel apps. `PERMISSION_MODES` has their values and names, for a menu, and `kestrel.setPermissionMode(mode)` changes the one of an instance.
+
+| `mode` | Name | Runs by itself | Other tools |
+| --- | --- | --- | --- |
+| `workspace-write` or `auto` | Auto | All tools | — |
+| `accept-edits` | Accept edits | Tools of the kind `read` and `edit` | `approve` decides |
+| `interactive` or `manual` | Manual | Tools of the kind `read` | `approve` decides |
+| `read-only` | Read only | Tools of the kind `read` | Rejected |
+
+Say what your own tools do with `kind: "read"` or `kind: "edit"`. One without a kind counts as neither, like the tools of MCP servers and the handlers in `tools` of a single call. The workspace tools of `@kestrel-code/wasm/local` and `/ide` have theirs.
+
+```ts
+import { Kestrel } from "@kestrel-code/wasm";
+import { registerLocalWorkspaceTools } from "@kestrel-code/wasm/local";
+
+const kestrel = await Kestrel.create({
+  policy: {
+    mode: "accept-edits",
+    approve: (name, args) => confirm(`Run ${name} with ${JSON.stringify(args)}?`),
+  },
+});
+await registerLocalWorkspaceTools(kestrel); // reads and edits files without a question
+```
 
 Persistent VM `state` is transactional: if a script throws, times out, is aborted, or violates `maxOutputBytes` / `maxStateBytes`, `state` is left unchanged.
 
@@ -194,7 +222,7 @@ All errors thrown by `Kestrel` (and emitted via `{ type: "error", error }` in `e
 
 - `INIT_ERROR` — WASM initialization failed.
 - `VALIDATION_ERROR` — Invalid JSON, schema, request, or options payload.
-- `POLICY_DENIED` — Tool call blocked by `allowTools`, `denyTools`, or `beforeToolCall`.
+- `POLICY_DENIED` — Tool call blocked by `allowTools`, `denyTools`, `mode`, `beforeToolCall`, or `approve`.
 - `TIMEOUT` — Execution exceeded `timeoutMs`.
 - `ABORTED` — Execution cancelled via `AbortSignal`.
 - `LIMIT_EXCEEDED` — Exceeded `maxSteps`, `maxToolCalls`, `maxOutputBytes`, or `maxStateBytes`.

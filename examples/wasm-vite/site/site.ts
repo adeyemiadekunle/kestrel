@@ -50,12 +50,13 @@ Switch models at any time with \`/model\` or \`F2\`. Kestrel supports Anthropic 
 
 ## What Kestrel may do
 
-Kestrel enforces three permission modes backed by an OS-level sandbox that confines writes to your workspace and masks \`~/.ssh\` and \`.env\`:
+Kestrel enforces four permission modes backed by an OS-level sandbox that confines writes to your workspace and masks \`~/.ssh\` and \`.env\`:
 
 | Mode | Behaviour |
 |---|---|
 | \`read-only\` | Reads files and searches code without modifying files or running mutating tools |
 | \`workspace-write\` | Edits project files and runs sandboxed commands with network disabled by default |
+| \`accept-edits\` | Edits project files without asking, and prompts before commands and external MCP calls |
 | \`interactive\` | Prompts for approval before edits, commands, and external MCP calls, with one-step deny-and-steer |
 
 ## Settings

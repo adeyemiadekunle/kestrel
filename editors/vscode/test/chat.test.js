@@ -740,7 +740,7 @@ test("reusable VS Code Select helpers group provider models and navigate by key"
     ["anthropic:claude-sonnet-4-6", "anthropic:claude-opus-4-6", "openai:gpt-5.4"],
   );
 
-  const labels = ["Ask first", "Edit files", "Read only"];
+  const labels = ["Manual", "Accept edits", "Read only"];
   assert.equal(moveByKey(labels, 0, "ArrowDown"), 1);
   assert.equal(moveByKey(labels, 0, "ArrowUp"), 2);
   assert.equal(moveByKey(labels, 1, "Home"), 0);

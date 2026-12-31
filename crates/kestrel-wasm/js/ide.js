@@ -66,6 +66,7 @@ export function registerBrowserIdeAdapter(kestrel, options) {
   if (typeof options.getSelection === "function") {
     tools.push({
       name: `${prefix}get_editor_selection`,
+      kind: "read",
       description: "Read the active editor file path, cursor position, and selected code",
       parameters: { type: "object", properties: {} },
       handler: async () => {
@@ -78,6 +79,7 @@ export function registerBrowserIdeAdapter(kestrel, options) {
   if (typeof options.getDiagnostics === "function") {
     tools.push({
       name: `${prefix}get_diagnostics`,
+      kind: "read",
       description: "Read current editor compiler/linter diagnostics for the workspace or a file",
       parameters: {
         type: "object",

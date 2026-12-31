@@ -48,6 +48,82 @@ fn harness(dir: &Path, mode: PermissionMode, approval: Arc<dyn ApprovalHandler>)
     AgentHarness::new(client, policy, AgentConfig::default())
 }
 
+#[test]
+fn accept_edits_changes_files_but_asks_before_all_else() {
+    let dir = TempDir::new().unwrap();
+    let no = Answers::new(ApprovalDecision::Deny);
+    let h = harness(dir.path(), PermissionMode::AcceptEdits, no.clone());
+    let write = |path: &str| {
+        let args = json!({ "path": path, "content": "text\n" });
+        h.execute_tool("write_file", args)
+    };
+    let out = write("a.txt");
+    assert!(!out.is_error, "{}", out.content);
+    let edit = json!({ "path": "a.txt", "old_string": "text", "new_string": "other" });
+    let out = h.execute_tool("edit_file", edit);
+    assert!(!out.is_error, "{}", out.content);
+    let now = || std::fs::read_to_string(dir.path().join("a.txt")).unwrap();
+    assert_eq!(now(), "other\n");
+    assert_eq!(no.asked(), 0, "an edit needs no question");
+
+    // Commands, the tools of servers, and files that decide what Kestrel may do.
+    let out = h.execute_tool("bash", json!({ "command": "echo x > a.txt" }));
+    assert!(out.is_error && now() == "other\n", "{}", out.content);
+    assert_eq!(no.asked(), 1);
+    assert!(h.policy.may_ask_about("ls", false));
+    assert!(h.policy.check_mcp_tool("docs", false).is_err());
+    assert_eq!(no.asked(), 2);
+    assert!(write("kestrel.toml").is_error);
+    assert!(!dir.path().join("kestrel.toml").exists());
+    assert!(write("../b.txt").is_error);
+    assert!(!dir.path().join("../b.txt").exists());
+
+    // What the user allowed for good needs no question here either.
+    h.policy.rules.write().unwrap().push(CommandRule {
+        command: "ls".into(),
+        ..Default::default()
+    });
+    let asked = no.asked();
+    assert!(h.policy.check_command("ls", false).is_ok());
+    assert_eq!(no.asked(), asked);
+
+    // Nobody to ask.
+    let nobody = Arc::new(kestrel::policy::AutoApprovalHandler { allow: false });
+    let h = harness(dir.path(), PermissionMode::AcceptEdits, nobody);
+    let refused = h.policy.check_command("make", false).unwrap_err();
+    assert!(
+        refused.to_string().contains("kestrel rules add"),
+        "{refused}"
+    );
+}
+
+#[test]
+fn modes_have_the_names_that_the_apps_show() {
+    use PermissionMode::*;
+    for (name, mode) in [
+        ("read-only", ReadOnly),
+        ("interactive", Interactive),
+        ("manual", Interactive),
+        ("accept-edits", AcceptEdits),
+        ("workspace-write", WorkspaceWrite),
+        ("auto", WorkspaceWrite),
+    ] {
+        assert_eq!(PermissionMode::named(name), Some(mode));
+        // In the settings too.
+        assert_eq!(
+            serde_json::from_value::<PermissionMode>(json!(name)).unwrap(),
+            mode
+        );
+        // Older versions have to understand what is saved.
+        assert_eq!(serde_json::to_value(mode).unwrap(), mode.as_str());
+    }
+    assert_eq!(PermissionMode::named("anything"), None);
+    let labels = [Interactive, AcceptEdits, WorkspaceWrite].map(|mode| mode.label());
+    assert_eq!(labels, ["Manual", "Accept edits", "Auto"]);
+    assert!(Interactive.is_stricter_than(AcceptEdits));
+    assert!(AcceptEdits.is_stricter_than(WorkspaceWrite));
+}
+
 fn sandboxed() -> bool {
     kestrel::sandbox::use_helper(Path::new(env!("CARGO_BIN_EXE_kestrel")));
     kestrel::sandbox::os_sandbox_available()
@@ -931,12 +1007,19 @@ fn an_editor_can_go_on_with_an_earlier_session() {
         let (_, reply) = editor.reply(method, params);
         assert!(reply["error"]["message"].is_string(), "{method}: {reply}");
     }
-    let mode = json!({ "sessionId": session, "configId": "mode", "value": "read-only" });
-    let (_, reply) = editor.reply("session/set_config_option", mode);
-    assert_eq!(
-        reply["result"]["configOptions"][0]["currentValue"],
-        "read-only"
-    );
+    // Read-only is offered only while the session is, so that the editor can show it.
+    let mut choose = |value: &str| {
+        let mode = json!({ "sessionId": session, "configId": "mode", "value": value });
+        let (_, reply) = editor.reply("session/set_config_option", mode);
+        let option = &reply["result"]["configOptions"][0];
+        assert_eq!(option["currentValue"], value);
+        let names = option["options"].as_array().unwrap().iter();
+        names.map(|mode| mode["name"].clone()).collect::<Vec<_>>()
+    };
+    let usual = ["Manual", "Accept edits", "Auto"];
+    assert_eq!(choose("accept-edits"), usual);
+    assert_eq!(choose("read-only")[0], "Read only");
+    assert_eq!(choose("interactive"), usual);
 }
 
 #[test]

@@ -1,10 +1,12 @@
-export type PermissionMode = "read-only" | "workspace-write" | "interactive";
+export type PermissionMode = "read-only" | "workspace-write" | "accept-edits" | "interactive";
+/** `auto` and `manual` are what the apps call `workspace-write` and `interactive`. */
+export type PermissionModeName = PermissionMode | "auto" | "manual";
 export type SandboxMode = "auto" | "env-scrub" | "os-enforced" | "none";
 
 export interface KestrelConnectOptions {
   workspace?: string;
   model?: string;
-  mode?: PermissionMode;
+  mode?: PermissionModeName;
   sandbox?: SandboxMode;
   baseUrl?: string;
   apiKey?: string;
@@ -35,7 +37,8 @@ export interface KestrelConnectOptions {
     question: Question
   ) => string | null | undefined | Promise<string | null | undefined>;
   /**
-   * Lets your program approve or deny side-effecting actions when Kestrel runs in interactive mode.
+   * Lets your program approve or deny side-effecting actions when Kestrel runs in interactive mode, or
+   * a command and the like in `accept-edits` mode.
    * Return a boolean, a decision string (`"allow_once" | "always_session" | "always_save" | "deny"`),
    * or `{ decision, note? }`. From Kestrel 0.14.0 on, `execCode` and `worktrees` ask too.
    */
@@ -368,8 +371,8 @@ export class KestrelClient {
   ): Promise<{ registered: string; read_only: boolean }>;
   /** With `queue`, waits for the running turn to end instead of failing. */
   switchModel(model: string, opts?: { queue?: boolean }): Promise<{ model: string; context_window: number; base_url: string | null }>;
-  /** Changes the session permission mode (`read-only`, `workspace-write`, or `interactive`). */
-  setMode(mode: PermissionMode): Promise<{ permission_mode: PermissionMode; label: string }>;
+  /** Changes the session permission mode (`read-only`, `interactive`, `accept-edits`, or `workspace-write`). */
+  setMode(mode: PermissionModeName): Promise<{ permission_mode: PermissionMode; label: string }>;
   /** Lists running and finished background commands. */
   listTasks(): Promise<TaskSummary[]>;
   /** Stops a running background command by its ID. */

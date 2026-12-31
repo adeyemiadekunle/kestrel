@@ -31,7 +31,7 @@ A `?` marks what you can leave out.
 | `session.prompt` | `prompt`, `images?` (list of `{"media_type", "data_base64"}`), `expand_commands?` (default true: a `/command` stands for its text), `queue?` (wait for the running turn instead of failing), `questions?` (the model and MCP servers [can ask you](#questions)), `approvals?` (Kestrel asks your program via `approval.ask` before commands or edits in interactive mode), `schema?` (the answer has to be [JSON that fits it](#answers-as-json)) | `reply`, `answer` (with a `schema`), `stopped`, `outcome` (as in [`turn_finished`](#events)), `usage`, `estimated_cost_usd`, `turns_completed`, `session_id`, `unsent` (messages that the model never saw) |
 | `session.steer` | `message`, for the running turn | `accepted` |
 | `session.stop` | | `stopped`: whether a turn was running |
-| `session.set_mode` | `mode`: `read-only`, `workspace-write`, or `interactive` | `permission_mode`, `label` |
+| `session.set_mode` | `mode`: `read-only`, `interactive`, `accept-edits`, or `workspace-write` | `permission_mode`, `label` |
 | `session.switch_model` | `model`, `base_url?`, `api_key?`, `queue?` | `model`, `context_window`, `base_url` |
 | `session.set_max_cost` | `max_cost_usd`: what the whole session may cost, or null for no limit | `max_cost_usd` |
 | `session.set_thinking` | `level`: `low`, `medium`, `high`, `xhigh`, `max`, or null for what the settings say | `level`: what the model really gets, `levels`: those it has |
@@ -141,11 +141,11 @@ Each has a `type`. New versions can add types and fields, so skip what you do no
 | `type` | Fields | |
 |---|---|---|
 | `step_started` | `step`, `max_steps`, `model` | The model is asked |
-| `status` | `activity`, `detail` | What Kestrel is doing, such as `thinking` or `running_tool` |
+| `status` | `activity`, `detail` | What Kestrel is doing, such as `thinking`, `running_tool` or `preparing_sandbox` |
 | `text_delta`, `thinking_delta` | `text` | The next part of the reply, or of the model's thoughts |
 | `reply_discarded` | | The text of this step so far is void, as it starts again |
 | `tool_call_requested` | `id`, `name`, `arguments` | |
-| `tool_call_completed` | `id`, `name`, `is_error`, `preview`, `duration_ms` | |
+| `tool_call_completed` | `id`, `name`, `is_error`, `preview`, `duration_ms` | The time is without waiting for an approval or an answer |
 | `edits_checked` | `passed`, `report` | Whether the edited code compiles |
 | `context_compacted` | `before_est_tokens`, `after_est_tokens` | Earlier messages were replaced by a summary |
 | `retry_scheduled` | `attempt`, `wait_ms`, `reason` | A request failed and is sent again |

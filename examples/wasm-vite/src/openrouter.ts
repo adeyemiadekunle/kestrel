@@ -64,6 +64,7 @@ export async function finishSignIn(): Promise<boolean> {
 
 export function openRouterModel(name: string, key: string): Model {
   return chatModel({
+    provider: "openrouter",
     url: `${API}/chat/completions`,
     headers: { authorization: `Bearer ${key}`, "x-title": "Kestrel in the browser" },
     body: { model: name.replace(/^openrouter\/(?=.*\/)/, ""), max_tokens: 16_000 },

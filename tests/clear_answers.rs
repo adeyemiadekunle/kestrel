@@ -208,12 +208,20 @@ fn a_failed_request_says_what_to_do() {
         json!([{ "error": { "code": 400, "message": "API key not valid. Please pass a valid API key." } }]),
     );
     assert!(gemini.contains("kestrel auth login gemini"), "{gemini}");
-    let broke = error(
-        "deepseek/deepseek-v4-pro",
-        402,
-        json!({ "error": { "message": "Insufficient Balance" } }),
-    );
-    assert!(broke.contains("no credit left"), "{broke}");
+    // What the provider writes about it is long, and would hide what matters.
+    let long =
+        "This request requires more credits, or fewer max_tokens. You requested up to 32000 \
+         tokens, but can only afford 18900.";
+    for (model, status, message) in [
+        ("openrouter/some/model", 402, long),
+        ("deepseek/deepseek-v4-pro", 402, "Insufficient Balance"),
+        ("openai/gpt-6.2-sol", 429, "insufficient_quota"),
+    ] {
+        let broke = error(model, status, json!({ "error": { "message": message } }));
+        let provider = model.split('/').next().unwrap();
+        let expected = format!("Not enough credit at {provider} for this request.");
+        assert_eq!(broke, expected);
+    }
     let unknown = error(
         "openai/gpt-7-nova",
         404,

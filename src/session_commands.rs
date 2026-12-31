@@ -115,7 +115,7 @@ pub const BUILTIN_COMMANDS: &[BuiltinCommand] = &[
     BuiltinCommand {
         name: "mode",
         description: "Switch permission mode",
-        hint: Some("read-only | workspace-write | interactive"),
+        hint: Some("manual | accept-edits | auto"),
         acp: true,
     },
     BuiltinCommand {
@@ -760,14 +760,12 @@ fn list_files(files: &[std::path::PathBuf]) -> String {
     format!("{} file(s):{}", files.len(), names.collect::<String>())
 }
 
-const MODE_USAGE: &str = "Usage: /mode <read-only|workspace-write|interactive>";
+const MODE_USAGE: &str = "Usage: /mode <manual|accept-edits|auto>";
 
 fn mode_named(name: &str) -> Option<PermissionMode> {
     match name {
-        "read-only" => Some(PermissionMode::ReadOnly),
-        "workspace-write" | "workspace" => Some(PermissionMode::WorkspaceWrite),
-        "interactive" => Some(PermissionMode::Interactive),
-        _ => None,
+        "workspace" => Some(PermissionMode::WorkspaceWrite),
+        name => PermissionMode::named(name),
     }
 }
 

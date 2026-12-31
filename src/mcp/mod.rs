@@ -1352,7 +1352,8 @@ impl Tool for McpBridgedTool {
         let auto_allowed_in_workspace_write = !is_destructive && self.client.is_trusted();
         let needs_prompt = match ctx.policy.mode {
             crate::policy::PermissionMode::ReadOnly => false,
-            crate::policy::PermissionMode::Interactive => true,
+            crate::policy::PermissionMode::AcceptEdits
+            | crate::policy::PermissionMode::Interactive => true,
             crate::policy::PermissionMode::WorkspaceWrite => !auto_allowed_in_workspace_write,
         };
         let mut action_label = match self.annotations.hint_badge() {

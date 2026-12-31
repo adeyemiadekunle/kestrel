@@ -43,7 +43,35 @@ export interface VmExecutionLimits {
   maxStateBytes?: number;
 }
 
+/**
+ * What tools may do without a question:
+ *
+ * - `read-only`: only tools of the kind `read` run.
+ * - `interactive` (Manual): `approve` decides about all others.
+ * - `accept-edits` (Accept edits): tools of the kind `edit` run too, and `approve` decides about the
+ *   rest.
+ * - `workspace-write` (Auto): all tools run.
+ */
+export type PermissionMode = "read-only" | "interactive" | "accept-edits" | "workspace-write";
+
+/** The permission modes, the strictest first, with the names that the Kestrel apps show. */
+export declare const PERMISSION_MODES: ReadonlyArray<{
+  readonly value: PermissionMode;
+  readonly label: string;
+}>;
+
 export interface ToolPolicy {
+  /**
+   * Without one, all tools run that the rest of the policy lets run. If both the instance and a
+   * call have one, the stricter counts. `auto` and `manual` are other names of `workspace-write`
+   * and `interactive`.
+   */
+  mode?: PermissionMode | "auto" | "manual";
+  /**
+   * Asks the user about a tool that the mode does not let run by itself. Only `true` allows it, and
+   * without this hook it is rejected with `POLICY_DENIED`. The time it takes counts for `timeoutMs`.
+   */
+  approve?: (name: string, args: Record<string, unknown>) => boolean | Promise<boolean>;
   /** If set, only tool names in this list are permitted. */
   allowTools?: string[];
   /** Tool names in this list are always rejected (takes precedence over `allowTools`). */
@@ -107,6 +135,11 @@ export interface ToolDefinition {
 }
 
 export interface BoundToolDefinition extends ToolDefinition {
+  /**
+   * What the tool does, for the permission mode: `read` changes nothing, and `edit` only changes
+   * files of the workspace. Leave it out for all else, such as commands and requests.
+   */
+  kind?: "read" | "edit";
   /** Optional default handler bound for `executeCode` / `executeStream`. */
   handler?: ToolHandler;
 }
@@ -329,6 +362,10 @@ export declare class Kestrel {
   removeTool(name: string): boolean;
   listTools(): ToolDefinition[];
   getToolHandler(name: string): ToolHandler | undefined;
+  /** The mode that every call keeps to, or `undefined` if there is none. */
+  readonly permissionMode: PermissionMode | undefined;
+  /** Changes the mode for the scripts that start from now on. */
+  setPermissionMode(mode: PermissionMode | "auto" | "manual"): void;
   /**
    * Rejects with `POLICY_DENIED` unless the policy of this instance, and `policy` too, let the
    * tool run. For hosts that call the handler of a tool themselves.

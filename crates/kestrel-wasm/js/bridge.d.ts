@@ -36,7 +36,7 @@ export interface WebViewBridgeOptions {
 export interface BridgeExecuteOptions {
   code: string;
   limits?: VmExecutionLimits;
-  policy?: Pick<ToolPolicy, "allowTools" | "denyTools">;
+  policy?: Pick<ToolPolicy, "allowTools" | "denyTools" | "mode">;
   signal?: AbortSignal;
   forwardUnknownTools?: boolean;
 }

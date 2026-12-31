@@ -516,8 +516,9 @@ fn main() -> Result<()> {
         approval = Some(Arc::new(kestrel::policy::AutoApprovalHandler {
             allow: false,
         }));
-        if mode == PermissionMode::Interactive {
-            eprintln!("note: `serve` cannot ask for approval; actions that need it will be denied in interactive mode");
+        if mode.asks_before_commands() {
+            let mode = mode.as_str();
+            eprintln!("note: `serve` cannot ask for approval; actions that need it will be denied in {mode} mode");
         }
     }
     let client = LlmClient::from_spec(&resolved_spec, client_opts);

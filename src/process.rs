@@ -288,9 +288,11 @@ pub fn shell() -> io::Result<Command> {
         static FOUND: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
         let found = FOUND.get_or_init(|| {
             let path = std::env::var_os("PATH").unwrap_or_default();
-            let on_path = std::env::split_paths(&path).map(|dir| dir.join("sh.exe"));
+            if let Some(on_path) = find_in(&path, "sh.exe", false) {
+                return Some(on_path);
+            }
             let programs = ["ProgramFiles", "ProgramFiles(x86)", "LocalAppData"];
-            let with_git = programs
+            programs
                 .iter()
                 .filter_map(std::env::var_os)
                 .map(PathBuf::from)
@@ -299,8 +301,8 @@ pub fn shell() -> io::Result<Command> {
                         dir.join("Git/bin/sh.exe"),
                         dir.join("Programs/Git/bin/sh.exe"),
                     ]
-                });
-            on_path.chain(with_git).find(|file| file.is_file())
+                })
+                .find(|file| file.is_file())
         });
         match found {
             Some(program) => {
@@ -866,6 +868,16 @@ mod tests {
         assert_eq!(find("node3.1", true).unwrap(), "node3.1.exe");
         assert_eq!(find("server", false).unwrap(), "server");
         assert!(find("tool", false).is_none() && find("other", true).is_none());
+    }
+
+    /// An empty entry in `PATH` means the current folder, which can be anywhere.
+    #[test]
+    fn programs_are_only_found_in_folders_with_a_full_path() {
+        let here = std::env::current_dir().unwrap();
+        assert!(here.join("Cargo.toml").is_file());
+        assert!(find_in(OsStr::new(""), "Cargo.toml", false).is_none());
+        assert!(find_in(OsStr::new("."), "Cargo.toml", false).is_none());
+        assert!(find_in(here.as_os_str(), "Cargo.toml", false).is_some());
     }
 
     #[test]

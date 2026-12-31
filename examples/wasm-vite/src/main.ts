@@ -760,6 +760,11 @@ const SANDBOX_MODES: Record<string, [label: string, text: string, tone: string][
     ["Shell commands", "Ask + deny-steer", "state-ask"],
     ["Network & .env", "Blocked & masked", "state-block"],
   ],
+  "accept-edits": [
+    ["File edits", "Allowed in project", "state-allow"],
+    ["Shell commands", "Ask + deny-steer", "state-ask"],
+    ["Network & .env", "Blocked & masked", "state-block"],
+  ],
   "workspace-write": [
     ["File edits", "Allowed in project", "state-allow"],
     ["Shell commands", "Confined to sandbox", "state-allow"],

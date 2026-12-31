@@ -16,7 +16,7 @@ use crate::llm::types::{
 };
 use crate::llm::{effective_base_url, ClientOptions, LlmClient};
 use crate::memory::MemoryStore;
-use crate::policy::{PermissionMode, WorkspacePolicy};
+use crate::policy::{waited_for_user, PermissionMode, TimedApproval, WorkspacePolicy};
 use crate::repeats::Repeats;
 use crate::router::{ModelRole, ModelRouter};
 use crate::session::{PlanStep, Session};
@@ -3647,7 +3647,9 @@ impl AgentHarness {
         }
         req.stream = false;
         self.set_thinking(&mut req);
-        let (resp, _) = self.client.complete(&req, None)?;
+        let provider = self.client.spec.provider;
+        let resp = self.client.complete(&req, None);
+        let (resp, _) = resp.map_err(|err| err.in_short(provider))?;
         *used = resp.usage;
         let text = resp.message.text_content();
         if crate::turn::stopped() {
@@ -4053,6 +4055,10 @@ impl AgentHarness {
 
     /// The error with what the user can do about it.
     fn explained(&self, err: LlmError) -> anyhow::Error {
+        let err = err.in_short(self.client.spec.provider);
+        if let LlmError::OutOfCredit(_) = err {
+            return err.into();
+        }
         let advice = crate::llm::advice(&err, &self.client);
         anyhow::Error::from(err).context(advice)
     }
@@ -4092,6 +4098,7 @@ impl AgentHarness {
             None
         };
         let mut policy = self.policy.clone();
+        policy.approval = Arc::new(TimedApproval(policy.approval));
         if self.hooks.has(HookEvent::PermissionRequest) {
             policy.approval = Arc::new(HookedApproval {
                 user: policy.approval,
@@ -4256,12 +4263,12 @@ impl AgentHarness {
                         let turn = turn.clone();
                         s.spawn(move || {
                             let _turn = crate::turn::join(turn);
-                            let start = Instant::now();
-                            let out = ctx_ref
-                                .gate
-                                .execute(&tc.name, tool, tc.arguments.clone(), ctx_ref)
-                                .into_output_with_context();
-                            (out, start.elapsed().as_millis() as u64)
+                            timed(|| {
+                                ctx_ref
+                                    .gate
+                                    .execute(&tc.name, tool, tc.arguments.clone(), ctx_ref)
+                                    .into_output_with_context()
+                            })
                         })
                     })
                     .collect();
@@ -4294,22 +4301,24 @@ impl AgentHarness {
 
         let mut outputs = Vec::with_capacity(calls.len());
         for tc in calls {
-            set_status(
-                sink,
-                Activity::RunningTool,
-                &status::running(std::slice::from_ref(tc)),
-            );
-            let start = Instant::now();
-            let mut out = ctx
-                .gate
-                .execute(
-                    &tc.name,
-                    self.find_tool(&tc.name),
-                    tc.arguments.clone(),
-                    &ctx,
-                )
-                .into_output_with_context();
-            let dur = start.elapsed().as_millis() as u64;
+            let running = status::running(std::slice::from_ref(tc));
+            set_status(sink, Activity::RunningTool, &running);
+            let tell = |is_preparing| match is_preparing {
+                true => set_status(sink, Activity::PreparingSandbox, PREPARING_SANDBOX),
+                false => set_status(sink, Activity::RunningTool, &running),
+            };
+            let (mut out, dur) = timed(|| {
+                status::told(tell, || {
+                    ctx.gate
+                        .execute(
+                            &tc.name,
+                            self.find_tool(&tc.name),
+                            tc.arguments.clone(),
+                            &ctx,
+                        )
+                        .into_output_with_context()
+                })
+            });
             if out.content.is_empty() && !out.is_error {
                 out.content = "(ok)".into();
             }
@@ -4326,6 +4335,18 @@ impl AgentHarness {
         }
         outputs
     }
+}
+
+const PREPARING_SANDBOX: &str =
+    "Preparing the project for the sandbox, which takes longer the first time";
+
+/// Runs a tool and says how many milliseconds it took, without those in which it waited for the user.
+fn timed(tool: impl FnOnce() -> ToolOutput) -> (ToolOutput, u64) {
+    let (start, waited) = (Instant::now(), waited_for_user());
+    let out = tool();
+    let waited = waited_for_user() - waited;
+    let took = start.elapsed().saturating_sub(waited);
+    (out, took.as_millis() as u64)
 }
 
 fn set_status(sink: &dyn EventSink, activity: Activity, detail: &str) {

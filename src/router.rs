@@ -140,7 +140,8 @@ impl ModelRouter {
                     forward(StreamEvent::Restarted);
                     match fb.complete(&fb_req, if fb_has_cb { Some(&mut forward) } else { None }) {
                         Ok((resp, used_xml)) => {
-                            let reason = primary_err.to_string().chars().take(300).collect();
+                            let reason = primary_err.in_short(primary.spec.provider).to_string();
+                            let reason = reason.chars().take(300).collect();
                             let to = fb.spec.canonical_id();
                             let failover = Failover {
                                 from: from_id,
@@ -150,7 +151,8 @@ impl ModelRouter {
                             return Ok((resp, used_xml, Some(failover)));
                         }
                         Err(e) => {
-                            let e: String = e.to_string().chars().take(300).collect();
+                            let e = e.in_short(fb.spec.provider).to_string();
+                            let e: String = e.chars().take(300).collect();
                             also.push(format!("{}: {e}", fb.spec.canonical_id()));
                         }
                     }

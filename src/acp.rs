@@ -458,9 +458,9 @@ impl Server {
         let mut reply = json!({
             "modes": {
                 "currentModeId": harness.policy.mode.as_str(),
-                "availableModes": modes(harness.policy.sandbox_mode).map(|(id, name, description)| {
+                "availableModes": modes(&harness).iter().map(|(id, name, description)| {
                     json!({ "id": id, "name": name, "description": description })
-                }),
+                }).collect::<Vec<_>>(),
             },
             "configOptions": config_options(&harness, &config),
         });
@@ -625,6 +625,7 @@ impl Server {
             let all = [
                 PermissionMode::ReadOnly,
                 PermissionMode::Interactive,
+                PermissionMode::AcceptEdits,
                 PermissionMode::WorkspaceWrite,
             ];
             let mode = all
@@ -665,6 +666,7 @@ impl Server {
                 let all = [
                     PermissionMode::ReadOnly,
                     PermissionMode::Interactive,
+                    PermissionMode::AcceptEdits,
                     PermissionMode::WorkspaceWrite,
                 ];
                 let mode = all.into_iter().find(|mode| mode.as_str() == value);
@@ -1384,13 +1386,15 @@ fn busy() -> (i64, String) {
     (INVALID_REQUEST, message.into())
 }
 
-fn modes(sandbox: crate::sandbox::SandboxMode) -> [(&'static str, &'static str, &'static str); 3] {
-    let work_description = if crate::sandbox::is_enforced(sandbox) {
+/// The value, name and description of each mode to choose from. Read-only is not one of them, but an
+/// editor has to know it while a session is, as while it plans.
+fn modes(harness: &AgentHarness) -> Vec<(&'static str, &'static str, &'static str)> {
+    let work_description = if crate::sandbox::is_enforced(harness.policy.sandbox_mode) {
         "Edits files and runs commands in a sandbox"
     } else {
         "Edits files and runs commands without an OS sandbox"
     };
-    [
+    let all = [
         (
             PermissionMode::ReadOnly.as_str(),
             PermissionMode::ReadOnly.label(),
@@ -1402,11 +1406,20 @@ fn modes(sandbox: crate::sandbox::SandboxMode) -> [(&'static str, &'static str, 
             "Asks before editing files or running commands",
         ),
         (
+            PermissionMode::AcceptEdits.as_str(),
+            PermissionMode::AcceptEdits.label(),
+            "Edits files, and asks before running commands",
+        ),
+        (
             PermissionMode::WorkspaceWrite.as_str(),
             PermissionMode::WorkspaceWrite.label(),
             work_description,
         ),
-    ]
+    ];
+    let is_shown = |id: &str| {
+        id != PermissionMode::ReadOnly.as_str() || harness.policy.mode == PermissionMode::ReadOnly
+    };
+    all.into_iter().filter(|(id, ..)| is_shown(id)).collect()
 }
 
 fn config_options(harness: &AgentHarness, config: &HarnessConfig) -> Value {
@@ -1419,9 +1432,11 @@ fn config_options(harness: &AgentHarness, config: &HarnessConfig) -> Value {
             models.push(json!({ "value": value, "name": value, "description": item.notes }));
         }
     }
-    let modes = modes(harness.policy.sandbox_mode).map(|(value, name, description)| {
+    let modes = modes(harness);
+    let modes = modes.iter().map(|(value, name, description)| {
         json!({ "value": value, "name": name, "description": description })
     });
+    let modes: Vec<Value> = modes.collect();
     let mut options = vec![
         json!({
             "id": "mode", "name": "Mode", "category": "mode", "type": "select",
