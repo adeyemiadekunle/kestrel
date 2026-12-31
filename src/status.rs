@@ -2,8 +2,9 @@
 
 use crate::llm::types::ToolCall;
 use serde::Serialize;
+use std::cell::RefCell;
 use std::io::{IsTerminal, Write};
-use std::sync::{Condvar, Mutex, MutexGuard, OnceLock};
+use std::sync::{mpsc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 /// What the agent spends its time on.
@@ -17,6 +18,8 @@ pub enum Activity {
     Answering,
     /// The model is writing a tool call, which takes long for a large file.
     PreparingTool,
+    /// The sandbox gets the project ready before a command starts, which can take long once.
+    PreparingSandbox,
     RunningTool,
     Planning,
     Compacting,
@@ -31,7 +34,7 @@ impl Activity {
         Some(match self {
             Self::Waiting => format!("Waiting for {detail}"),
             Self::Thinking => "Thinking".into(),
-            Self::PreparingTool | Self::RunningTool => detail.to_string(),
+            Self::PreparingTool | Self::PreparingSandbox | Self::RunningTool => detail.to_string(),
             Self::Planning => format!("Planning with {detail}"),
             Self::Compacting => "Summarizing the conversation".into(),
             Self::CheckingEdits => "Checking the edited code".into(),
@@ -46,6 +49,64 @@ pub(crate) fn seconds(time: Duration) -> String {
         0 => String::new(),
         s @ 1..60 => format!(" {s}s"),
         s => format!(" {}m {}s", s / 60, s % 60),
+    }
+}
+
+thread_local! {
+    /// Learns when the sandbox starts to prepare something for this thread, and when it is done.
+    static PREPARING: RefCell<Option<mpsc::Sender<bool>>> = const { RefCell::new(None) };
+}
+
+/// Runs a tool. If the sandbox has to prepare something for it and that takes a while, `tell` hears
+/// `true`, and `false` once that is done.
+pub(crate) fn told<R>(tell: impl Fn(bool) + Send, tool: impl FnOnce() -> R) -> R {
+    // Below that, words would only flicker.
+    const SOON: Duration = Duration::from_millis(700);
+    struct Before(Option<mpsc::Sender<bool>>);
+    impl Drop for Before {
+        fn drop(&mut self) {
+            PREPARING.set(self.0.take());
+        }
+    }
+    // Only the sandbox of Windows prepares the files themselves.
+    if !cfg!(any(windows, test)) {
+        return tool();
+    }
+    let (sender, news) = mpsc::channel();
+    std::thread::scope(|threads| {
+        threads.spawn(move || {
+            while let Ok(true) = news.recv() {
+                if news.recv_timeout(SOON) == Err(mpsc::RecvTimeoutError::Timeout) {
+                    tell(true);
+                    let _ = news.recv();
+                    tell(false);
+                }
+            }
+        });
+        let _before = Before(PREPARING.replace(Some(sender)));
+        tool()
+    })
+}
+
+/// The sandbox prepares something until the result is dropped.
+#[cfg(any(windows, test))]
+pub(crate) fn preparing_sandbox() -> Preparing {
+    let sender = PREPARING.with_borrow(Clone::clone);
+    if let Some(sender) = &sender {
+        let _ = sender.send(true);
+    }
+    Preparing(sender)
+}
+
+#[cfg(any(windows, test))]
+pub(crate) struct Preparing(Option<mpsc::Sender<bool>>);
+
+#[cfg(any(windows, test))]
+impl Drop for Preparing {
+    fn drop(&mut self) {
+        if let Some(sender) = &self.0 {
+            let _ = sender.send(false);
+        }
     }
 }
 
@@ -296,6 +357,27 @@ mod tests {
             arguments,
             thought_signature: None,
         }
+    }
+
+    #[test]
+    fn only_a_long_preparation_is_told() {
+        let run = |time: u64| {
+            let heard = Mutex::new(Vec::new());
+            let answer = told(
+                |news| heard.lock().unwrap().push(news),
+                || {
+                    let _preparing = preparing_sandbox();
+                    std::thread::sleep(Duration::from_millis(time));
+                    "done"
+                },
+            );
+            assert_eq!(answer, "done");
+            heard.into_inner().unwrap()
+        };
+        assert!(run(0).is_empty());
+        assert_eq!(run(1500), [true, false]);
+        // Nobody listens here.
+        drop(preparing_sandbox());
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! Questions of the model to the user, and what a session may cost.
 
-use kestrel::agent::{AgentConfig, AgentHarness, CollectingEventSink, TurnOutcome};
+use kestrel::agent::{AgentConfig, AgentHarness, CollectingEventSink, HarnessEvent, TurnOutcome};
 use kestrel::config::parse_usd;
 use kestrel::llm::transport::{HttpTransport, LlmError};
 use kestrel::llm::{ClientOptions, LlmClient};
@@ -219,6 +219,39 @@ fn the_model_can_ask_the_user() {
         ask(&mut agent, "And now");
         assert!(model.1.lock().unwrap()[2].contains("\"ask_user\""));
     }
+}
+
+/// Someone who takes their time.
+struct Slow;
+
+impl ApprovalHandler for Slow {
+    fn confirm(&self, _: &str) -> bool {
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        true
+    }
+}
+
+#[test]
+fn the_time_of_a_command_is_without_the_wait_for_the_user() {
+    let dir = TempDir::new().unwrap();
+    let (mut agent, _) = agent(dir.path(), None, |n, _| match n {
+        0 => calls("write_file", json!({ "path": "a.txt", "content": "a" })),
+        _ => says("Done."),
+    });
+    agent.set_permission_mode(PermissionMode::Interactive);
+    agent.policy.approval = Arc::new(Slow);
+    let sink = CollectingEventSink::default();
+    let start = std::time::Instant::now();
+    agent.run_prompt("Go", Vec::new(), &sink).unwrap();
+    assert!(start.elapsed().as_secs() >= 3);
+    assert!(dir.path().join("a.txt").exists());
+    let events = sink.events.lock().unwrap();
+    let times = events.iter().filter_map(|event| match event {
+        HarnessEvent::ToolCallCompleted { duration_ms, .. } => Some(*duration_ms),
+        _ => None,
+    });
+    let times: Vec<u64> = times.collect();
+    assert!(matches!(times[..], [time] if time < 2_500), "{times:?}");
 }
 
 #[test]

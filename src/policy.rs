@@ -9,6 +9,7 @@ use std::collections::HashSet;
 use std::io::{self, BufRead, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{mpsc, Arc, Mutex, RwLock};
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ValueEnum, Default)]
 #[serde(rename_all = "kebab-case")]
@@ -192,6 +193,62 @@ impl AnswerHandler {
             approval,
             answer: Box::new(answer),
         }
+    }
+}
+
+thread_local! {
+    static WAITED: std::cell::Cell<Duration> = const { std::cell::Cell::new(Duration::ZERO) };
+}
+
+/// How long this thread has waited for answers of the user so far.
+pub(crate) fn waited_for_user() -> Duration {
+    WAITED.get()
+}
+
+/// Measures how long the user takes to answer, which is not the time of the tool that asks.
+pub(crate) struct TimedApproval(pub Arc<dyn ApprovalHandler>);
+
+impl TimedApproval {
+    fn timed<R>(&self, ask: impl FnOnce(&dyn ApprovalHandler) -> R) -> R {
+        let (before, start) = (WAITED.get(), Instant::now());
+        let answer = ask(&*self.0);
+        // Not added to what is there now, as there can be another one of these inside.
+        WAITED.set(before + start.elapsed());
+        answer
+    }
+}
+
+impl ApprovalHandler for TimedApproval {
+    fn confirm(&self, action_summary: &str) -> bool {
+        self.timed(|user| user.confirm(action_summary))
+    }
+
+    fn decide(&self, action_summary: &str) -> ApprovalDecision {
+        self.timed(|user| user.decide(action_summary))
+    }
+
+    fn decide_in_person(&self, action_summary: &str) -> ApprovalDecision {
+        self.timed(|user| user.decide_in_person(action_summary))
+    }
+
+    fn ask(&self, question: &Question) -> Option<String> {
+        self.timed(|user| user.ask(question))
+    }
+
+    fn can_ask(&self) -> bool {
+        self.0.can_ask()
+    }
+
+    fn can_answer(&self) -> bool {
+        self.0.can_answer()
+    }
+
+    fn takes_own_words(&self) -> bool {
+        self.0.takes_own_words()
+    }
+
+    fn opens_pages(&self) -> bool {
+        self.0.opens_pages()
     }
 }
 

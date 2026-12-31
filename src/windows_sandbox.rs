@@ -498,6 +498,8 @@ fn git_home() -> Option<PathBuf> {
     let found = FOUND.get_or_init(|| {
         let path = std::env::var_os("PATH").unwrap_or_default();
         let on_path: Vec<PathBuf> = std::env::split_paths(&path)
+            // An empty entry means the current folder, which can be that of any project.
+            .filter(|dir| dir.is_absolute())
             .flat_map(|dir| {
                 let above = dir.ancestors().take(3).map(Path::to_path_buf);
                 above.collect::<Vec<_>>()
@@ -728,6 +730,7 @@ pub(crate) fn confined(
     } else {
         WORKS
     };
+    let _telling = crate::status::preparing_sandbox();
     close_keys(access)?;
     let mut held: Vec<PathBuf> = Vec::new();
     if access.writable {

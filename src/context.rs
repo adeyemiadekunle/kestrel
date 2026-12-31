@@ -703,7 +703,8 @@ pub(crate) fn summarize_with_llm(
     let cb = req
         .stream
         .then_some(&mut noop as &mut dyn FnMut(crate::llm::types::StreamEvent));
-    let (resp, _) = client.complete(&req, cb)?;
+    let resp = client.complete(&req, cb);
+    let (resp, _) = resp.map_err(|err| err.in_short(client.spec.provider))?;
     *used = resp.usage;
     let out = resp.message.text_content();
     // A connection that was cut can look like the regular end of a reply.

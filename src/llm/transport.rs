@@ -1,3 +1,4 @@
+use crate::llm::capabilities::ProviderKind;
 use std::cell::{Cell, RefCell};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};
@@ -26,6 +27,10 @@ pub enum LlmError {
 
     #[error("HTTP {status}: {}", readable(body))]
     HttpStatus { status: u16, body: String },
+
+    /// The account at this provider cannot pay for the request. It may still have some credit.
+    #[error("Not enough credit at {0} for this request.")]
+    OutOfCredit(ProviderKind),
 
     #[error("transport error: {0}")]
     Transport(String),
@@ -88,14 +93,24 @@ impl LlmError {
             ])
     }
 
-    /// True when the user's account has nothing left to pay with.
+    /// True when the user's account cannot pay for the request. It may still have some credit.
     pub fn is_out_of_credit(&self) -> bool {
-        matches!(self, Self::HttpStatus { status: 402, .. })
-            || self.mentions(&[
-                "insufficient_quota",
-                "credit balance",
-                "insufficient balance",
-            ])
+        matches!(
+            self,
+            Self::HttpStatus { status: 402, .. } | Self::OutOfCredit(_)
+        ) || self.mentions(&[
+            "insufficient_quota",
+            "credit balance",
+            "insufficient balance",
+        ])
+    }
+
+    /// For the user: what a provider writes about credit is long, and says nothing more.
+    pub(crate) fn in_short(self, provider: ProviderKind) -> Self {
+        match self.is_out_of_credit() {
+            true => Self::OutOfCredit(provider),
+            false => self,
+        }
     }
 
     /// True when `curl` does not trust the certificate, for which it has the numbers 60 and 77.
@@ -137,6 +152,7 @@ impl LlmError {
     pub fn is_unavailable(&self) -> bool {
         match self {
             Self::RateLimited { .. } | Self::Transport(_) => !self.is_context_overflow(),
+            Self::OutOfCredit(_) => true,
             Self::HttpStatus { status, .. } => {
                 matches!(*status, 408 | 429 | 500 | 502 | 503 | 504 | 529)
                     && !self.is_unreadable_tool_call()

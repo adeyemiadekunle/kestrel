@@ -33,6 +33,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - **Commands on Windows with a `known_hosts` of OpenSSH**: every command failed with “Access is denied. (os error 5)” if the user may change `.ssh\known_hosts` but has no full control over it. Now they run. If the sandbox cannot close another file, the message names it.
+- **Not enough credit**: the message is now only “Not enough credit at openrouter for this request.”, also when some credit is left. It said that there was none, and repeated the whole answer of the provider.
+- **Slow first command on Windows**: while the sandbox gets a large project ready, Kestrel says so (`preparing_sandbox` in the `status` events).
+- **Time of tool calls**: `duration_ms` no longer includes the time in which Kestrel waited for your approval or answer.
+- **The shell on Windows** is no longer taken from the current folder if `PATH` has an empty or relative entry.
 - **Editors (ACP)**: a mode chosen during a turn that was then stopped no longer replaces the mode chosen after it, such as `read-only`.
 - **`write_file`**: a file that you save while Kestrel asks about it is no longer overwritten.
 - **Claude**: the cost of writing to the cache is counted in full when replies are streamed, so `/usage` and `--max-cost` are right.
