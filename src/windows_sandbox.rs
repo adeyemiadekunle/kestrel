@@ -13,7 +13,7 @@
 
 use crate::git_dirs::{self, GitDirs, SETTINGS};
 use crate::paths::PathExt;
-use crate::sandbox::Access;
+use crate::sandbox::{Access, Private};
 use anyhow::{bail, ensure, Context, Result};
 use std::collections::HashSet;
 use std::ffi::{c_void, OsStr, OsString};
@@ -646,18 +646,42 @@ pub(crate) fn problem() -> Option<&'static str> {
     found.as_deref()
 }
 
+/// Lets commands read a file or folder again, but not change it.
+fn open_again(path: &Path) -> io::Result<()> {
+    if path.is_dir() {
+        mark_all(path, MEDIUM, NO_WRITE, false)
+    } else {
+        mark_one(path, MEDIUM, NO_WRITE).map(|_| ())
+    }
+}
+
 /// Keeps the keys of the user from commands, but opens those that the settings allow again.
 fn close_keys(access: &Access) -> Result<()> {
-    let private = &access.private;
+    close_private(&access.private)?;
+    // First, as this can make one of those files.
+    crate::credentials::seal_all();
+    for file in crate::sandbox::key_files() {
+        close_file(&file).with_context(|| cannot_close(&file))?;
+    }
+    Ok(())
+}
+
+fn cannot_close(path: &Path) -> String {
+    format!(
+        "the sandbox cannot keep commands from reading {}",
+        path.display()
+    )
+}
+
+fn close_private(private: &Private) -> Result<()> {
     for path in &private.open {
-        if path.is_dir() {
-            mark_all(path, MEDIUM, NO_WRITE, false)?;
-        } else {
-            mark_one(path, MEDIUM, NO_WRITE)?;
-        }
+        open_again(path)
+            .with_context(|| format!("the sandbox cannot let commands read {}", path.display()))?;
     }
     for dir in &private.folders {
-        let is_closed = mark_of(&open_for_mark(dir, true)?) == Some(FOLDER_OF_KEYS);
+        let folder = open_for_mark(dir, true).with_context(|| cannot_close(dir))?;
+        let is_closed = mark_of(&folder) == Some(FOLDER_OF_KEYS);
+        drop(folder);
         // Another project can have opened some of them.
         if !is_first(dir) && is_closed {
             continue;
@@ -671,14 +695,12 @@ fn close_keys(access: &Access) -> Result<()> {
         })?;
     }
     for path in &private.readable {
-        if path.is_dir() {
-            mark_all(path, MEDIUM, NO_WRITE, false)?;
-        } else {
-            mark_one(path, MEDIUM, NO_WRITE)?;
-        }
+        // The user may lack the right to mark one, as with a `known_hosts` that `ssh` made. It
+        // then stays as it is: readable without a mark, or closed. That is no reason to run nothing.
+        let _ = open_again(path);
     }
     for file in &private.always_closed_files {
-        close_file(file)?;
+        close_file(file).with_context(|| cannot_close(file))?;
     }
     for file in private
         .files
@@ -686,12 +708,7 @@ fn close_keys(access: &Access) -> Result<()> {
         .filter(|f| !private.always_closed_files.contains(f))
         .chain(&private.used_files)
     {
-        mark_one(file, KEYS, NO_WRITE | NO_READ)?;
-    }
-    // First, as this can make one of those files.
-    crate::credentials::seal_all();
-    for file in crate::sandbox::key_files() {
-        close_file(&file)?;
+        mark_one(file, KEYS, NO_WRITE | NO_READ).with_context(|| cannot_close(file))?;
     }
     Ok(())
 }
@@ -1197,6 +1214,43 @@ mod tests {
             assert_eq!(mark, Some((MEDIUM, NO_WRITE, true)), "{name}");
         }
         assert!(!folder(&keys.join("sub")).unwrap().holds_keys);
+    }
+
+    /// `ssh` makes a `known_hosts` that its owner may change, but not mark.
+    #[test]
+    fn a_public_file_that_cannot_be_marked_stops_no_command() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let keys = dir.path().join("keys");
+        std::fs::create_dir(&keys).unwrap();
+        let (secret, hosts) = (keys.join("id"), keys.join("known_hosts"));
+        for file in [&secret, &hosts] {
+            std::fs::write(file, "x").unwrap();
+        }
+        let user = Command::new("whoami").output().unwrap().stdout;
+        let user = String::from_utf8(user).unwrap();
+        let limited = Command::new("icacls")
+            .arg(&hosts)
+            .args(["/inheritance:r", "/grant:r"])
+            .arg(format!("{}:(M)", user.trim()))
+            .output()
+            .unwrap();
+        assert!(limited.status.success(), "{limited:?}");
+        let refused = open_for_mark(&hosts, false).unwrap_err();
+        assert_eq!(refused.kind(), io::ErrorKind::PermissionDenied);
+
+        let mut private = Private {
+            folders: vec![keys.clone()],
+            readable: vec![hosts.clone()],
+            ..Private::default()
+        };
+        close_private(&private).unwrap();
+        assert_eq!(mark_at(&secret), Some((KEYS, NO_WRITE | NO_READ, true)));
+        assert_eq!(std::fs::read_to_string(&hosts).unwrap(), "x");
+
+        // One that has to be closed still stops them, and the message says which it is.
+        private.files.push(hosts);
+        let problem = format!("{:#}", close_private(&private).unwrap_err());
+        assert!(problem.contains("known_hosts"), "{problem}");
     }
 
     #[test]

@@ -31,6 +31,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Sandbox in WSL**: commands in the sandbox could start programs of Windows, which run outside of it, and read hidden keys and reach the desktop's sockets through `/mnt/wslg`. Neither works any more. Commands that need a program of Windows, such as Git with the Git Credential Manager, need `sandbox_windows_programs = true` in your own settings, which holds for commands that you let use the network. Or run them yourself, with `!` before them.
 
 ### Fixed
+- **Commands on Windows with a `known_hosts` of OpenSSH**: every command failed with “Access is denied. (os error 5)” if the user may change `.ssh\known_hosts` but has no full control over it. Now they run. If the sandbox cannot close another file, the message names it.
 - **Editors (ACP)**: a mode chosen during a turn that was then stopped no longer replaces the mode chosen after it, such as `read-only`.
 - **`write_file`**: a file that you save while Kestrel asks about it is no longer overwritten.
 - **Claude**: the cost of writing to the cache is counted in full when replies are streamed, so `/usage` and `--max-cost` are right.
