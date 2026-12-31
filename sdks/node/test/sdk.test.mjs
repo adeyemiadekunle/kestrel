@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { KestrelClient, KestrelHttpClient } from "../src/index.mjs";
 
 const require = createRequire(import.meta.url);
@@ -179,6 +179,9 @@ test("HTTP client authenticates with the daemon's token", async () => {
     });
     const client = new KestrelHttpClient(url, { token: "test-token" });
     assert.match((await client.execCode("return 42;")).content, /42/);
+    const failed = await client.execCode("throw new Error('no luck');");
+    assert.equal(failed.is_error, true);
+    assert.match(failed.content, /no luck/);
     assert.match((await client.prompt("hé")).reply, /hé/);
     assert.equal((await client.usageReport({ days: 7 })).days, 7);
     await assert.rejects(client.suggest({ before: "x = " }), /suggestion_model/);
@@ -629,5 +632,71 @@ test("approvals, mode switching, tasks, and image prompts work over stdio RPC", 
   } finally {
     await client.close();
     model.close();
+  }
+});
+
+const callsBash = (command) => ({
+  tool_calls: [
+    { index: 0, id: "c1", type: "function", function: { name: "bash", arguments: JSON.stringify({ command }) } },
+  ],
+});
+
+test("breaking out of a stream frees the session", async () => {
+  const model = await scriptedModel((n) => (n === 0 ? callsBash("sleep 30") : { content: "Free." }));
+  const client = await KestrelClient.connect({ ...model.options, mode: "workspace-write" });
+  try {
+    const start = Date.now();
+    for await (const event of client.streamPrompt("Wait")) {
+      if (event.type === "tool_call_requested") break;
+    }
+    assert.equal((await client.prompt("And now?")).reply, "Free.");
+    assert.ok(Date.now() - start < 20_000);
+  } finally {
+    await client.close();
+    model.close();
+  }
+});
+
+test("scripts and worktrees ask onApproval", async () => {
+  const ws = fs.mkdtempSync(path.join(os.tmpdir(), "kestrel-node-asks-"));
+  const git = (...args) => execFileSync("git", ["-c", "user.name=a", "-c", "user.email=a@b.test", ...args], { cwd: ws });
+  git("init", "-q");
+  fs.writeFileSync(path.join(ws, "a.txt"), "a\n");
+  git("add", ".");
+  git("commit", "-qm", "first");
+  const asked = [];
+  let decision = "allow_once";
+  const options = { workspace: ws, model: "mock://echo", mode: "interactive", binaryPath: resolveKestrelBinary() };
+  const onApproval = async (request) => {
+    asked.push(request.action);
+    // It can call back while it decides.
+    assert.ok((await client.info()).version);
+    return decision;
+  };
+  const client = await KestrelClient.connect({ ...options, onApproval });
+  try {
+    const script = `return tools.write_file({ path: "b.txt", content: "b" });`;
+    const run = await client.execCode(script);
+    assert.equal(run.is_error, false, run.content);
+    assert.equal(fs.readFileSync(path.join(ws, "b.txt"), "utf8"), "b");
+    assert.ok(asked.length > 0);
+
+    const before = asked.length;
+    const made = await client.worktrees.create({ label: "mine" });
+    assert.ok(asked.length > before, "creating a worktree asks");
+    await client.worktrees.remove(made.id);
+    decision = "deny";
+    await assert.rejects(client.worktrees.create({ label: "other" }));
+    assert.equal((await client.worktrees.list()).length, 0);
+
+    // An older Kestrel refuses what it does not know, so nothing is sent to it.
+    const sent = [];
+    const older = new KestrelClient({ onApproval });
+    older.rpc = async (method, params) => (sent.push([method, params]), { version: "0.13.0" });
+    await older.execCode("return 1;");
+    assert.deepEqual(Object.keys(sent.at(-1)[1]), ["code", "dry_run", "atomic"]);
+  } finally {
+    await client.close();
+    fs.rmSync(ws, { recursive: true, force: true });
   }
 });

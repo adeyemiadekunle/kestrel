@@ -245,3 +245,49 @@ fn a_subagent_asks_nothing() {
     assert!(requests[0].contains("\"ask_user\""));
     assert!(!requests[1].contains("\"ask_user\""), "{}", requests[1]);
 }
+
+#[test]
+fn an_answer_that_crosses_the_limit_is_still_the_answer() {
+    let dir = TempDir::new().unwrap();
+    let (mut agent, _) = agent(dir.path(), Some(1.5), |n, _| match n {
+        0 => look(n),
+        _ => says("Done."),
+    });
+    assert_eq!(ask(&mut agent, "Do it"), "Done.");
+    assert_eq!(agent.outcome, TurnOutcome::Finished);
+    ask(&mut agent, "Go on");
+    assert_eq!(agent.outcome, TurnOutcome::SpendingLimit);
+}
+
+#[test]
+fn a_refused_or_empty_reply_is_no_finished_work() {
+    let dir = TempDir::new().unwrap();
+    let (mut refuses, model) = agent(dir.path(), None, |n, _| match n {
+        0 => json!({
+            "choices": [{
+                "message": { "refusal": "I can't help with that" },
+                "finish_reason": "stop",
+            }],
+        }),
+        _ => says("Done."),
+    });
+    let said = ask(&mut refuses, "Do it");
+    assert_eq!(refuses.outcome, TurnOutcome::NoAnswer);
+    assert!(said.contains("I can't help with that") && said.contains("refused"));
+    // It is not asked again by itself, and the next request does not repeat the refusal.
+    assert_eq!(model.1.lock().unwrap().len(), 1);
+    assert_eq!(ask(&mut refuses, "Something else"), "Done.");
+    assert_eq!(refuses.outcome, TurnOutcome::Finished);
+    assert!(!model.1.lock().unwrap()[1].contains("I can't help with that"));
+
+    // An empty reply can be a slip, so the model gets one more chance.
+    let (mut slips, _) = agent(dir.path(), None, |n, _| {
+        says(if n == 0 { "" } else { "Done." })
+    });
+    assert_eq!(ask(&mut slips, "Do it"), "Done.");
+    assert_eq!(slips.outcome, TurnOutcome::Finished);
+    let (mut silent, model) = agent(dir.path(), None, |_, _| says(""));
+    assert!(ask(&mut silent, "Do it").contains("no answer"));
+    assert_eq!(silent.outcome, TurnOutcome::NoAnswer);
+    assert_eq!(model.1.lock().unwrap().len(), 2);
+}

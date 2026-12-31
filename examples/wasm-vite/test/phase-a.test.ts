@@ -292,3 +292,40 @@ test("KestrelPool never takes a sandbox away from a running script", async () =>
     pool.disposeAll();
   }
 });
+
+test("edge handler refuses the GET stream and allows the protocol header", async () => {
+  const handler = createMcpEdgeHandler({ wasm: wasmBytes, cors: true });
+  const stream = await handler(
+    new Request("https://edge.local/mcp", { headers: { accept: "text/event-stream" } }),
+  );
+  assert.equal(stream.status, 405);
+  assert.match(stream.headers.get("allow") ?? "", /POST/);
+  const preflight = await handler(new Request("https://edge.local/mcp", { method: "OPTIONS" }));
+  assert.match(preflight.headers.get("access-control-allow-headers") ?? "", /mcp-protocol-version/);
+});
+
+test("an MCP client starts a new session when the server has forgotten the old one", async () => {
+  let session = 0;
+  let isGone = false;
+  const calls: string[] = [];
+  const client = new McpHttpClient("https://mcp.local", {
+    fetch: async (_url, init) => {
+      const body = JSON.parse(String(init?.body)) as { id?: number; method: string };
+      const used = new Headers(init?.headers).get("mcp-session-id");
+      calls.push(`${body.method} ${used ?? "-"}`);
+      if (body.method === "initialize") session += 1;
+      else if (isGone || used !== `s${session}`) return new Response("no such session", { status: 404 });
+      if (body.id === undefined) return new Response(null, { status: 202 });
+      const result = { content: [{ type: "text", text: "ok" }] };
+      return Response.json({ jsonrpc: "2.0", id: body.id, result }, { headers: { "mcp-session-id": `s${session}` } });
+    },
+  });
+  assert.equal((await client.callTool("a")).content, "ok");
+  session += 1;
+  const both = await Promise.all([client.callTool("a"), client.callTool("b")]);
+  assert.deepEqual(both.map(({ content }) => content), ["ok", "ok"]);
+  assert.equal(calls.filter((call) => call.startsWith("initialize")).length, 2, calls.join());
+  // It gives up when the new session is not known either.
+  isGone = true;
+  await assert.rejects(client.callTool("a"), /404/);
+});

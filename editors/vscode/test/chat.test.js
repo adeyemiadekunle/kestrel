@@ -263,6 +263,33 @@ test("a turn can be stopped, steered mid-turn, and messages can wait for its end
   assert.ok(asked.length <= 3);
 });
 
+test("a command waits for the end of the turn, and unread messages come back", async (t) => {
+  let release;
+  const held = new Promise((resolve) => (release = resolve));
+  const { chat, asked } = await chatWith(t, async (_, n) => {
+    if (n === 0) await held;
+    return n === 1 ? new Promise(() => {}) : { content: "Fine." };
+  });
+  await chat.start();
+  const turn = chat.send("first");
+  while (asked.length === 0) await new Promise((r) => setTimeout(r, 10));
+  await chat.send("/mode read-only");
+  assert.deepEqual(chat.queue.map(({ text }) => text), ["/mode read-only"]);
+  release();
+  await turn;
+  // It was run as a command, and the model never saw it.
+  assert.equal(asked.length, 1);
+  assert.equal(chat.options.find(({ id }) => id === "mode").value, "read-only");
+
+  const stopped = chat.send("second");
+  while (asked.length === 1) await new Promise((r) => setTimeout(r, 10));
+  await chat.send("one more thing");
+  assert.deepEqual(chat.queue, []);
+  chat.stop();
+  await stopped;
+  assert.deepEqual(chat.stop().map(({ text }) => text), ["one more thing"]);
+});
+
 test("code is suggested at the cursor, and typing it asks nothing again", async (t) => {
   const { chat, cwd, asked } = await chatWith(t, () => "sum(a, b)", ["suggesting"]);
   await chat.start();

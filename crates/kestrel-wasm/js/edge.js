@@ -39,7 +39,7 @@ function makeHeaders(cors, extra = {}) {
   if (cors) {
     headers["access-control-allow-origin"] = typeof cors === "string" ? cors : "*";
     headers["access-control-allow-methods"] = "GET, POST, OPTIONS";
-    headers["access-control-allow-headers"] = "content-type, authorization, mcp-session-id";
+    headers["access-control-allow-headers"] = "content-type, authorization, mcp-session-id, mcp-protocol-version";
   }
   return headers;
 }
@@ -87,7 +87,7 @@ function formatToolText(value) {
 export function createMcpEdgeHandler(options = {}) {
   const serverInfo = {
     name: options.serverInfo?.name ?? "kestrel-edge-mcp",
-    version: options.serverInfo?.version ?? "0.13.0",
+    version: options.serverInfo?.version ?? "0.14.0",
   };
   const exposeSearchTool = options.exposeSearchTool ?? true;
   const exposeCodeMode = options.exposeCodeMode ?? false;
@@ -141,6 +141,14 @@ export function createMcpEdgeHandler(options = {}) {
 
     if (method === "OPTIONS" && cors) {
       return new Response(null, { status: 204, headers: makeHeaders(cors) });
+    }
+
+    // An MCP client asks this way for a stream of messages, which this server does not have. Any
+    // answer but 405 is an error to it.
+    const accepts = request.headers?.get?.("accept") ?? "";
+    if (method === "GET" && accepts.toLowerCase().includes("text/event-stream")) {
+      const headers = makeHeaders(cors, { allow: cors ? "GET, POST, OPTIONS" : "GET, POST" });
+      return new Response(JSON.stringify({ error: "Method Not Allowed" }), { status: 405, headers });
     }
 
     const kestrel = await getKestrel();

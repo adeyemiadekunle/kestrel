@@ -232,3 +232,135 @@ fn several_declarations_and_loops_without_braces_work() {
         json!([null, 2, 3, 4, 6, [0, 1, 2, 8, 9]]),
     );
 }
+
+/// Scripts with what Node.js 22 returns for them.
+#[test]
+fn ordinary_javascript_gives_the_results_of_node() {
+    let table = [
+        (
+            r##"const f=[]; for (let i=0;i<3;i++) f.push(() => i); return f.map(g => g())"##,
+            r##"[0,1,2]"##,
+        ),
+        (
+            r##"const f=[]; for (let i=0;i<4;i++) { if (i===1) continue; f.push(() => { i += 10; return i; }); } return f.map(g => [g(), g()])"##,
+            r##"[[10,20],[12,22],[13,23]]"##,
+        ),
+        (
+            r##"let n=0; for (let i=0;i<5;i++) { const add = () => { i++; }; add(); n++; } return n"##,
+            r##"3"##,
+        ),
+        (
+            r##"const re=/(\w)(\d)/g; const out=[]; let m; while ((m = re.exec('a1 b2 é3 c4')) !== null) out.push(m[1] + m[2]); return out"##,
+            r##"["a1","b2","c4"]"##,
+        ),
+        (
+            r##"const re=/a/g; return [re.test('ba'), re.lastIndex, re.test('ba'), re.lastIndex]"##,
+            r##"[true,2,false,0]"##,
+        ),
+        (
+            r##"const re=/a/; return [re.test('ba'), re.test('ba'), re.lastIndex]"##,
+            r##"[true,true,0]"##,
+        ),
+        (
+            r##"const re=/x*/g; const out=[]; let m; while ((m = re.exec('axb')) && out.length < 9) { out.push(m[0]); if (m[0] === '') re.lastIndex++; } return out"##,
+            r##"["","x","",""]"##,
+        ),
+        (
+            r##"return ['a,b,c,d'.split(',', 2), 'a1b2c'.split(/\d/, 2), 'a1b2c'.split(/(\d)/), 'abc'.split(''), 'abc'.split(/(?:)/), 'abc'.split(), ''.split(','), ''.split(/,/), 'a b '.split(/ /), 'abc'.split('', 0)]"##,
+            r##"[["a","b"],["a","b"],["a","1","b","2","c"],["a","b","c"],["a","b","c"],["abc"],[""],[""],["a","b",""],[]]"##,
+        ),
+        (
+            r##"return ['abcabc'.startsWith('abc', 3), 'abc'.startsWith('b'), 'éab'.startsWith('a', 1), 'abcabc'.endsWith('ab', 5), 'abc'.endsWith('c'), 'abcabc'.includes('ab', 4), 'abc'.startsWith('', 9)]"##,
+            r##"[true,false,true,true,true,false,true]"##,
+        ),
+        (
+            r##"return [[1,[2,[3,[4]]]].flat(), [1,[2,[3,[4]]]].flat(2), [1,[2,[3,[4]]]].flat(Infinity), [1,[2]].flat(0)]"##,
+            r##"[[1,2,[3,[4]]],[1,2,3,[4]],[1,2,3,4],[1,[2]]]"##,
+        ),
+        (
+            r##"let u; const o={}; return [typeof [], typeof null, typeof u, typeof o.x, typeof undefined, typeof nope, typeof {}, typeof (() => 1), typeof 'a', typeof 1, typeof true, typeof /a/]"##,
+            r##"["object","object","undefined","undefined","undefined","undefined","object","function","string","number","boolean","object"]"##,
+        ),
+        (
+            r##"return ['banana'.indexOf('an'), 'banana'.indexOf('an', 2), 'banana'.indexOf('x'), 'banana'.lastIndexOf('an'), 'banana'.lastIndexOf('an', 2), 'éa'.indexOf('a'), 'abc'.indexOf('')]"##,
+            r##"[1,3,-1,3,1,1,0]"##,
+        ),
+        (
+            r##"return ['abcdef'.substring(1,3), 'abcdef'.substring(4,1), 'abcdef'.substring(-2,2), 'abcdef'.substring(3), ' a '.trimStart(), ' a '.trimEnd(), 'ab'.repeat(3), '5'.padStart(3,'0'), 'ab'.padEnd(5,'xy'), 'abc'.charAt(1), 'abc'.charAt(9)]"##,
+            r##"["bc","bcd","ab","def","a "," a","ababab","005","abxyx","b",""]"##,
+        ),
+        (
+            r##"return JSON.stringify({z:1,a:undefined,f:() => 1,b:[undefined,() => 1,null],n:null,c:NaN})"##,
+            r##""{\"z\":1,\"b\":[null,null,null],\"n\":null,\"c\":null}""##,
+        ),
+        (
+            r##"return JSON.stringify({b:1,a:{y:[1,{q:2}],e:[],o:{}}}, null, 4)"##,
+            r##""{\n    \"b\": 1,\n    \"a\": {\n        \"y\": [\n            1,\n            {\n                \"q\": 2\n            }\n        ],\n        \"e\": [],\n        \"o\": {}\n    }\n}""##,
+        ),
+        (
+            r##"return [JSON.stringify([1,{a:2}],null,'\t'), JSON.stringify({b:1,a:2,c:{a:3,b:4}},['a','c']), JSON.stringify({a:1},null,0), JSON.stringify('q"\n'), JSON.stringify({a:1.5,b:1e3,c:-0})]"##,
+            r##"["[\n\t1,\n\t{\n\t\t\"a\": 2\n\t}\n]","{\"a\":2,\"c\":{\"a\":3}}","{\"a\":1}","\"q\\\"\\n\"","{\"a\":1.5,\"b\":1000,\"c\":0}"]"##,
+        ),
+        (
+            r##"const o=JSON.parse('{"z":1,"a":{"y":2,"b":3}}'); o.a.y=5; o.new=1; return [JSON.stringify(o), Object.keys(o)]"##,
+            r##"["{\"z\":1,\"a\":{\"y\":5,\"b\":3},\"new\":1}",["z","a","new"]]"##,
+        ),
+        (
+            r##"const {b, ...rest} = {c:1,b:2,a:3}; return [Object.keys(rest), Object.keys({...rest, d:1, c:9}), Object.keys(Object.assign({y:1},{x:2}))]"##,
+            r##"[["c","a"],["c","a","d"],["y","x"]]"##,
+        ),
+        (
+            r##"const f=(a=1)=>a; return [f(), f(undefined), f(null), [1].find(x => x>5) === undefined, `${undefined}`, String(null), [undefined,null,1].join('-')]"##,
+            r##"[1,1,null,true,"undefined","null","--1"]"##,
+        ),
+        (
+            r##"const c={}; c.a=(c.a||0)+1; c.a=(c.a||0)+1; const u=undefined; return [c.a, u > 0, u < 5, u <= 0, u ?? 'd', null ?? 'e', Number.isNaN ? 1 : 1]"##,
+            r##"[2,false,false,false,"d","e",1]"##,
+        ),
+    ];
+    for (code, expected) in table {
+        returns(code, serde_json::from_str(expected).unwrap());
+    }
+}
+
+#[test]
+fn letters_and_digits_in_patterns_are_those_of_javascript() {
+    returns(
+        r"return ['é1_٣'.replace(/\w/g,'x'), 'aé-b'.replace(/[^\w]/g,'.'), 'aé'.replace(/[\W]/g,'.'), '1٣'.replace(/\D/g,'.'), /\bb/.test('éb'), 'a]1'.replace(/[\]\d]/g,'.')]",
+        json!(["éxx٣", "a..b", "a.", "1.", true, "a.."]),
+    );
+}
+
+#[test]
+fn a_json_file_keeps_its_order_and_indent() {
+    let tmp = TempDir::new().unwrap();
+    let file = tmp.path().join("package.json");
+    let before = "{\n    \"version\": \"1.0.0\",\n    \"name\": \"é\",\n    \"files\": [\n        \"b\",\n        \"a\"\n    ],\n    \"empty\": {},\n    \"none\": null\n}\n";
+    std::fs::write(&file, before).unwrap();
+    let policy =
+        WorkspacePolicy::new(tmp.path().to_path_buf(), PermissionMode::WorkspaceWrite).unwrap();
+    let h = AgentHarness::new(
+        LlmClient::from_spec("mock://demo", ClientOptions::default()).into(),
+        policy,
+        AgentConfig::default(),
+    );
+    let code = "const text = tools.bash({ command: 'cat package.json' }).content; \
+                const p = JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1)); \
+                p.version = '1.0.1'; \
+                tools.write_file({ path: 'package.json', content: JSON.stringify(p, null, 4) + '\\n' });";
+    let out = h.execute_code(json!({ "code": code }));
+    assert!(!out.is_error, "{}", out.content);
+    let after = std::fs::read_to_string(&file).unwrap();
+    assert_eq!(after, before.replace("1.0.0", "1.0.1"));
+}
+
+#[test]
+fn what_json_and_matches_cannot_do_here_is_an_error() {
+    fails(
+        "return JSON.stringify({a:1}, (k, v) => v)",
+        "takes no function",
+    );
+    fails("return JSON.parse('1', (k, v) => v)", "takes no function");
+    fails("return /b/.exec('ab').index", "no .index");
+    fails("const o={}; o.o=o; return JSON.stringify(o)", "circular");
+}

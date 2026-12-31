@@ -834,6 +834,7 @@ impl WorkspacePolicy {
         self.sandbox_extra.writable = config.sandbox_writable.clone();
         self.sandbox_extra.readable = config.sandbox_readable.clone();
         self.sandbox_extra.localhost = config.sandbox_localhost;
+        self.sandbox_extra.windows_programs = config.sandbox_windows_programs;
         self.rules = Arc::new(RwLock::new(config.command_rules.clone()));
         for rule in &config.file_rules {
             self.file_rules.add(rule);

@@ -561,6 +561,9 @@ for line in sys.stdin:
                     url = re.search(r"http://[\d.]+:\d+", line)
                 client = KestrelHttpClient(url[0], token="test-token")
                 self.assertIn("42", client.exec_code("return 42;").content)
+                failed = client.exec_code("throw new Error('no luck');")
+                self.assertTrue(failed.is_error)
+                self.assertIn("no luck", failed.content)
                 self.assertIn("hi", client.prompt("hi").reply)
                 self.assertEqual(client.usage_report(7)["days"], 7)
                 with self.assertRaisesRegex(KestrelRpcError, "suggestion_model"):
@@ -731,6 +734,73 @@ for line in sys.stdin:
                 mode = client.set_mode("read-only")
                 self.assertEqual(mode["permission_mode"], "read-only")
                 self.assertEqual(client.list_tasks(), [])
+
+    def test_breaking_out_of_a_stream_frees_the_session(self) -> None:
+        def model(n: int) -> dict:
+            return tool_call("bash", {"command": "sleep 30"}) if n % 2 == 0 else {"content": "Free."}
+
+        with tempfile.TemporaryDirectory() as ws, scripted_model(model) as (url, _):
+            options = dict(
+                workspace=ws,
+                model="openai/a",
+                base_url=url,
+                api_key="test-key",
+                mode="workspace-write",
+                binary_path=resolve_kestrel_binary(),
+            )
+            start = time.monotonic()
+            with KestrelClient(**options) as client:
+                for event in client.stream_prompt("Wait"):
+                    if event["type"] == "tool_call_requested":
+                        break
+                self.assertEqual(client.prompt("And now?").reply, "Free.")
+
+            async def leave() -> str:
+                async with AsyncKestrelClient(**options) as client:
+                    stream = client.stream_prompt("Wait")
+                    async for event in stream:
+                        if event["type"] == "tool_call_requested":
+                            break
+                    await stream.aclose()
+                    return (await client.prompt("And now?")).reply
+
+            self.assertEqual(asyncio.run(leave()), "Free.")
+            self.assertLess(time.monotonic() - start, 40)
+
+    def test_scripts_and_worktrees_ask_on_approval(self) -> None:
+        with tempfile.TemporaryDirectory() as ws:
+            for args in (["init", "-q"], ["commit", "-qm", "first", "--allow-empty"]):
+                own = ["-c", "user.name=a", "-c", "user.email=a@b.test"]
+                subprocess.run(["git", *own, *args], cwd=ws, check=True)
+            asked = []
+            decision = ["allow_once"]
+
+            def approve(request: dict) -> str:
+                asked.append(request["action"])
+                # It can call back while it decides.
+                self.assertTrue(client.info()["version"])
+                return decision[0]
+
+            with KestrelClient(
+                workspace=ws,
+                model="mock://echo",
+                mode="interactive",
+                binary_path=resolve_kestrel_binary(),
+                on_approval=approve,
+            ) as client:
+                script = 'return tools.write_file({ path: "b.txt", content: "b" });'
+                run = client.exec_code(script)
+                self.assertFalse(run.is_error, run.content)
+                self.assertEqual((pathlib.Path(ws) / "b.txt").read_text(), "b")
+                self.assertTrue(asked)
+                before = len(asked)
+                made = client.worktrees.create(label="mine")
+                self.assertGreater(len(asked), before)
+                client.worktrees.remove(made["id"])
+                decision[0] = "deny"
+                with self.assertRaises(KestrelRpcError):
+                    client.worktrees.create(label="other")
+                self.assertEqual(client.worktrees.list(), [])
 
 
 if __name__ == "__main__":

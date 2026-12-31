@@ -1195,3 +1195,136 @@ fn an_editor_can_rename_archive_and_delete_sessions() {
     }
     assert_eq!(titles(&mut editor, "include"), ["Yours"]);
 }
+
+/// Lets an editor allow all changes during a turn and stop it. The next prompt writes a file.
+fn after_a_mode_in_a_stopped_turn(later: Option<&str>) -> (TempDir, Vec<Value>, bool) {
+    let dir = TempDir::new().unwrap();
+    let mut editor = Editor::new(|n, _| match n {
+        1 => call(
+            "ask_user",
+            json!({ "question": "Which one?", "options": ["A", "B"] }),
+        ),
+        2 => call("write_file", json!({ "path": "new.txt", "content": "x" })),
+        _ => Message::assistant_text("Done."),
+    });
+    let session = editor.open(dir.path());
+    let turn = editor.prompt(&session, "First");
+    editor.until(is_question);
+    let mode = |mode: &str| json!({ "sessionId": session, "modeId": mode });
+    let (_, reply) = editor.reply("session/set_mode", mode("workspace-write"));
+    assert!(reply["error"].is_null(), "{reply}");
+    let cancel = json!({ "sessionId": session });
+    editor.send(json!({ "jsonrpc": "2.0", "method": "session/cancel", "params": cancel }));
+    let ended = editor.until(|m| m["id"] == turn && m["method"].is_null());
+    assert_eq!(ended.last().unwrap()["result"]["stopReason"], "cancelled");
+    if let Some(later) = later {
+        let (_, reply) = editor.reply("session/set_mode", mode(later));
+        assert!(reply["error"].is_null(), "{reply}");
+    }
+    let turn = editor.prompt(&session, "Second");
+    let seen = editor.until(|m| is_question(m) || (m["id"] == turn && m["method"].is_null()));
+    let asked = is_question(seen.last().unwrap());
+    if asked {
+        editor.choose(seen.last().unwrap(), "no");
+        editor.until(|m| m["id"] == turn && m["method"].is_null());
+    }
+    (dir, seen, asked)
+}
+
+#[test]
+fn a_mode_chosen_during_a_stopped_turn_does_not_outlive_a_later_choice() {
+    let (dir, seen, _) = after_a_mode_in_a_stopped_turn(Some("read-only"));
+    assert!(!dir.path().join("new.txt").exists(), "{seen:#?}");
+    let (dir, seen, asked) = after_a_mode_in_a_stopped_turn(Some("interactive"));
+    assert!(asked && !dir.path().join("new.txt").exists(), "{seen:#?}");
+    // Without a later choice, it holds.
+    let (dir, seen, asked) = after_a_mode_in_a_stopped_turn(None);
+    assert!(!asked && dir.path().join("new.txt").exists(), "{seen:#?}");
+}
+
+/// The option that the editor shows is another way to the mode.
+#[test]
+fn changing_the_mode_option_during_a_turn_succeeds() {
+    let dir = TempDir::new().unwrap();
+    let ask = json!({ "question": "Which one?", "options": ["A", "B"] });
+    let mut editor = Editor::new(move |n, _| match n {
+        1 => call("ask_user", ask.clone()),
+        2 => call("write_file", json!({ "path": "new.txt", "content": "x" })),
+        _ => Message::assistant_text("Done."),
+    });
+    let session = editor.open(dir.path());
+    let turn = editor.prompt(&session, "First");
+    let question = editor.until(is_question).pop().unwrap();
+    let choice = json!({ "sessionId": session, "configId": "mode", "value": "workspace-write" });
+    let (_, reply) = editor.reply("session/set_config_option", choice);
+    let options = reply["result"]["configOptions"].as_array();
+    let options = options.unwrap_or_else(|| panic!("{reply}"));
+    let mode = options
+        .iter()
+        .find(|option| option["id"] == "mode")
+        .unwrap();
+    assert_eq!(mode["currentValue"], "workspace-write");
+    let first = question["params"]["options"][0]["optionId"].as_str();
+    editor.choose(&question, first.unwrap());
+    let seen = editor.until(|m| is_question(m) || (m["id"] == turn && m["method"].is_null()));
+    assert!(!is_question(seen.last().unwrap()), "{seen:#?}");
+    assert!(dir.path().join("new.txt").exists(), "{seen:#?}");
+}
+
+#[test]
+fn a_message_that_the_model_never_saw_comes_back() {
+    let dir = TempDir::new().unwrap();
+    let mut editor = Editor::new(|n, _| match n {
+        1 => call(
+            "ask_user",
+            json!({ "question": "Which?", "options": ["A", "B"] }),
+        ),
+        _ => Message::assistant_text("Done."),
+    });
+    let session = editor.open(dir.path());
+    let turn = editor.prompt(&session, "First");
+    editor.until(is_question);
+    let late = json!({ "sessionId": session, "message": "One more thing" });
+    let (_, taken) = editor.reply("_kestrel/steer", late);
+    assert_eq!(taken["result"]["steered"], true, "{taken}");
+    let cancel = json!({ "sessionId": session });
+    editor.send(json!({ "jsonrpc": "2.0", "method": "session/cancel", "params": cancel }));
+    let seen = editor.until(|m| m["id"] == turn && m["method"].is_null());
+    let unsent = seen.iter().find(|m| m["method"] == "_kestrel/unsent");
+    let unsent = unsent.unwrap_or_else(|| panic!("{seen:#?}"));
+    assert_eq!(unsent["params"]["messages"], json!(["One more thing"]));
+    assert_eq!(unsent["params"]["sessionId"], session.as_str());
+}
+
+/// In WSL, what Windows starts is outside of the sandbox, so both have to be allowed.
+#[cfg(target_os = "linux")]
+#[test]
+fn programs_of_windows_need_the_setting_and_the_network() {
+    let program = "/mnt/c/Windows/System32/cmd.exe";
+    if !sandboxed() || !Path::new("/run/WSL").is_dir() || !Path::new(program).exists() {
+        return;
+    }
+    let dir = TempDir::new().unwrap();
+    let run = |is_set: bool, network: bool| {
+        let yes = Answers::new(ApprovalDecision::AllowOnce);
+        let mut h = harness(dir.path(), PermissionMode::WorkspaceWrite, yes.clone());
+        h.policy.sandbox_extra.windows_programs = is_set;
+        let command = format!("ls -A /mnt/wslg; {program} /c ver");
+        let out = h.execute_tool("bash", json!({ "command": command, "network": network }));
+        assert_eq!(yes.asked(), usize::from(network));
+        out.content
+    };
+    for (is_set, network, told) in [
+        (false, false, "sandbox_windows_programs = true"),
+        (false, true, "sandbox_windows_programs = true"),
+        (true, false, "`network: true`"),
+    ] {
+        let out = run(is_set, network);
+        assert!(!out.contains("Microsoft Windows"), "{out}");
+        assert!(out.contains(told), "{is_set} {network}: {out}");
+    }
+    let out = run(true, true);
+    assert!(out.contains("Microsoft Windows"), "{out}");
+    // The second view of the disk stays closed.
+    assert!(!out.contains("distro"), "{out}");
+}

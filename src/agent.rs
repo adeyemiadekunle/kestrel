@@ -1024,6 +1024,8 @@ pub enum TurnOutcome {
     SpendingLimit,
     /// The model gave its final answer, but its last edits failed the check again and again.
     ChecksFailed,
+    /// The model refused, its provider filtered the reply, or the reply was empty.
+    NoAnswer,
     Stopped,
 }
 
@@ -1630,6 +1632,10 @@ impl AgentHarness {
             anyhow::bail!("name the number of a session; /sessions lists them");
         }
         let other = Session::find(&self.policy.workspace_root, choice)?;
+        if other.id == self.session.id {
+            // What is saved may be older than what is here.
+            return Ok(self.session.title().unwrap_or_default());
+        }
         if self.session.has_messages() && self.keeps_session() {
             self.note_state();
             self.session.save()?;
@@ -2650,6 +2656,8 @@ impl AgentHarness {
         // The start of an answer that was cut off by the output limit.
         let mut answer_so_far = String::new();
         let mut final_text = String::new();
+        let mut was_empty = false;
+        let mut is_answered = false;
 
         for step in 1..=self.config.max_steps {
             if signal.is_stopped() {
@@ -2804,6 +2812,42 @@ impl AgentHarness {
                 )));
                 continue;
             }
+            let is_refused = resp.stop_reason == StopReason::Refused;
+            let is_empty = tool_calls.is_empty()
+                && !cut_off
+                && text.trim().is_empty()
+                && answer_so_far.trim().is_empty();
+            if is_empty && !is_refused && !was_empty && may_try_again {
+                was_empty = true;
+                sink.on_event(&HarnessEvent::RetryScheduled {
+                    attempt: 1,
+                    wait_ms: 0,
+                    reason: "the reply was empty; asking again".into(),
+                });
+                self.session.messages.push(Message::user(
+                    "[harness] Your reply was empty. Go on with the task, or give your answer.",
+                ));
+                continue;
+            }
+            if is_refused || is_empty {
+                let note = if is_refused {
+                    "[The model refused this, or its provider filtered the reply. Ask in another way, \
+                     or go back to an earlier message with /rewind.]"
+                } else {
+                    "[The model gave no answer.]"
+                };
+                // With the refused reply in the conversation, the next one is likely refused too.
+                self.session.messages.push(Message::assistant_text(note));
+                let gap = if text.is_empty() { "" } else { "\n\n" };
+                sink.on_event(&HarnessEvent::TextDelta(format!("{gap}{note}")));
+                final_text = format!("{}{text}{gap}{note}", std::mem::take(&mut answer_so_far));
+                if self.add_steering(sink, true) {
+                    continue;
+                }
+                self.outcome = TurnOutcome::NoAnswer;
+                is_answered = true;
+                break;
+            }
             self.session.messages.push(resp.message);
             if !tool_calls.is_empty() {
                 broken_replies = 0;
@@ -2836,6 +2880,7 @@ impl AgentHarness {
                         continue;
                     }
                 }
+                is_answered = resp.stop_reason != StopReason::MaxTokens;
                 break;
             }
 
@@ -3028,7 +3073,8 @@ impl AgentHarness {
         if let Some(answer) = self.given_answer() {
             return Ok(format!("{answer:#}"));
         }
-        if self.is_budget_spent() {
+        // The last answer may cross the limit, and is as good as any other.
+        if self.is_budget_spent() && !is_answered {
             return Ok(self.stop_spending(sink));
         }
         self.add_steering(sink, true); // for the report
@@ -3591,7 +3637,10 @@ impl AgentHarness {
         if crate::turn::stopped() {
             anyhow::bail!("the user stopped the turn");
         }
-        let is_whole = resp.stop_reason != StopReason::MaxTokens && !resp.message.has_tool_calls();
+        let is_whole = !matches!(
+            resp.stop_reason,
+            StopReason::MaxTokens | StopReason::Refused
+        ) && !resp.message.has_tool_calls();
         anyhow::ensure!(is_whole && !text.trim().is_empty(), "there is no summary");
         Ok(text)
     }
@@ -4575,7 +4624,9 @@ impl HarnessSubagentSpawner {
             None => self.fallbacks.clone(),
         };
         let router = ModelRouter::new(child_client).with_fallbacks(fallbacks);
-        let child_checkpoints = if created_worktree.is_none() {
+        // One that only reads has its own as well. What its scripts take back could otherwise be what
+        // another one has just merged.
+        let child_checkpoints = if created_worktree.is_none() && !is_explore {
             self.checkpoints.clone()
         } else {
             Arc::new(CheckpointManager::for_project(&child_policy.canonical_root))
@@ -4692,6 +4743,7 @@ impl HarnessSubagentSpawner {
                 TurnOutcome::StepLimit => Some("the subagent ran out of steps"),
                 TurnOutcome::SpendingLimit => Some("the spending limit was reached"),
                 TurnOutcome::ChecksFailed => Some("its edits fail the check"),
+                TurnOutcome::NoAnswer => Some("the model gave no answer"),
                 _ => None,
             };
             if let Some(why) = unfinished.filter(|_| spec.auto_merge) {

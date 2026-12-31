@@ -1455,3 +1455,215 @@ fn a_turn_goes_on_when_no_summary_can_be_made() {
     h.run_prompt("go", Vec::new(), &Quiet::default()).unwrap();
     assert!(h.session.messages.len() < 60);
 }
+
+/// Allows everything. Meanwhile, the user saves the file at the question with this number.
+struct SavesMeanwhile {
+    file: std::path::PathBuf,
+    at: usize,
+    asked: Mutex<usize>,
+}
+
+impl kestrel::policy::ApprovalHandler for SavesMeanwhile {
+    fn confirm(&self, _: &str) -> bool {
+        let mut asked = self.asked.lock().unwrap();
+        *asked += 1;
+        if *asked == self.at {
+            std::fs::write(&self.file, "typed by the user\n").unwrap();
+        }
+        true
+    }
+}
+
+#[test]
+fn a_file_saved_during_the_approval_is_not_overwritten() {
+    let write = |content: &str| ("write_file", json!({ "path": "a.txt", "content": content }));
+    let edit = json!({ "path": "a.txt", "old_string": "old", "new_string": "new" });
+    let patch = "*** Begin Patch\n*** Update File: a.txt\n@@\n-old\n+new\n*** End Patch";
+    // The file as it was before, and what the model does.
+    let cases = [
+        (Some("old\n"), vec![write("one\n")]),
+        (Some("old\n"), vec![write("one\n"), write("two\n")]),
+        (None, vec![write("one\n")]),
+        (Some("old\n"), vec![("edit_file", edit)]),
+        (
+            Some("old\n"),
+            vec![("apply_patch", json!({ "patch": patch }))],
+        ),
+    ];
+    for (before, calls) in cases {
+        let dir = TempDir::new().unwrap();
+        let file = dir.path().join("a.txt");
+        if let Some(before) = before {
+            std::fs::write(&file, before).unwrap();
+        }
+        let mut h = idle(dir.path());
+        h.set_permission_mode(PermissionMode::Interactive);
+        h.policy.approval = Arc::new(SavesMeanwhile {
+            file: file.clone(),
+            at: calls.len(),
+            asked: Mutex::new(0),
+        });
+        if before.is_some() {
+            h.execute_tool("read_file", json!({ "path": "a.txt" }));
+        }
+        let mut last = None;
+        for (tool, args) in &calls {
+            last = Some((tool, h.execute_tool(tool, args.clone())));
+        }
+        let (tool, out) = last.unwrap();
+        let now = std::fs::read_to_string(&file).unwrap();
+        assert_eq!(now, "typed by the user\n", "{tool}: {}", out.content);
+        assert!(out.is_error, "{tool}: {}", out.content);
+        assert!(out.content.contains("changed"), "{}", out.content);
+    }
+}
+
+/// Stands for a worker whose work is merged while a script of another subagent runs.
+struct MergesMeanwhile(
+    Arc<kestrel::checkpoint::CheckpointManager>,
+    std::path::PathBuf,
+);
+
+impl kestrel::tools::Tool for MergesMeanwhile {
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition {
+            name: "meanwhile".into(),
+            description: "waits".into(),
+            parameters: json!({ "type": "object" }),
+        }
+    }
+    fn is_read_only(&self) -> bool {
+        true
+    }
+    fn execute(&self, _: Value, _: &kestrel::tools::ToolContext) -> kestrel::tools::ToolOutput {
+        self.0.record_before_write(&self.1).unwrap();
+        std::fs::write(&self.1, "merged\n").unwrap();
+        kestrel::tools::ToolOutput::ok("done")
+    }
+}
+
+#[test]
+fn a_failed_script_of_one_subagent_keeps_the_merge_of_another() {
+    for args in [
+        json!({ "code": "tools.meanwhile({}); throw 'no'" }),
+        json!({ "code": "tools.meanwhile({}); return 1", "dry_run": true }),
+    ] {
+        let dir = TempDir::new().unwrap();
+        let file = dir.path().canonicalize().unwrap().join("a.txt");
+        std::fs::write(&file, "old\n").unwrap();
+        let mut h = harness(
+            dir.path(),
+            client(200_000, move |n, _| {
+                Ok(match n {
+                    1 => call("code_execute", args.clone()),
+                    _ => Message::assistant_text("looked"),
+                })
+            }),
+        );
+        let tool = MergesMeanwhile(h.checkpoints.clone(), file.clone());
+        h.add_extra_tool(Arc::new(tool));
+        let look = json!({ "prompt": "look around", "mode": "explore" });
+        let out = h.execute_tool("subagent", look);
+        assert!(out.content.contains("looked"), "{}", out.content);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "merged\n");
+        h.checkpoints.undo().unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "old\n");
+    }
+}
+
+#[test]
+fn add_file_does_not_replace_a_file() {
+    let dir = TempDir::new().unwrap();
+    let file = dir.path().join("a.txt");
+    std::fs::write(&file, "mine\n").unwrap();
+    let h = idle(dir.path());
+    let patch = "*** Begin Patch\n*** Add File: a.txt\n+new\n*** End Patch";
+    let out = h.execute_tool("apply_patch", json!({ "patch": patch }));
+    assert!(
+        out.is_error && out.content.contains("*** Update File"),
+        "{}",
+        out.content
+    );
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "mine\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_patch_that_cannot_be_written_changes_nothing() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = TempDir::new().unwrap();
+    let locked = dir.path().join("locked");
+    std::fs::create_dir(&locked).unwrap();
+    std::fs::write(dir.path().join("a.txt"), "old\n").unwrap();
+    std::fs::write(dir.path().join("gone.txt"), "old\n").unwrap();
+    let mode = |mode| std::fs::set_permissions(&locked, PermissionsExt::from_mode(mode)).unwrap();
+    mode(0o555);
+    if std::fs::write(locked.join("try"), "").is_ok() {
+        return; // The user is root.
+    }
+    let h = idle(dir.path());
+    let patch =
+        "*** Begin Patch\n*** Update File: a.txt\n@@\n-old\n+new\n*** Add File: b.txt\n+b\n\
+                 *** Delete File: gone.txt\n*** Add File: locked/c.txt\n+c\n*** End Patch";
+    let out = h.execute_tool("apply_patch", json!({ "patch": patch }));
+    mode(0o755);
+    assert!(
+        out.is_error && out.content.contains("nothing was changed"),
+        "{}",
+        out.content
+    );
+    let read = |name: &str| std::fs::read_to_string(dir.path().join(name)).ok();
+    assert_eq!(read("a.txt").as_deref(), Some("old\n"));
+    assert_eq!(read("gone.txt").as_deref(), Some("old\n"));
+    assert_eq!(read("b.txt"), None);
+}
+
+#[test]
+fn changing_to_the_same_session_keeps_its_messages() {
+    let dir = TempDir::new().unwrap();
+    let mut h = idle(dir.path());
+    h.run_prompt("first", Vec::new(), &Quiet::default())
+        .unwrap();
+    h.save_session().unwrap();
+    h.session.messages.push(Message::user("not saved yet"));
+    let (id, before) = (h.session.id.clone(), h.session.messages.len());
+    h.change_session(&id).unwrap();
+    assert_eq!((&h.session.id, h.session.messages.len()), (&id, before));
+}
+
+#[cfg(unix)]
+#[test]
+fn settings_saved_at_the_same_time_are_all_kept() {
+    let (home, ws) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let running: Vec<_> = (0..8)
+        .map(|n| {
+            kestrel(home.path(), ws.path())
+                .args(["mcp", "add", &format!("server{n}"), "--", "true"])
+                .stdout(std::process::Stdio::null())
+                .spawn()
+                .unwrap()
+        })
+        .collect();
+    for mut child in running {
+        assert!(child.wait().unwrap().success());
+    }
+    let out = kestrel(home.path(), ws.path())
+        .args(["mcp", "list"])
+        .output()
+        .unwrap();
+    let list = String::from_utf8_lossy(&out.stdout);
+    for n in 0..8 {
+        assert!(list.contains(&format!("server{n}")), "{list}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_run_without_an_answer_does_not_look_like_success() {
+    let (home, ws) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let out = kestrel(home.path(), ws.path())
+        .args(["-m", "cmd://true", "run", "build it"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(3), "{out:?}");
+}

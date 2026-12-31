@@ -37,7 +37,7 @@ export interface KestrelConnectOptions {
   /**
    * Lets your program approve or deny side-effecting actions when Kestrel runs in interactive mode.
    * Return a boolean, a decision string (`"allow_once" | "always_session" | "always_save" | "deny"`),
-   * or `{ decision, note? }`.
+   * or `{ decision, note? }`. From Kestrel 0.14.0 on, `execCode` and `worktrees` ask too.
    */
   onApproval?: (
     request: ApprovalRequest
@@ -111,6 +111,8 @@ export type TurnOutcome =
   | "step_limit"
   | "spending_limit"
   | "checks_failed"
+  /** The model refused, its provider filtered the reply, or the reply was empty. */
+  | "no_answer"
   | "stopped";
 
 export interface HarnessInfo {
@@ -354,6 +356,7 @@ export class KestrelClient {
   steer(message: string): Promise<boolean>;
   /** Stops the running turn and drops queued prompts. `false` if no turn was running. */
   stop(): Promise<boolean>;
+  /** Leaving the loop early stops the turn. */
   streamPrompt(
     promptText: string,
     opts?: { images?: PromptImage[]; expandCommands?: boolean; schema?: Record<string, unknown> }

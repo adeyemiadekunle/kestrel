@@ -358,6 +358,11 @@ impl OpenAiChatProvider {
             }
         }
 
+        let refusal = msg_obj.get("refusal").and_then(|r| r.as_str());
+        let refusal = refusal.filter(|text| !text.is_empty());
+        let is_refused = refusal.is_some();
+        parts.extend(refusal.map(ContentPart::text));
+
         if let Some(tcs) = msg_obj.get("tool_calls").and_then(|t| t.as_array()) {
             for (idx, tc) in tcs.iter().enumerate() {
                 let id = tc
@@ -390,7 +395,8 @@ impl OpenAiChatProvider {
         let stop_reason = match choice.get("finish_reason").and_then(|f| f.as_str()) {
             Some("tool_calls") | Some("function_call") => StopReason::ToolUse,
             Some("length") => StopReason::MaxTokens,
-            Some("content_filter") => StopReason::StopSequence,
+            Some("content_filter") => StopReason::Refused,
+            _ if is_refused => StopReason::Refused,
             _ => {
                 if parts.iter().any(|p| matches!(p, ContentPart::ToolCall(_))) {
                     StopReason::ToolUse
@@ -589,6 +595,7 @@ impl OpenAiChatProvider {
         let mut usage = TokenUsage::default();
         let mut resp_model = prep.request.model.clone();
         let mut cb = on_event.as_deref_mut();
+        let mut is_refused = false;
 
         let mut process_data = |data: &str| -> Result<(), LlmError> {
             let trimmed = data.trim();
@@ -637,7 +644,10 @@ impl OpenAiChatProvider {
                             }
                         }
                     }
-                    if let Some(c) = delta.get("content").and_then(|s| s.as_str()) {
+                    let refusal = delta.get("refusal").and_then(|s| s.as_str());
+                    is_refused |= refusal.is_some_and(|text| !text.is_empty());
+                    let content = delta.get("content").and_then(|s| s.as_str());
+                    for c in content.into_iter().chain(refusal) {
                         if !c.is_empty() {
                             text_buf.push_str(c);
                             if let Some(ref mut f) = cb {
@@ -737,7 +747,8 @@ impl OpenAiChatProvider {
         let stop_reason = match finish_reason.as_deref() {
             Some("tool_calls") | Some("function_call") => StopReason::ToolUse,
             Some("length") => StopReason::MaxTokens,
-            Some("content_filter") => StopReason::StopSequence,
+            Some("content_filter") => StopReason::Refused,
+            _ if is_refused => StopReason::Refused,
             _ => {
                 if parts.iter().any(|p| matches!(p, ContentPart::ToolCall(_))) {
                     StopReason::ToolUse

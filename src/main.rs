@@ -712,6 +712,10 @@ fn main() -> Result<()> {
                 drop(harness);
                 std::process::exit(3);
             }
+            if harness.outcome == TurnOutcome::NoAnswer {
+                drop(harness);
+                std::process::exit(3);
+            }
             if schema.is_some() && harness.answer.is_none() {
                 eprintln!("Error: the model gave no answer that fits the schema");
                 drop(harness);

@@ -306,6 +306,20 @@ fn read_lsp_message<R: BufRead>(reader: &mut R) -> Result<Option<Value>> {
     Ok(Some(parsed))
 }
 
+/// The name of a file's language, for servers that know more than one.
+fn language_of<'a>(path: &Path, configured: &'a str) -> &'a str {
+    if !matches!(configured, "typescript" | "javascript") {
+        return configured;
+    }
+    match path.extension().and_then(|ending| ending.to_str()) {
+        Some("ts" | "mts" | "cts") => "typescript",
+        Some("tsx") => "typescriptreact",
+        Some("js" | "mjs" | "cjs") => "javascript",
+        Some("jsx") => "javascriptreact",
+        _ => configured,
+    }
+}
+
 const MAX_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
 
 struct LspSession {
@@ -355,6 +369,7 @@ impl LspSession {
                 protect_git: true,
                 network: false,
                 localhost: false,
+                windows_programs: false,
                 left_alone,
                 private: sandbox::Private::for_command("", false, &Default::default()),
             };
@@ -574,7 +589,7 @@ impl LspSession {
                 json!({
                     "textDocument": {
                         "uri": uri,
-                        "languageId": self.language_id,
+                        "languageId": language_of(path, &self.language_id),
                         "version": 1,
                         "text": text
                     }

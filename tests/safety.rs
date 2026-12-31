@@ -429,6 +429,31 @@ fn linux_commands_see_no_other_programs() {
     assert!(out.status.success(), "{}", text(&out));
 }
 
+/// Windows starts programs for WSL outside of any sandbox, and WSL shows the whole disk and the
+/// sockets of the desktop a second time.
+#[cfg(target_os = "linux")]
+#[test]
+fn wsl_is_no_way_out_of_the_sandbox() {
+    if !has_sandbox() {
+        return;
+    }
+    let ws = TempDir::new().unwrap();
+    for dir in ["/run/WSL", "/mnt/wslg"] {
+        if Path::new(dir).is_dir() {
+            let out = sandboxed_sh(ws.path(), &format!("ls -A {dir}"));
+            assert_eq!(text(&out), "", "{dir}");
+        }
+    }
+    let program = "/mnt/c/Windows/System32/cmd.exe";
+    if Path::new("/run/WSL").is_dir() && Path::new(program).exists() {
+        let out = sandboxed_sh(ws.path(), &format!("{program} /c ver"));
+        assert!(!out.status.success(), "{}", text(&out));
+    }
+    // Ordinary work goes on, also with the names of servers, which WSL keeps in `/mnt/wsl`.
+    let out = sandboxed_sh(ws.path(), "echo hi > f && cat f && cat /etc/resolv.conf");
+    assert!(out.status.success(), "{}", text(&out));
+}
+
 #[test]
 fn sandboxed_commands_cannot_change_git_settings_or_hooks() {
     if !has_sandbox() {

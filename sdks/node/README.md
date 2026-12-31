@@ -47,6 +47,8 @@ console.log(out.content);
 await client.close();
 ```
 
+Leaving the loop early stops the turn.
+
 ## Steer, stop and queue
 
 ```ts
@@ -82,7 +84,7 @@ if (outcome === "spending_limit") {
 
 MCP servers can ask too. The question then has the name of the `server`. With a `url`, it wants the user to open that page: open it only if they choose the first option, and return that option.
 
-`outcome` is `finished`, `step_limit`, `spending_limit`, `checks_failed` or `stopped`. Costs are estimated from list prices.
+`outcome` is `finished`, `step_limit`, `spending_limit`, `checks_failed`, `no_answer` (the model refused, or said nothing) or `stopped`. Costs are estimated from list prices.
 
 ## Answers as JSON
 

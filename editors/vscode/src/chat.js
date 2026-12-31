@@ -53,6 +53,11 @@ class Chat extends EventEmitter {
       if (!this.isBusy) this.emit("news");
     };
     connection.on("taskEnded", this._onTaskEnd);
+    this._unsent = [];
+    this._onUnsent = (id, messages) => {
+      if (id === this.id) this._unsent.push(...messages);
+    };
+    connection.on("unsent", this._onUnsent);
   }
 
   _place() {
@@ -99,14 +104,6 @@ class Chat extends EventEmitter {
     this._setOptions(configOptions);
   }
 
-  /** Marks this workspace as trusted and reloads its workspace settings. */
-  async trustWorkspace() {
-    const res = await this.connection.request("_kestrel/trust_workspace", { sessionId: this.id });
-    this.untrustedSettings = res?.untrustedSettings ?? [];
-    this.emit("state");
-    return res;
-  }
-
   /** Text for the cursor, as `{ path, before, after, others }`. It is no part of the chat. */
   async suggest(cursor) {
     const params = { sessionId: this.id, cursor };
@@ -122,6 +119,7 @@ class Chat extends EventEmitter {
   close() {
     this.connection.off("update", this._onUpdate);
     this.connection.off("taskEnded", this._onTaskEnd);
+    this.connection.off("unsent", this._onUnsent);
     this._forgetAsks();
     if (this.id) this.connection.request("session/close", { sessionId: this.id }).catch(() => {});
   }
@@ -134,7 +132,9 @@ class Chat extends EventEmitter {
   async send(text, attached = [], { queue = false } = {}) {
     const message = { text, attached };
     if (this.isBusy) {
-      if (!queue && !this.isAsking && attached.length === 0 && text.trim()) {
+      // Kestrel takes a command only between two turns. The model would see it as mere text.
+      const isCommand = text.trimStart().startsWith("/");
+      if (!queue && !isCommand && !this.isAsking && attached.length === 0 && text.trim()) {
         const res = await this.connection
           .request("_kestrel/steer", { sessionId: this.id, text })
           .catch(() => null);
@@ -170,6 +170,10 @@ class Chat extends EventEmitter {
       this._add({ kind: "error", text: error.message });
     }
     this._endTurn();
+    // The model never saw these, so they wait like the others.
+    const unsent = this._unsent.splice(0).map((text) => ({ text, attached: [] }));
+    for (const { text } of unsent) this._add({ kind: "note", text: `Not read before the end: ${text}` });
+    this.queue.unshift(...unsent);
     const next = isStopped ? undefined : this.queue.shift();
     this.emit("state");
     this.emit("done");

@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-31
+
 ### Added
 - **Interactive Browser Demo Website Upgrade (`examples/wasm-vite`)**: refreshed the Kestrel website and live browser playground with an animated hero CLI preview (`src/hero-preview.ts`), OS quick-install switcher, live Virtual Workspace Inspector (`Files` + `Diff` + `Run ./test.sh`) synced beside the in-browser terminal, interactive sandbox permission-mode preview, zero-dependency syntax highlighting (`src/highlight.ts`) across the homepage and docs subpages, sticky TOC scroll-spy, responsive mobile navigation, theme-aware screenshots, `/api/` route proxy fix, and direct `Kestrel.create({ wasm })` SDK integration in `src/main.ts`.
 - **Single-artifact polyglot WASI runtime (`crates/kestrel-wasi`)**: added the `kestrel-wasi` crate (a WASI command for `wasm32-wasip2` / `wasm32-wasip1`, with a draft WIT interface in `wit/kestrel.wit` that it does not export yet) exposing Kestrel's portable core and sandboxed Code Mode VM over NDJSON-RPC 2.0 stdio with bidirectional `host.call_tool` callbacks, `scripts/build-wasi.sh`, CI `wasm32-wasip2` build verification, and zero-FFI host starters for Go (`wazero`), Python (`wasmtime`), C#/.NET (`Wasmtime`), and Java (`Chicory`).
@@ -23,13 +25,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - **ACP (`src/acp.rs` for Zed, JetBrains IDEs, and VS Code)**: hides bulky raw read/search tool dumps (`read_file`, `list_dir`, `glob_files`, `grep_search`, `repo_map`) on success while preserving native edit diffs and clickable line-accurate `locations` (`start_line` / matched `edit_file` lines); skips duplicate `task_plan` tool cards (including in subagents) in favor of native ACP `plan` updates; formats multi-question `ask_user` titles with `Question N/M:` progress prefixes and `_meta.kestrel.step` metadata, emits per-question `tool_call_update` Q&A summaries, and strips `(Recommended) ` prefixes from returned choices; and attaches `_meta.kestrel.tool` / `_meta.kestrel.durationMs` on tool lifecycle updates.
   - **VS Code Chat UI (`editors/vscode`)**: upgraded the webview with collapsed `Worked for … ›` work groups interleaved with assistant summaries, inline `N/M steps` plan toggles, animated Kestrel bird working indicators, collapsed per-turn `N files changed +A -R` cards with pill-rounded **Review** diff triggers and one-click turn-footer **Undo**, numbered `ChoicePromptCard` prompts with `(Recommended)` pills, `1 of N` multi-question step badges, inline custom answer inputs, and `1`–`9` keyboard shortcuts, collapsible **Backgrounds** and **Queued Messages** stacks (with send-now/edit/remove actions), clickable inline `file:line` references, and zero-dependency syntax highlighting.
 
+### Security
+- **Sandbox in WSL**: commands in the sandbox could start programs of Windows, which run outside of it, and read hidden keys and reach the desktop's sockets through `/mnt/wslg`. Neither works any more. Commands that need a program of Windows, such as Git with the Git Credential Manager, need `sandbox_windows_programs = true` in your own settings, which holds for commands that you let use the network. Or run them yourself, with `!` before them.
+
 ### Fixed
+- **Editors (ACP)**: a mode chosen during a turn that was then stopped no longer replaces the mode chosen after it, such as `read-only`.
+- **`write_file`**: a file that you save while Kestrel asks about it is no longer overwritten.
+- **Claude**: the cost of writing to the cache is counted in full when replies are streamed, so `/usage` and `--max-cost` are right.
 - **Editor settings keep their comments (`kestrel acp install|uninstall`)**: only Kestrel's own entry is changed; comments, order and formatting stay, as do additions to the entry such as `env`. Settings that cannot be edited safely are left alone.
 - **Background commands in VS Code**: the end of a command now counts for that command and not for the newest one, and it failed only if its exit code says so. `_kestrel/task_ended` has new `taskId` and `exitCode` fields.
 - **VS Code chat**: an update builds only what changed again, so a selection and the focus stay while a reply comes in, and **Review** shows all files of a turn in one editor.
 - **Work summary of the CLI**: counts files changed with `apply_patch`.
 - **`@kestrel-code/wasm`**: direct `tools/call` requests of the Edge handler follow the policy of the `Kestrel` instance too (`checkToolPolicy`); scripts that overlap on one instance do not repeat tool calls; `KestrelPool` never evicts a sandbox that runs a script (`busy`), and answers `LIMIT_EXCEEDED` if all do; streamed WebLLM tool calls are not lost; and `readPdf` works over a bridge with `serializeJson`.
 - **`kestrel-wasi`**: requests sent while a script waits for a tool are answered afterwards, instead of being taken for the answer of the tool.
+- **Refused and empty answers**: a reply that the provider refused or filtered no longer counts as finished work, and its tool calls are not run. An empty reply is asked for once more. If there is still no answer, `kestrel run` exits with code 3 and the outcome is `no_answer`.
+- **Spending limit**: a complete answer that crosses the limit is the answer, and not unfinished work.
+- **Subagents**: a failed script of a subagent that explores no longer takes back what another one merged.
+- **`apply_patch`**: changes nothing if one of its files cannot be written, and `*** Add File` no longer replaces a file that exists.
+- **Code Mode**: gives the results of JavaScript for functions made in a `for` loop, `exec` and `test` with `/g`, `split` with a limit, `startsWith` with a position, `flat(Infinity)`, `typeof`, `undefined`, and `\w`, `\d` and `\b` with letters such as `é`. `JSON.parse` and `JSON.stringify` keep the order of keys and the indentation, so a script that changes one line of a JSON file changes one line. New are `indexOf`, `substring`, `padStart`, `repeat` and others.
+- **Background commands**: lose no output when a command moves to the background, and very long lines no longer fill the memory.
+- **`kestrel serve --mcp`**: a client can cancel a prompt, and gets an answer to `ping` while one runs. The work ends when nobody can read the answer.
+- **`kestrel serve --http`**: a streamed prompt stops when its client goes away. `/health` names the model and the session only with the token.
+- **SDKs**: scripts (`execCode`, `exec_code`) and worktrees ask your approval handler; leaving `streamPrompt` or `stream_prompt` early stops the turn; and the HTTP clients return the result of a script that failed instead of throwing.
+- **Editors (ACP)**: changing the mode during a turn no longer returns an error. Messages that a stopped turn did not read come back in a new `_kestrel/unsent` notification, and VS Code puts them back into the message field. A command such as `/diff` typed during a turn waits for its end instead of going to the model as text.
+- **Merging a worktree**: the message no longer recommends `git checkout`, which can also discard your own changes, and names `/undo` only where it works.
+- **Sessions and settings**: resuming the session that is open keeps its messages, and settings saved by two copies of Kestrel at the same time are all kept.
+- **`@kestrel-code/wasm`**: the Edge handler answers the event stream request of MCP clients with 405, so that they no longer ask again every second; local models report an error or a lost connection in the middle of an answer; the MCP client starts a new session when the server has forgotten the old one; and `matchSkillTriggers` has the right type, `string[]`.
+- **Small ones**: variables that are not Unicode no longer stop Kestrel, language servers hear the right language of each file, and a message of an MCP server is limited to 64 MB.
 - **MCP servers on the web**: a tool call no longer counts as failed if the connection breaks after its whole answer has arrived.
 - **Homebrew release step**: no longer fails because `main` is protected. It pushes the new formula to a branch and links to its pull request.
 - **Release**: `scripts/build-wasi.sh` is executable, and `scripts/check-versions.sh` also covers the editor packages, the WIT file, and the versions in `edge.js` and `mcp.js`.

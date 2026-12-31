@@ -392,6 +392,9 @@ fn apply_ops(ops: Vec<FileOp>, ctx: &ToolContext) -> Result<String> {
         };
         match op {
             FileOp::Add { content, .. } => {
+                if exists {
+                    bail!("cannot add {raw}: it exists already; use *** Update File to change it");
+                }
                 let cells = crate::notebooks::written_as_cells(&path, &content);
                 let content = match cells {
                     Some(json) => json.map_err(|why| anyhow!("in {raw}: {why}"))?,
@@ -461,20 +464,12 @@ fn apply_ops(ops: Vec<FileOp>, ctx: &ToolContext) -> Result<String> {
     for path in staged.keys() {
         ctx.checkpoints.record_before_write(path)?;
     }
-    for (path, content) in &staged {
-        let was_current = !ctx.checkpoints.changed_since_seen(path);
-        match content {
-            Some(text) => {
-                crate::writes::write_checked(path, text.as_bytes())
-                    .with_context(|| format!("failed writing {}", path.display()))?;
-            }
-            None => {
-                if path.exists() {
-                    std::fs::remove_file(path)
-                        .with_context(|| format!("failed deleting {}", path.display()))?;
-                }
-            }
-        }
+    let current: Vec<bool> = staged
+        .keys()
+        .map(|path| !ctx.checkpoints.changed_since_seen(path))
+        .collect();
+    write_all(&staged, &pre_approval)?;
+    for ((path, content), was_current) in staged.iter().zip(current) {
         let known = content.as_ref().filter(|_| was_current);
         ctx.opened(path);
         ctx.checkpoints
@@ -491,6 +486,53 @@ fn apply_ops(ops: Vec<FileOp>, ctx: &ToolContext) -> Result<String> {
         }
     }
     Ok(summary.join("\n"))
+}
+
+/// Writes all files of a patch, or puts back what was there before. `None` stands for no file.
+fn write_all(
+    staged: &BTreeMap<PathBuf, Option<String>>,
+    before: &[(PathBuf, Option<Vec<u8>>)],
+) -> Result<()> {
+    let mut done: Vec<(&PathBuf, Option<std::fs::Permissions>)> = Vec::new();
+    // What is deleted is harder to put back, so that comes last.
+    let (written, deleted): (Vec<_>, Vec<_>) = staged.iter().partition(|(_, new)| new.is_some());
+    for (path, content) in written.into_iter().chain(deleted) {
+        let mode = std::fs::metadata(path).ok().map(|file| file.permissions());
+        let result = match content {
+            Some(text) => crate::writes::write_checked(path, text.as_bytes())
+                .with_context(|| format!("failed writing {}", path.display())),
+            None if path.exists() => std::fs::remove_file(path)
+                .with_context(|| format!("failed deleting {}", path.display())),
+            None => Ok(()),
+        };
+        let Err(why) = result else {
+            done.push((path, mode));
+            continue;
+        };
+        let mut lost = Vec::new();
+        for (path, mode) in done.into_iter().rev() {
+            let old = before.iter().find(|(file, _)| file == path);
+            let result = match old.and_then(|(_, old)| old.as_ref()) {
+                Some(old) => crate::writes::write_checked(path, old).and_then(|()| match mode {
+                    Some(mode) => std::fs::set_permissions(path, mode),
+                    None => Ok(()),
+                }),
+                None => std::fs::remove_file(path),
+            };
+            if result.is_err() {
+                lost.push(path.display().to_string());
+            }
+        }
+        return Err(why.context(if lost.is_empty() {
+            "nothing was changed".to_string()
+        } else {
+            format!(
+                "these files are changed and could not be put back: {}",
+                lost.join(", ")
+            )
+        }));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

@@ -295,6 +295,7 @@ fn a_project_cannot_open_the_sandbox() {
     std::fs::write(
         dir.path().join("kestrel.toml"),
         "sandbox_writable = [\"~/x\"]\nsandbox_readable = [\"~/.ssh\"]\nsandbox_localhost = true\n\
+         sandbox_windows_programs = true\n\
          plugin_catalogs = [\"https://example.com/c.json\"]\nweb_hosts = [\"*\"]\nmax_steps = 7\n",
     )
     .unwrap();
@@ -304,6 +305,7 @@ fn a_project_cannot_open_the_sandbox() {
     let config = HarnessConfig::load_with_trust(None, dir.path(), &trust).unwrap();
     assert!(config.sandbox_writable.is_empty() && config.sandbox_readable.is_empty());
     assert!(!config.sandbox_localhost && config.plugin_catalogs.is_empty());
+    assert!(!config.sandbox_windows_programs);
     assert!(config.web_hosts.is_empty());
     assert_eq!(config.max_steps, 7);
     let ignored = config.ignored_workspace_settings.join("\n");
@@ -311,6 +313,7 @@ fn a_project_cannot_open_the_sandbox() {
         "sandbox_writable",
         "sandbox_readable",
         "sandbox_localhost",
+        "sandbox_windows_programs",
         "plugin_catalogs",
         "web_hosts",
     ] {
@@ -319,6 +322,7 @@ fn a_project_cannot_open_the_sandbox() {
     let trusted =
         HarnessConfig::load_with_trust(None, dir.path(), &WorkspaceTrust::Always).unwrap();
     assert!(trusted.sandbox_localhost && trusted.sandbox_writable == ["~/x"]);
+    assert!(trusted.sandbox_windows_programs);
 }
 
 #[test]

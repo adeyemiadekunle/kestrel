@@ -61,7 +61,7 @@ impl Launch {
             .stderr(Stdio::null());
 
         cmd.env_clear();
-        for (k, v) in std::env::vars() {
+        for (k, v) in crate::sandbox::variables() {
             if !is_secret_env(&k, &v) || self.passthrough_env.contains(&k) {
                 cmd.env(k, v);
             }
