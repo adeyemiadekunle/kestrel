@@ -30,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Work summary of the CLI**: counts files changed with `apply_patch`.
 - **`@kestrel-code/wasm`**: direct `tools/call` requests of the Edge handler follow the policy of the `Kestrel` instance too (`checkToolPolicy`); scripts that overlap on one instance do not repeat tool calls; `KestrelPool` never evicts a sandbox that runs a script (`busy`), and answers `LIMIT_EXCEEDED` if all do; streamed WebLLM tool calls are not lost; and `readPdf` works over a bridge with `serializeJson`.
 - **`kestrel-wasi`**: requests sent while a script waits for a tool are answered afterwards, instead of being taken for the answer of the tool.
+- **Homebrew release step**: no longer fails because `main` is protected. It pushes the new formula to a branch and links to its pull request.
 - **Release**: `scripts/build-wasi.sh` is executable, and `scripts/check-versions.sh` also covers the editor packages, the WIT file, and the versions in `edge.js` and `mcp.js`.
 - **Windows hidden child console windows (`CREATE_NO_WINDOW`)**: suppressed visible console window flashes on Windows when spawning child processes across `process.rs`, `llm/transport.rs`, `git.rs`, `windows_sandbox.rs`, `plugins.rs`, `clipboard.rs`, and `images.rs`.
 

@@ -334,7 +334,6 @@ jobs:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     permissions:
       contents: write
-      pull-requests: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -351,9 +350,9 @@ jobs:
           TAG="${GITHUB_REF#refs/tags/}"
           ./scripts/update-formula.sh "${TAG#v}" release-assets/SHA256SUMS.txt
           ruby -c Formula/kestrel.rb
-      - name: Commit Updated Formula (Push to main or Open PR)
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      # `main` takes changes only by a pull request whose checks passed. GitHub runs no checks for one
+      # that a workflow opens with its own token, so a person has to open it, with the link given here.
+      - name: Push the Formula to a Branch and Link to Its Pull Request
         shell: bash
         run: |
           set -euo pipefail
@@ -362,18 +361,16 @@ jobs:
             echo "Formula/kestrel.rb is already up to date for ${TAG}."
             exit 0
           fi
+          BRANCH="chore/homebrew-${TAG}"
+          TITLE="chore(release): update Homebrew formula for ${TAG}"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add Formula/kestrel.rb
-          git commit -m "chore(release): update Homebrew formula for ${TAG}"
-          if git push origin HEAD:main; then
-            echo "Updated Formula/kestrel.rb on main for ${TAG}."
-          else
-            BRANCH="chore/homebrew-${TAG}"
-            git push -f origin "HEAD:refs/heads/${BRANCH}"
-            gh pr create \
-              --base main \
-              --head "${BRANCH}" \
-              --title "chore(release): update Homebrew formula for ${TAG}" \
-              --body "Automated Homebrew formula version and SHA-256 checksum update for \`${TAG}\`."
-          fi
+          git commit -m "$TITLE"
+          git push -f origin "HEAD:refs/heads/${BRANCH}"
+          LINK="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/compare/main...${BRANCH}?quick_pull=1&title=$(jq -rn --arg title "$TITLE" '$title | @uri')"
+          echo "::warning title=Homebrew still has the old version::Open and merge this pull request: ${LINK}"
+          {
+            echo "### Homebrew needs one more step"
+            echo "\`brew install\` gives the old version until [this pull request](${LINK}) is opened and merged."
+          } >> "$GITHUB_STEP_SUMMARY"

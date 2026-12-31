@@ -59,6 +59,7 @@ It says `better`, `worse` or `no clear difference`, and how often chance alone w
    `scripts/check-versions.sh` finds one that you missed.
    Each entry has to be under `Added`, `Changed`, `Security` or `Fixed`: the page of the release shows them the same way. `scripts/release-notes.sh vX.Y.Z` prints it.
 2. After the merge, start **Cross-Platform Nightly** on `main`. It needs to pass on Windows and Linux.
-3. Push the tag `vX.Y.Z`. [release.yml](.github/workflows/release.yml) builds the programs, publishes the GitHub release and updates the Homebrew formula.
-4. Start **Publish Packages** ([publish.yml](.github/workflows/publish.yml)) on GitHub's Actions page with that tag. It does a trial run for crates.io, npm and PyPI unless you tick `publish`. A published version can never be replaced.
-5. Measure the new program for the browser demo, as [its guide](examples/wasm-vite/README.md#version-size-and-speed) says.
+3. Push the tag `vX.Y.Z`. [release.yml](.github/workflows/release.yml) builds the programs, publishes the GitHub release and pushes the new Homebrew formula to the branch `chore/homebrew-vX.Y.Z`.
+4. Open the pull request for that branch with the link in the summary of the release run, and merge it. Until then, Homebrew installs the version before.
+5. Start **Publish Packages** ([publish.yml](.github/workflows/publish.yml)) on GitHub's Actions page with that tag. It does a trial run for crates.io, npm and PyPI unless you tick `publish`. A published version can never be replaced.
+6. Measure the new program for the browser demo, as [its guide](examples/wasm-vite/README.md#version-size-and-speed) says.
