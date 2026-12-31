@@ -873,6 +873,35 @@ fn results_that_cannot_fit_are_shortened_evenly() {
 // ---- Errors of the provider ----
 
 #[test]
+fn another_model_takes_over_when_the_key_is_refused_or_the_model_is_gone() {
+    let request = CompletionRequest::new("m", vec![Message::user("Hi")]);
+    let first_fails_with = |status: u16| {
+        let first = client(200_000, move |_, _| {
+            Err(LlmError::HttpStatus {
+                status,
+                body: "no".into(),
+            })
+        });
+        let second = client(200_000, |_, _| {
+            Err(LlmError::HttpStatus {
+                status: 500,
+                body: "the second was asked".into(),
+            })
+        });
+        let router = ModelRouter::new(first).with_fallbacks(vec![second]);
+        let result = router.complete_for_role(ModelRole::Executor, &request, false, None);
+        result.unwrap_err().to_string()
+    };
+    for status in [401, 404, 503] {
+        let said = first_fails_with(status);
+        assert!(said.contains("the second was asked"), "{status}: {said}");
+    }
+    // A request that is wrong is wrong everywhere.
+    let said = first_fails_with(400);
+    assert!(!said.contains("the second was asked"), "{said}");
+}
+
+#[test]
 fn the_error_of_the_users_own_model_is_shown() {
     let limited = client(200_000, |_, _| {
         Err(LlmError::RateLimited {

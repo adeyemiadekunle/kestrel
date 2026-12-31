@@ -102,6 +102,9 @@ impl OllamaProvider {
             options.insert("num_predict".into(), json!(max_tok));
         }
         options.insert("num_ctx".into(), json!(caps.context_window));
+        if !req.stop_sequences.is_empty() {
+            options.insert("stop".into(), json!(req.stop_sequences));
+        }
 
         let mut body = serde_json::Map::new();
         body.insert("model".into(), json!(req.model));
@@ -316,5 +319,51 @@ impl OllamaProvider {
             model: prep.request.model.clone(),
             raw_provider: "ollama".to_string(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::llm::types::CompletionRequest;
+    use crate::llm::{ClientOptions, LlmClient};
+    use std::sync::Mutex;
+
+    #[derive(Default)]
+    struct Asked(Mutex<Value>);
+
+    impl HttpTransport for Asked {
+        fn send_stream(
+            &self,
+            _method: &str,
+            _url: &str,
+            _headers: &[(&str, &str)],
+            body: Option<&[u8]>,
+            _timeout_secs: u64,
+            on_chunk: &mut dyn FnMut(&[u8]) -> Result<(), LlmError>,
+        ) -> Result<(u16, Vec<(String, String)>), LlmError> {
+            *self.0.lock().unwrap() = serde_json::from_slice(body.unwrap()).unwrap();
+            let reply = json!({ "message": { "content": "ok" }, "done": true });
+            on_chunk(reply.to_string().as_bytes())?;
+            Ok((200, Vec::new()))
+        }
+    }
+
+    #[test]
+    fn the_words_to_stop_at_are_passed_on() {
+        let server = Arc::new(Asked::default());
+        let options = ClientOptions {
+            base_url: Some("http://mock.local".into()),
+            transport: Some(server.clone()),
+            ..Default::default()
+        };
+        let client = LlmClient::from_spec("ollama/qwen3", options);
+        let mut request = CompletionRequest::new("qwen3", vec![Message::user("Hi")]);
+        request.stream = false;
+        client.complete(&request, None).unwrap();
+        assert!(server.0.lock().unwrap()["options"].get("stop").is_none());
+        request.stop_sequences = vec!["END".into()];
+        client.complete(&request, None).unwrap();
+        assert_eq!(server.0.lock().unwrap()["options"]["stop"], json!(["END"]));
     }
 }

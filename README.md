@@ -299,7 +299,7 @@ For any other server that speaks the OpenAI format:
 kestrel models add my-model --spec compatible/<model> --base-url https://my.host/v1
 ```
 
-You can also set a `--fast-model` for summaries and searches, a `--planner-model`, and a `--fallback-model` for when the main one fails.
+You can also set a `--fast-model` for summaries and searches, a `--planner-model`, and a `--fallback-model` for when the main one fails, also because its key is refused or the model is gone.
 
 ### Models in your company's cloud
 

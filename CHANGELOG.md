@@ -18,12 +18,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **One-command Zed & JetBrains ACP installer (`kestrel acp install|uninstall|status`) & editor packages**: added `kestrel acp install zed|jetbrains|all` (which leaves comments and everything else in `settings.json` as they are, and `--idea-mcp` for JetBrains IDE MCP tools), `kestrel acp uninstall`, and `kestrel acp status` in `src/acp_setup.rs`, plus ready-to-use manifests and guides under `editors/zed/`, `editors/jetbrains/`, and `editors/acp-registry/agent.json`.
 - **Multi-language LSP & `repo_map` symbol extraction**: expanded built-in lazy LSP server registry to 17 languages (`src/intel/lsp.rs`) and added multi-language symbol extraction across backend, frontend, systems, JVM, mobile, and scripting languages in `src/intel/repo_map.rs`.
 - **Sequential multi-question `ask_user` interviews**: `ask_user` now accepts `questions: [{ question, options }]` (1–6 sequential prompts) and returns both the question text and user answer (`Question: ...` / `The user answered: ...`) across CLI, ACP, VS Code, and Desktop.
+- **Events of nested subagents say which one started them**: `parent` in the `subagent` events of `--json-events`, the servers and the SDKs. It is absent for those that the main agent started.
 
 ### Changed
 - **Collapsed interleaved streaming across CLI, ACP (Zed / JetBrains), and VS Code**:
   - **CLI (`TerminalEventSink`)**: interactive TTY sessions now collapse tool and subagent noise into quiet interleaved work summary lines (`Worked for 1m 5s · 2/4 steps · 2 files changed`) between assistant summaries while keeping immediate `[err]` alerts and preserving verbose `[tool]` logs for non-TTY/CI runs.
   - **ACP (`src/acp.rs` for Zed, JetBrains IDEs, and VS Code)**: hides bulky raw read/search tool dumps (`read_file`, `list_dir`, `glob_files`, `grep_search`, `repo_map`) on success while preserving native edit diffs and clickable line-accurate `locations` (`start_line` / matched `edit_file` lines); skips duplicate `task_plan` tool cards (including in subagents) in favor of native ACP `plan` updates; formats multi-question `ask_user` titles with `Question N/M:` progress prefixes and `_meta.kestrel.step` metadata, emits per-question `tool_call_update` Q&A summaries, and strips `(Recommended) ` prefixes from returned choices; and attaches `_meta.kestrel.tool` / `_meta.kestrel.durationMs` on tool lifecycle updates.
   - **VS Code Chat UI (`editors/vscode`)**: upgraded the webview with collapsed `Worked for … ›` work groups interleaved with assistant summaries, inline `N/M steps` plan toggles, animated Kestrel bird working indicators, collapsed per-turn `N files changed +A -R` cards with pill-rounded **Review** diff triggers and one-click turn-footer **Undo**, numbered `ChoicePromptCard` prompts with `(Recommended)` pills, `1 of N` multi-question step badges, inline custom answer inputs, and `1`–`9` keyboard shortcuts, collapsible **Backgrounds** and **Queued Messages** stacks (with send-now/edit/remove actions), clickable inline `file:line` references, and zero-dependency syntax highlighting.
+- **`--fallback-model` also steps in when the provider refuses the key (401) or no longer has the model (404)**. Before, the turn ended with an error.
 
 ### Security
 - **Sandbox in WSL**: commands in the sandbox could start programs of Windows, which run outside of it, and read hidden keys and reach the desktop's sockets through `/mnt/wslg`. Neither works any more. Commands that need a program of Windows, such as Git with the Git Credential Manager, need `sandbox_windows_programs = true` in your own settings, which holds for commands that you let use the network. Or run them yourself, with `!` before them.
@@ -56,6 +58,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Homebrew release step**: no longer fails because `main` is protected. It pushes the new formula to a branch and links to its pull request.
 - **Release**: `scripts/build-wasi.sh` is executable, and `scripts/check-versions.sh` also covers the editor packages, the WIT file, and the versions in `edge.js` and `mcp.js`.
 - **Windows hidden child console windows (`CREATE_NO_WINDOW`)**: suppressed visible console window flashes on Windows when spawning child processes across `process.rs`, `llm/transport.rs`, `git.rs`, `windows_sandbox.rs`, `plugins.rs`, `clipboard.rs`, and `images.rs`.
+- **Enter no longer approves a command that appears while you type** in the full-screen interface. It sends your message, and pressing it again right away does nothing.
+- **Characters that need AltGr**, such as `@`, `\`, `{` and `€` on many keyboards, can be typed in the full-screen interface on Windows.
+- **The share of cached tokens** is that of the session you switched to, no longer of the one before.
+- **PDF files with a font that claims millions of characters** no longer take half a minute and a gigabyte of memory.
+- **`stop_sequences` reach Ollama** when set through the Rust API.
+- **`kestrel-wasi` goes on after a line that is not valid text** and answers with a parse error, instead of ending.
+- **The Java example for `kestrel-wasi`** compiles again with Chicory 1.5.
 
 ## [0.13.0] - 2026-12-29
 

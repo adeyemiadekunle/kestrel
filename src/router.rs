@@ -23,7 +23,8 @@ pub struct RouterConfig {
 }
 
 /// Routes completion requests across Executor and optional Fast model tiers
-/// with automatic provider failover on transient/rate-limit/transport errors.
+/// with automatic provider failover on transient, rate-limit and transport errors, and when the
+/// provider refuses the key or no longer has the model.
 #[derive(Clone)]
 #[non_exhaustive]
 pub struct ModelRouter {
@@ -193,7 +194,8 @@ fn with_note(mut err: LlmError, fallbacks: &[String]) -> LlmError {
 fn is_failover_eligible(err: &LlmError) -> bool {
     match err {
         LlmError::RateLimited { .. } | LlmError::Transport(_) | LlmError::AuthMissing(_) => true,
-        LlmError::HttpStatus { status, .. } => *status >= 500 || *status == 408,
+        // A key that is refused, or a model that is gone, is no better the next time.
+        LlmError::HttpStatus { status, .. } => *status >= 500 || matches!(status, 401 | 404 | 408),
         _ => false,
     }
 }

@@ -136,6 +136,8 @@ pub enum HarnessEvent {
     Subagent {
         /// The same for all events of one subagent.
         id: u64,
+        /// The subagent that started this one. `None` if it was the main agent.
+        parent: Option<u64>,
         role: String,
         event: Box<HarnessEvent>,
     },
@@ -271,6 +273,8 @@ impl Serialize for HarnessEvent {
             },
             Subagent {
                 id: u64,
+                #[serde(skip_serializing_if = "Option::is_none")]
+                parent: Option<u64>,
                 role: &'a str,
                 event: &'a HarnessEvent,
             },
@@ -364,8 +368,14 @@ impl Serialize for HarnessEvent {
                 session_id,
                 answer,
             },
-            Self::Subagent { id, role, event } => Wire::Subagent {
+            Self::Subagent {
+                id,
+                parent,
+                role,
+                event,
+            } => Wire::Subagent {
                 id: *id,
+                parent: *parent,
                 role,
                 event,
             },
@@ -384,6 +394,7 @@ type SubagentReporter = Arc<dyn Fn(HarnessEvent) + Send + Sync>;
 /// Passes on what a subagent does, but not what it says: that comes back as its report.
 struct SubagentSink {
     id: u64,
+    parent: Option<u64>,
     role: String,
     report: SubagentReporter,
 }
@@ -397,6 +408,7 @@ impl EventSink for SubagentSink {
             HarnessEvent::Subagent { .. } => event.clone(),
             _ => HarnessEvent::Subagent {
                 id: self.id,
+                parent: self.parent,
                 role: self.role.clone(),
                 event: Box::new(event.clone()),
             },
@@ -959,6 +971,8 @@ pub struct AgentHarness {
     budget: Option<Arc<Mutex<f64>>>,
     pub harness_config: Option<Arc<crate::config::HarnessConfig>>,
     pub depth: usize,
+    /// What the events of this one name it by, if it is a subagent.
+    subagent_id: Option<u64>,
     /// Set once the hooks know that the session began.
     session_end: crate::hooks::SessionEnd,
     activated_skills: std::collections::HashSet<String>,
@@ -1167,6 +1181,7 @@ impl AgentHarness {
             budget: None,
             harness_config: None,
             depth: 0,
+            subagent_id: None,
             session_end: Default::default(),
             activated_skills: std::collections::HashSet::new(),
             skill_index_sent: false,
@@ -1256,6 +1271,7 @@ impl AgentHarness {
             budget: None,
             harness_config: None,
             depth: 0,
+            subagent_id: None,
             session_end: Default::default(),
             activated_skills: std::collections::HashSet::new(),
             skill_index_sent: false,
@@ -4067,6 +4083,7 @@ impl AgentHarness {
                 harness_config: self.harness_config.clone(),
                 config: self.config.clone(),
                 report,
+                parent: self.subagent_id,
                 usage: self.subagent_usage.clone(),
                 budget: self.budget.clone(),
                 session_id: self.session.id.clone(),
@@ -4433,6 +4450,7 @@ struct HarnessSubagentSpawner {
     harness_config: Option<Arc<crate::config::HarnessConfig>>,
     config: AgentConfig,
     report: Option<SubagentReporter>,
+    parent: Option<u64>,
     usage: Arc<Mutex<Spent>>,
     budget: Option<Arc<Mutex<f64>>>,
     session_id: String,
@@ -4673,13 +4691,16 @@ impl HarnessSubagentSpawner {
         child.subagent_presets = self.presets.clone();
         child.harness_config = self.harness_config.clone();
         child.depth = next_depth;
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let id = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        child.subagent_id = Some(id);
         child.budget = self.budget.clone();
         child.extra_deferred_tools = self.extra_deferred_tools.clone();
 
-        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let role = spec.role.as_deref().or(spec.preset.as_deref());
         let sink = SubagentSink {
-            id: SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            id,
+            parent: self.parent,
             role: role.unwrap_or("subagent").to_string(),
             report: self.report.clone().unwrap_or_else(|| Arc::new(|_| {})),
         };
