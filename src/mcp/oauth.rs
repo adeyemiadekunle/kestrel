@@ -909,7 +909,7 @@ pub fn wait_for_loopback_callback(
                 let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
                 let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
 
-                let mut reader = BufReader::new(stream.try_clone()?.take(64 * 1024));
+                let mut reader = BufReader::new((&stream).take(64 * 1024));
                 let mut request_line = String::new();
                 if reader.read_line(&mut request_line).is_err() || request_line.is_empty() {
                     continue;
