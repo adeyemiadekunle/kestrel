@@ -74,7 +74,6 @@ fn events_keep_their_names_and_are_described() {
 }
 
 /// `kestrel serve` with a model that sends one word and then nothing until the client is gone.
-#[cfg(unix)]
 mod left_alone {
     use super::*;
     use std::io::{BufRead, BufReader, Read, Write};
@@ -126,9 +125,13 @@ mod left_alone {
             let home = TempDir::new().unwrap();
             let mut command = Command::new(env!("CARGO_BIN_EXE_kestrel"));
             command.current_dir(home.path()).env_clear();
-            command.envs(std::env::var_os("PATH").map(|path| ("PATH", path)));
+            for name in ["PATH", "SystemRoot", "TEMP", "TMP"] {
+                command.envs(std::env::var_os(name).map(|value| (name, value)));
+            }
             let child = command
                 .env("HOME", home.path())
+                .env("USERPROFILE", home.path())
+                .env("APPDATA", home.path().join("AppData"))
                 .env("KESTREL_CREDENTIAL_STORE", "file")
                 .env("KESTREL_API_KEY", "k")
                 .env("KESTREL_HTTP_TOKEN", "made-up-token")

@@ -14,9 +14,16 @@ const cjs = require("../src/index.cjs");
 
 // What the tests use must not get into the log of the person who runs them.
 process.env.HOME = fs.mkdtempSync(path.join(os.tmpdir(), "kestrel-node-home-"));
+process.env.USERPROFILE = process.env.HOME;
+process.env.APPDATA = path.join(process.env.HOME, "AppData");
 delete process.env.XDG_DATA_HOME;
 process.env.KESTREL_TEST_USAGE_DIR = path.join(process.env.HOME, "usage");
-test.after(() => fs.rmSync(process.env.HOME, { recursive: true, force: true }));
+/** Windows lets go of the files of a program only a moment after its end. */
+function remove(folder) {
+  fs.rmSync(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+}
+
+test.after(() => remove(process.env.HOME));
 
 function resolveKestrelBinary() {
   if (process.env.KESTREL_BIN) return process.env.KESTREL_BIN;
@@ -132,7 +139,7 @@ test("Node/TS SDK end-to-end: stdio RPC, streaming, bidirectional JS tool callba
     assert.equal(await client.memory.delete("ts_pref", "workspace"), true);
   } finally {
     await client.close();
-    fs.rmSync(ws, { recursive: true, force: true });
+    remove(ws);
   }
 });
 
@@ -156,7 +163,7 @@ test("changes can be shown, undone and done again, and the project explored", as
     assert.deepEqual(await client.worktrees.list(), []);
   } finally {
     await client.close();
-    fs.rmSync(ws, { recursive: true, force: true });
+    remove(ws);
   }
 });
 
@@ -189,7 +196,7 @@ test("HTTP client authenticates with the daemon's token", async () => {
     await assert.rejects(denied, { code: 401 });
   } finally {
     daemon.kill("SIGKILL");
-    fs.rmSync(ws, { recursive: true, force: true });
+    remove(ws);
   }
 });
 
@@ -211,7 +218,7 @@ test("tools need approval unless marked read-only, and exits reject cleanly", as
     assert.equal(calls, 0);
   } finally {
     await client.close();
-    fs.rmSync(ws, { recursive: true, force: true });
+    remove(ws);
   }
   await assert.rejects(client.info(), /not connected/);
   await assert.rejects(KestrelClient.connect({ binaryPath: "/nonexistent/kestrel" }));
@@ -265,7 +272,9 @@ test("a running turn can be steered and stopped, and requests can wait for it", 
 
 test("closing during a turn also ends the command that it runs", async () => {
   const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "kestrel-close-"));
-  const args = JSON.stringify({ command: "echo $$ > pid.tmp; mv pid.tmp pid; sleep 300; true" });
+  // On Windows, the shell of Git has numbers of its own.
+  const own = process.platform === "win32" ? "cat /proc/$$/winpid" : "echo $$";
+  const args = JSON.stringify({ command: `${own} > pid.tmp; mv pid.tmp pid; sleep 300; true` });
   const call = { id: "c", type: "function", function: { name: "bash", arguments: args } };
   const message = { role: "assistant", content: "", tool_calls: [call] };
   const delta = { ...message, tool_calls: [{ index: 0, ...call }] };
@@ -411,7 +420,7 @@ test("other folders can be read, and the end of background commands is told", as
   } finally {
     await client.close();
     model.close();
-    fs.rmSync(other, { recursive: true, force: true });
+    remove(other);
   }
 });
 
@@ -427,7 +436,7 @@ test("files can be kept from Kestrel", async () => {
   } finally {
     await client.close();
     model.close();
-    fs.rmSync(ws, { recursive: true, force: true });
+    remove(ws);
   }
 });
 
@@ -586,7 +595,7 @@ test("sessions can go back, be copied, saved, found and exported", async () => {
     assert.deepEqual(await client.removeFolder(other), []);
     const moved = await client.moveSession(copy, other);
     assert.ok(fs.existsSync(path.join(other, ".kestrel", "sessions", `${moved}.json`)));
-    fs.rmSync(other, { recursive: true });
+    remove(other);
     await assert.rejects(client.deleteSession(session), /is open/);
   } finally {
     await client.close();
@@ -697,6 +706,6 @@ test("scripts and worktrees ask onApproval", async () => {
     assert.deepEqual(Object.keys(sent.at(-1)[1]), ["code", "dry_run", "atomic"]);
   } finally {
     await client.close();
-    fs.rmSync(ws, { recursive: true, force: true });
+    remove(ws);
   }
 });
