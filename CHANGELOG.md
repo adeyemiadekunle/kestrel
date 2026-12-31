@@ -37,6 +37,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Slow first command on Windows**: while the sandbox gets a large project ready, Kestrel says so (`preparing_sandbox` in the `status` events).
 - **Time of tool calls**: `duration_ms` no longer includes the time in which Kestrel waited for your approval or answer.
 - **Stop on Windows**: a model on your computer, or at an address that starts with `http://`, sometimes worked on after you had stopped it. Kestrel now always closes the connection. `kestrel serve` and the browser no longer rely on a copied connection either, which could fail in the same way.
+- **Browser on a slow computer**: Kestrel now gives it 60 seconds to start, and no longer 30. The first start after the computer was turned on could take longer than that.
 - **The shell on Windows** is no longer taken from the current folder if `PATH` has an empty or relative entry.
 - **Editors (ACP)**: a mode chosen during a turn that was then stopped no longer replaces the mode chosen after it, such as `read-only`.
 - **`write_file`**: a file that you save while Kestrel asks about it is no longer overwritten.
