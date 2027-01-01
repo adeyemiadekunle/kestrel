@@ -25,6 +25,16 @@ test("every link between the pages goes somewhere", () => {
   }
 });
 
+// Vite does not adapt these, and the website is in a folder: "/x.webp" would be outside of it.
+test("the pictures for light and dark are found in the folder of the website", () => {
+  const pictures = [...pages[""].matchAll(/ data-(?:light|dark)-src="([^"]*)"/g)].map(([, link]) => link);
+  assert.ok(pictures.length > 0);
+  for (const link of pictures) {
+    assert.match(link, /^\.\//);
+    assert.ok(existsSync(file(`public/${link}`)), link);
+  }
+});
+
 test("the search engines' list has every page", () => {
   const listed = [...readFileSync(file("public/sitemap.xml"), "utf8").matchAll(/kestrel\/(.*?)<\/loc>/g)];
   assert.deepEqual(listed.map(([, path]) => path).sort(), Object.keys(pages).sort());
