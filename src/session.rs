@@ -252,6 +252,9 @@ pub enum Said {
     Summarized,
 }
 
+/// Stands at the end of an answer that the user stopped, so that the model knows.
+pub(crate) const STOPPED: &str = "[Stopped by the user.]";
+
 /// A part of a saved conversation, to show it again.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Earlier {
@@ -337,12 +340,12 @@ impl Session {
                 Role::System => {}
             }
         }
-        parts.retain(|part| {
-            !matches!(
-                part,
-                Earlier::Said(Said::User(text) | Said::Assistant(text)) | Earlier::Thought(text)
-                    if text.is_empty()
-            )
+        parts.retain(|part| match part {
+            Earlier::Said(Said::User(text) | Said::Assistant(text)) | Earlier::Thought(text) => {
+                !text.is_empty()
+            }
+            Earlier::Call(_, Some(result)) => !crate::agent::was_held_back(&result.content),
+            _ => true,
         });
         parts
     }

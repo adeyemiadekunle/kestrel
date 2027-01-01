@@ -45,6 +45,13 @@ function realPathOrParent(target, path) {
   }
 }
 
+/** Whether a file holds keys, as in Kestrel's `is_env_file`. Examples are meant to be shared. */
+function isEnvFile(file) {
+  const name = file.split(/[\\/]/).pop().toLowerCase();
+  const isExample = name.split(/[._-]/).some((part) => /^(example|sample|template|dist|defaults)$/.test(part));
+  return !isExample && (/\.env$/.test(name) || /^\.env(rc$|\.)/.test(name));
+}
+
 /** The same for a chat, which can work in more than one folder. */
 function placeIn({ cwd, folders = [] }, target, path = nodePath) {
   const place = placeOf(cwd, target, path);
@@ -97,4 +104,4 @@ function readLink(target) {
   return { path, line: line ? Number(line) : undefined };
 }
 
-module.exports = { placeIn, placeOf, readLink, toChoose };
+module.exports = { isEnvFile, placeIn, placeOf, readLink, toChoose };

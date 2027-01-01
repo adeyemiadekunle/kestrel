@@ -2384,7 +2384,7 @@ impl AgentHarness {
             return answer.text_content(); // it had just finished
         }
         let said = progress.unsaved_text.lock().unwrap();
-        let text = format!("{}\n\n[Stopped by the user.]", said.trim())
+        let text = format!("{}\n\n{}", said.trim(), crate::session::STOPPED)
             .trim()
             .to_string();
         self.session.messages.push(Message::assistant_text(&text));
@@ -2525,7 +2525,8 @@ impl AgentHarness {
             );
             anyhow::bail!("PrePrompt hook blocked turn: {reason}");
         }
-        let asks_something = crate::context::has_question(user_prompt);
+        let asks_something = crate::context::has_question(user_prompt)
+            && !crate::context::asks_for_change(user_prompt);
         let prompt_with_hook_ctx = match pre_prompt.additional_context {
             Some(ctx) => format!("{user_prompt}\n\n<hook_context>\n{ctx}\n</hook_context>"),
             None => user_prompt.to_string(),
@@ -4372,10 +4373,17 @@ enum Refusal {
     Unconfirmed,
 }
 
-const CONFIRM_EDIT: &str = "[harness: not run yet. The user's message has a question in it. If it only \
-    asks something, such as why something fails, whether it is right or how you would do it, change \
-    nothing: answer now, describe the change, and offer to make it. If the user asks for the change \
-    itself, send this call again.]";
+const CONFIRM_EDIT: &str =
+    "[harness: not run yet, so nothing has changed. The user's message has a \
+    question in it. If it only asks something, such as why something fails, whether it is right or \
+    how you would do it, change nothing: answer now, describe the change, and offer to make it. If \
+    the user asks for the change itself, send this call again.]";
+
+/// Whether this is what the model got for a call that waited for it to make sure. The call never
+/// ran, and the user did not see it. Saved sessions can hold the words of earlier versions.
+pub(crate) fn was_held_back(output: &str) -> bool {
+    output.starts_with("[harness: not run yet") && output.ends_with("send this call again.]")
+}
 
 fn refuse_repeat(call: &ToolCall, sink: &dyn EventSink) -> ToolOutput {
     let out = ToolOutput::err(

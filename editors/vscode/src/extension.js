@@ -8,6 +8,7 @@ const { chooseChat } = require("./chats.js");
 const { Connection } = require("./connection.js");
 const { placeIn, readLink, toChoose } = require("./places.js");
 const { findProgram } = require("./program.js");
+const { Selected, selectionIn } = require("./selected.js");
 const { Suggestions, linesAround } = require("./suggestions.js");
 
 const VIEW = "kestrel.chat";
@@ -32,6 +33,8 @@ class ChatView {
     this.problem = undefined;
     /** Files, selections and images for the next message. */
     this.attached = [];
+    this.selected = new Selected();
+    this.shownSelection = undefined;
     this.compared = new Map();
     this.changed = new Set();
     this.stateChanged = false;
@@ -113,6 +116,12 @@ class ChatView {
         this.attached.splice(number, 1);
         this.showSoon();
         break;
+      case "detachSelection": {
+        const selection = this.selection();
+        if (selection) this.selected.finish(selection);
+        this.showSoon();
+        break;
+      }
       case "compare":
         await this.compare(number);
         break;
@@ -121,6 +130,9 @@ class ChatView {
         break;
       case "undo":
         await this.send("/undo");
+        break;
+      case "goBack":
+        await this.goBack(number);
         break;
       case "open":
         await this.openTarget(target);
@@ -166,6 +178,8 @@ class ChatView {
       canUndo = true,
       context,
     } = this.chat ?? {};
+    const selection = this.selection();
+    this.shownSelection = labelOf(selection);
     return {
       items: this.chat ? items.length : Number(Boolean(this.problem)),
       hasFolder: openFolders().length > 0,
@@ -177,11 +191,23 @@ class ChatView {
       canUndo,
       context,
       queue: queue.map(({ text }) => text),
-      attached: this.attached.map(({ image, lines, path: file }) => {
-        if (image) return "Image";
-        return lines ? `${path.basename(file)}:${lines}` : path.basename(file);
-      }),
+      attached: this.attached.map(labelOf),
+      selected: this.shownSelection,
     };
+  }
+
+  /** The selected code that goes with the next message, if there is some. */
+  selection() {
+    const [cwd, ...folders] = openFolders();
+    const place = this.chat ?? { cwd, folders };
+    const isOurs = (file) => Boolean(place.cwd && placeIn(place, file));
+    return this.selected.now(vscode.window.activeTextEditor, this.attached, isOurs);
+  }
+
+  /** What is selected, or where, has changed. `isUser` is unset if an edit moved it. */
+  showSelection({ document } = {}, isUser = false) {
+    if (isUser) this.selected.renew(document.uri.fsPath);
+    if (this.view && labelOf(this.selection()) !== this.shownSelection) this.showSoon();
   }
 
   showAll() {
@@ -392,6 +418,7 @@ class ChatView {
   /* What the user does */
 
   async send(text, { queue = false } = {}) {
+    const selection = this.selection();
     await this.opening;
     if (!this.chat || !this.connection) await this.restart();
     const { chat } = this;
@@ -400,7 +427,14 @@ class ChatView {
       return;
     }
     if (settings().get("saveFiles", true)) await saveFiles(chat);
-    const sent = chat.send(text, this.attached.splice(0), { queue });
+    const attached = this.attached.splice(0);
+    // A command, and a message that steers the running turn, go without the code. It stays for the next.
+    const takesCode = !text.trimStart().startsWith("/") && (!chat.isBusy || queue || attached.length > 0);
+    if (selection && takesCode) {
+      attached.push(selection);
+      this.selected.finish(selection);
+    }
+    const sent = chat.send(text, attached, { queue });
     this.showSoon();
     await sent;
     if (this.chat !== chat) return;
@@ -412,6 +446,34 @@ class ChatView {
       chat.items[last] = { ...chat.items[last], actions: [{ name: "Start it again", does: "restart" }] };
       this.changed.add(last);
       this.showSoon();
+    }
+  }
+
+  /** Takes the chat back to before a message, which comes back to be changed and sent again. */
+  async goBack(number) {
+    const { chat } = this;
+    if (!chat || chat.isBusy) return;
+    try {
+      const message = await chat.findMessage(number);
+      if (!message) {
+        vscode.window.showInformationMessage("Kestrel can no longer go back to this message.");
+        return;
+      }
+      const [undo, keep] = ["Go Back and Undo Changes", "Go Back, Keep Files"];
+      const detail =
+        "You can change the message and send it again. The chat as it is now stays in Earlier Chats as a " +
+        "copy. Kestrel can also undo what it changed in files since then.";
+      const choice = await vscode.window.showWarningMessage(
+        "Go back to before this message?", { modal: true, detail }, undo, keep,
+      );
+      if (!choice || this.chat !== chat || chat.isBusy) return;
+      const { text, attached } = await chat.goBack(message, choice === keep);
+      this.attached.push(...attached);
+      this.showAll();
+      this.post({ type: "restore", text });
+      this.post({ type: "focus" });
+    } catch (error) {
+      vscode.window.showErrorMessage(`Kestrel could not go back: ${error.message}`);
     }
   }
 
@@ -443,18 +505,9 @@ class ChatView {
   }
 
   async addSelection() {
-    const editor = vscode.window.activeTextEditor;
-    if (!editor || editor.document.uri.scheme !== "file") return;
-    const { selection, document } = editor;
-    if (selection.isEmpty) return;
-    // Lines count from 1 here, and a line of which nothing is selected does not count.
-    const last = selection.end.line + (selection.end.character ? 1 : 0);
-    const first = selection.start.line + 1;
-    this.attach({
-      path: document.uri.fsPath,
-      lines: last > first ? `${first}-${last}` : `${first}`,
-      text: document.getText(selection),
-    });
+    const selection = selectionIn(vscode.window.activeTextEditor);
+    if (!selection) return;
+    this.attach(selection);
     await this.focus();
   }
 
@@ -598,6 +651,14 @@ function withActions(text, actions) {
   return Object.assign(new Error(text), { actions });
 }
 
+/** What a file, a part of one or an image is called at the message box. */
+function labelOf(what) {
+  if (!what) return undefined;
+  const { image, lines, path: file } = what;
+  if (image) return "Image";
+  return lines ? `${path.basename(file)}:${lines}` : path.basename(file);
+}
+
 /** The folders of the window that are on this computer. */
 function openFolders() {
   const folders = (vscode.workspace.workspaceFolders ?? []).filter(({ uri }) => uri.scheme === "file");
@@ -711,7 +772,12 @@ function activate(context) {
       provideTextDocumentContent: (uri) => chat.compared.get(uri.toString()) ?? "",
     }),
     vscode.languages.registerInlineCompletionItemProvider({ scheme: "file" }, suggestions),
-    vscode.window.onDidChangeTextEditorSelection(({ textEditor }) => suggestions.remember(textEditor)),
+    vscode.window.onDidChangeTextEditorSelection(({ textEditor, kind }) => {
+      suggestions.remember(textEditor);
+      const { Keyboard, Mouse } = vscode.TextEditorSelectionChangeKind;
+      chat.showSelection(textEditor, kind === Keyboard || kind === Mouse);
+    }),
+    vscode.window.onDidChangeActiveTextEditor(() => chat.showSelection()),
     vscode.workspace.onDidChangeConfiguration((event) => {
       if (event.affectsConfiguration("kestrel")) suggestions.suggestions.reset();
       const isOther = event.affectsConfiguration("kestrel.path") || event.affectsConfiguration("kestrel.arguments");

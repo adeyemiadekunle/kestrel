@@ -24,6 +24,7 @@ const answers = [
   { content: "Changed." },
   call("bash", { command: "echo hello" }),
   { content: "Done." },
+  { content: "It has three lines." },
 ];
 const model = http.createServer((request, response) => {
   request.resume().on("end", () => {

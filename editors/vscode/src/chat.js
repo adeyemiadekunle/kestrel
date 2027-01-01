@@ -2,6 +2,7 @@
 
 const { EventEmitter } = require("node:events");
 const { pathToFileURL } = require("node:url");
+const { numberOf } = require("./back.js");
 const { changedLines } = require("./changes.js");
 const { readQuestion } = require("./questions.js");
 
@@ -41,6 +42,8 @@ class Chat extends EventEmitter {
     this._isLoading = false;
     this._calls = new Map();
     this._asks = new Map();
+    /** The messages as they were sent, by their item. A saved chat does not have them. */
+    this._sent = new WeakMap();
     /** How long Kestrel has waited for the user, and since when it does now. That is no work. */
     this._waited = 0;
     this._waitsSince = undefined;
@@ -160,7 +163,8 @@ class Chat extends EventEmitter {
         return;
       }
     }
-    this._add({ kind: "user", text, attached: attached.map(nameOf) });
+    const number = this._add({ kind: "user", text, attached: attached.map(nameOf) });
+    this._sent.set(this.items[number].attached, attached);
     if (!this.title) this.title = text.trim().split("\n")[0].slice(0, 80);
     this.isBusy = true;
     this.canUndo = true;
@@ -187,6 +191,30 @@ class Chat extends EventEmitter {
     this.emit("state");
     this.emit("done");
     if (next) await this.send(next.text, next.attached);
+  }
+
+  /** What `goBack` needs to know of a message, or undefined if Kestrel cannot go back to it. */
+  async findMessage(number) {
+    const { messages } = await this.connection.request("_kestrel/own_messages", { sessionId: this.id });
+    const place = numberOf(this.items, this.items[number], messages);
+    return place && { at: number, number: place, text: messages[place - 1].text };
+  }
+
+  /**
+   * Goes back to before a message, and returns it as `{ text, attached }` to change it and send it
+   * again. What Kestrel did to files since is taken back too, unless `keepFiles` is set.
+   */
+  async goBack({ at, number, text }, keepFiles) {
+    const params = { sessionId: this.id, number, text, keepFiles };
+    const { images, restored, notes, canUndo } = await this.connection.request("_kestrel/rewind", params);
+    const [item] = this.items.splice(at);
+    const attached = this._sent.get(item.attached);
+    this.plan = [];
+    this.canUndo = canUndo;
+    const said = restored.length ? [`Put back: ${restored.join(", ")}`, ...notes] : [...notes];
+    if (images && !attached) said.push("The images of the message have to be attached again");
+    if (said.length) this._add({ kind: "note", text: said.join("\n") });
+    return { text: item.text, attached: attached ?? [] };
   }
 
   /** Stops the turn, and returns the messages that waited for its end. */
@@ -311,7 +339,8 @@ class Chat extends EventEmitter {
         this._add({ kind: "user", text, attached: [] });
         break;
       case "agent_message_chunk":
-        this._say("agent", text);
+        if (update._meta?.kestrel?.isStopped) this._add({ kind: "note", text: "Stopped" });
+        else this._say("agent", text);
         break;
       case "agent_thought_chunk":
         this._say("thought", text);
