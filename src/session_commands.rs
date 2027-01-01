@@ -420,7 +420,7 @@ impl Watch {
                     self.control.set_mode(mode);
                     format!(
                         "Permission mode is {} from the next step on. What runs now is not changed; /stop ends it.",
-                        mode.as_str()
+                        mode.label()
                     )
                 }
                 None => MODE_USAGE.into(),
@@ -556,7 +556,7 @@ fn plan_command(harness: &mut AgentHarness, arg: &str) -> String {
         }
         "off" | "exit" | "stop" => {
             let mode = harness.exit_plan_mode(None);
-            format!("Exited Plan Mode (now in {} mode).", mode.as_str())
+            format!("Exited Plan Mode (now in {} mode).", mode.label())
         }
         _ => {
             harness.enter_plan_mode();
@@ -814,7 +814,7 @@ pub(crate) fn set_mode(harness: &mut AgentHarness, arg: &str) -> String {
         return why;
     }
     harness.set_permission_mode(mode);
-    format!("Permission mode set to {}", mode.as_str())
+    format!("Permission mode set to {}", mode.label())
 }
 
 /// Shows or changes what this session may cost.

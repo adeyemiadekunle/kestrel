@@ -29,7 +29,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph, Wrap};
 use ratatui::{Frame, Terminal};
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -498,6 +498,8 @@ pub struct TuiApp {
     pub streaming_text: String,
     pub streaming_thinking: String,
     pub tools_log: Vec<ToolLogEntry>,
+    /// What to say about each edit once it is made, by the id of its call.
+    edits_asked: BTreeMap<String, String>,
     pub scroll_from_bottom: u16,
     /// Top row pinned when the user scrolled up during streaming so text never drifts (`6e`).
     scroll_anchor: std::cell::Cell<Option<usize>>,
@@ -1092,6 +1094,7 @@ impl TuiApp {
             streaming_thinking: String::new(),
             show_commands: false,
             tools_log: Vec::new(),
+            edits_asked: BTreeMap::new(),
             scroll_from_bottom: 0,
             scroll_anchor: std::cell::Cell::new(None),
             turn_start_in_tokens: harness.session.total_usage.input_tokens,
@@ -1156,7 +1159,7 @@ impl TuiApp {
         app.chat.push(ChatEntry::System(format!(
             "Kestrel TUI — model={} mode={}. Type a prompt, /commands, or press F3 for Skills & Commands.",
             app.active_model,
-            app.permission_mode.as_str()
+            app.permission_mode.label()
         )));
         let runs_unasked = harness.policy.mode == PermissionMode::WorkspaceWrite;
         let note = crate::sandbox::missing_note(harness.policy.sandbox_mode);
@@ -1485,16 +1488,15 @@ impl TuiApp {
                 arguments,
             } => {
                 let short = format_tool_detail(&name, &arguments, &self.workspace);
-                if let Some(command) = CommandEntry::new(None, id, &name, &arguments) {
+                if let Some(command) = CommandEntry::new(None, id.clone(), &name, &arguments) {
                     // What the model said comes before what it did.
                     self.finish_streaming();
                     self.chat.push(ChatEntry::Command(command));
                 } else if let Some(action_line) =
                     format_inline_edit_action(&name, &arguments, &self.workspace)
                 {
-                    // Show edited files inline in chat so narrow terminals (<100 cols) see them too (`6d`).
                     self.finish_streaming();
-                    self.chat.push(ChatEntry::System(action_line));
+                    self.edits_asked.insert(id, action_line);
                 }
                 self.tools_log.push(ToolLogEntry {
                     name,
@@ -1513,6 +1515,11 @@ impl TuiApp {
                 duration_ms,
             } => {
                 self.command_ended(None, &id, is_error, duration_ms, &output);
+                // Show edited files inline in chat so narrow terminals (<100 cols) see them too (`6d`).
+                let edit = self.edits_asked.remove(&id);
+                if let Some(action_line) = edit.filter(|_| !is_error) {
+                    self.chat.push(ChatEntry::System(action_line));
+                }
                 let tag = if is_error {
                     format!("err {duration_ms}ms")
                 } else {
@@ -4726,7 +4733,7 @@ mod tests {
         assert!(text(120).contains("Controls"));
         let narrow = text(80);
         assert!(!narrow.contains("Controls") && !narrow.contains("Code Mode & Tools"));
-        assert!(narrow.contains("twice: Quit") && narrow.contains("workspace-write"));
+        assert!(narrow.contains("twice: Quit") && narrow.contains("mode=Auto"));
     }
 
     #[test]
@@ -4745,7 +4752,7 @@ mod tests {
             ("/diff", "changed no files"),
             ("/tokens", "Session usage"),
             ("/tasks", "no background tasks"),
-            ("/mode interactive", "from the next step on"),
+            ("/mode interactive", "mode is Manual from the next step on"),
         ] {
             app.insert_text(line);
             press(&mut app, &mut config, &[KeyCode::Enter]);
@@ -4765,20 +4772,33 @@ mod tests {
         let (mut app, _harness) = small_app(&dir);
         let config = HarnessConfig::default();
 
-        // 6d: File edits appear inline in chat and cleanly formatted in sidebar.
-        app.ingest_event(HarnessEvent::ToolCallRequested {
-            id: "c1".into(),
-            name: "edit_file".into(),
-            arguments: serde_json::json!({
-                "path": "src/lib.rs",
-                "old_string": "a\nb",
-                "new_string": "a\nb\nc"
-            }),
-        });
-        assert!(app
-            .chat
-            .iter()
-            .any(|e| e.text().contains("Edited src/lib.rs (+3 -2)")));
+        // 6d: File edits appear inline in chat and cleanly formatted in sidebar. Not before they are
+        // made: the user may still deny them.
+        let says_edited = |app: &TuiApp| {
+            let mut chat = app.chat.iter();
+            chat.any(|e| e.text().contains("Edited src/lib.rs (+3 -2)"))
+        };
+        for is_denied in [true, false] {
+            app.ingest_event(HarnessEvent::ToolCallRequested {
+                id: "c1".into(),
+                name: "edit_file".into(),
+                arguments: serde_json::json!({
+                    "path": "src/lib.rs",
+                    "old_string": "a\nb",
+                    "new_string": "a\nb\nc"
+                }),
+            });
+            assert!(!says_edited(&app));
+            app.ingest_event(HarnessEvent::ToolCallCompleted {
+                id: "c1".into(),
+                name: "edit_file".into(),
+                is_error: is_denied,
+                preview: String::new(),
+                output: String::new(),
+                duration_ms: 1,
+            });
+            assert_eq!(says_edited(&app), !is_denied);
+        }
         assert_eq!(app.tools_log.last().unwrap().detail, "src/lib.rs");
 
         // 6g: Mid-turn total_in_tokens update doesn't zero out the TurnFinished delta, and retries dedup.

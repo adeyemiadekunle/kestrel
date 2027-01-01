@@ -511,7 +511,7 @@ fn main() -> Result<()> {
     let stricter = earlier_mode.filter(|mode| mode.is_stricter_than(config.default_mode));
     let mode_note = stricter.filter(|_| cli.mode.is_none()).map(|mode| {
         cli.mode = Some(mode);
-        let mode = mode.as_str();
+        let mode = mode.label();
         format!("Using {mode} mode, as before in this session. Choose another one with --mode.")
     });
     let mode = cli.mode.unwrap_or(config.default_mode);
@@ -529,7 +529,7 @@ fn main() -> Result<()> {
             allow: false,
         }));
         if mode.asks_before_commands() {
-            let mode = mode.as_str();
+            let mode = mode.label();
             eprintln!("note: `serve` cannot ask for approval; actions that need it will be denied in {mode} mode");
         }
     }
@@ -1144,7 +1144,7 @@ fn cmd_doctor(workspace: &Path, config: &HarnessConfig) {
     } else {
         println!("Default Model: {}", config.default_model);
     }
-    println!("Default Mode:  {}", config.default_mode.as_str());
+    println!("Default Mode:  {}", config.default_mode.label());
     println!(
         "Sandbox:       {}",
         kestrel::sandbox::describe(config.sandbox_mode)
