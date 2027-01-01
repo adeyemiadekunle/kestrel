@@ -344,6 +344,112 @@ fn a_command_can_get_only_the_ports_of_this_computer() {
     assert!(asked[1].contains("with network access"), "{asked:?}");
 }
 
+#[cfg(unix)]
+#[test]
+fn kestrel_asks_about_a_background_command_that_had_no_network() {
+    if !sandboxed() {
+        return;
+    }
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let dir = TempDir::new().unwrap();
+    // It goes on once it has reached the other side.
+    let script = format!(
+        "exec 3<>/dev/tcp/127.0.0.1/{port} || {{ echo 'getaddrinfo ENOTFOUND x'; exit 1; }}\n\
+         echo reached; sleep 30\n"
+    );
+    std::fs::write(dir.path().join("serve.sh"), script).unwrap();
+    let run = |h: &AgentHarness, tool: &str, args: Value| h.execute_tool(tool, args).content;
+    let start = |h: &AgentHarness| run(h, "task_start", json!({ "command": "bash serve.sh" }));
+
+    let yes = Answers::new(ApprovalDecision::AllowOnce);
+    let h = harness(dir.path(), PermissionMode::WorkspaceWrite, yes.clone());
+    let out = start(&h);
+    assert!(
+        out.contains("started again") && out.contains("\"running\""),
+        "{out}"
+    );
+    assert_eq!(yes.asked(), 1);
+    assert!(yes.1.lock().unwrap()[0].contains("with network access"));
+    assert_eq!(h.tasks.running_count(), 1);
+    h.tasks.stop_all();
+
+    // No stays no, and the model is not told to ask for it.
+    let no = Answers::new(ApprovalDecision::Deny);
+    let h = harness(dir.path(), PermissionMode::WorkspaceWrite, no.clone());
+    for _ in 0..2 {
+        let out = start(&h);
+        assert!(
+            out.contains("does not want") && out.contains("\"completed\""),
+            "{out}"
+        );
+        assert_eq!(no.asked(), 1);
+    }
+    let id = h.tasks.list()[0].id.clone();
+    let out = run(&h, "task_output", json!({ "id": id }));
+    assert!(
+        out.contains("ENOTFOUND") && !out.contains("network: true"),
+        "{out}"
+    );
+
+    // Without anyone to ask, the model is told.
+    let nobody = Arc::new(kestrel::policy::AutoApprovalHandler { allow: false });
+    let h = harness(dir.path(), PermissionMode::WorkspaceWrite, nobody);
+    assert!(start(&h).contains("`network: true`"));
+    let id = h.tasks.list()[0].id.clone();
+    assert!(run(&h, "task_output", json!({ "id": id })).contains("`network: true`"));
+
+    // A command that works is not asked about.
+    let h = harness(dir.path(), PermissionMode::WorkspaceWrite, yes.clone());
+    run(&h, "task_start", json!({ "command": "echo fine" }));
+    assert_eq!(yes.asked(), 1);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_server_in_the_background_can_get_its_port() {
+    if !sandboxed() {
+        return;
+    }
+    let dir = TempDir::new().unwrap();
+    // As a watcher does, it goes on without its port.
+    let command = "perl -MIO::Socket::INET -e '$| = 1; my $s = IO::Socket::INET->new(Listen => 1, \
+                   LocalAddr => \"127.0.0.1\"); print $s ? \"open\\n\" : \"listen: $!\\n\"; sleep 30'";
+    let yes = Answers::new(ApprovalDecision::AllowOnce);
+    let h = harness(dir.path(), PermissionMode::WorkspaceWrite, yes.clone());
+    let out = h
+        .execute_tool("task_start", json!({ "command": command }))
+        .content;
+    assert!(out.contains("ports on this computer"), "{out}");
+    assert!(yes.1.lock().unwrap()[0].contains("ports on this computer"));
+    assert_eq!((yes.asked(), h.tasks.running_count()), (1, 1));
+    let running = h
+        .tasks
+        .list()
+        .into_iter()
+        .find(|task| task.state.as_str() == "running");
+    let (_, text) = h.tasks.output(&running.unwrap().id, 10).unwrap();
+    assert!(text.contains("open"), "{text}");
+    h.tasks.stop_all();
+}
+
+#[test]
+fn a_required_hook_with_a_wrong_matcher_lets_nothing_through() {
+    use kestrel::hooks::{HookConfig, HookEvent};
+    let dir = TempDir::new().unwrap();
+    let nobody = Arc::new(kestrel::policy::AutoApprovalHandler { allow: false });
+    for required in [true, false] {
+        let mut h = harness(dir.path(), PermissionMode::WorkspaceWrite, nobody.clone());
+        let mut hook = HookConfig::new(HookEvent::PreToolUse, "exit 2");
+        hook.matcher = Some("bash(".into());
+        hook.required = required;
+        h.set_hooks(vec![hook]);
+        let out = h.execute_tool("list_dir", json!({ "path": "." }));
+        assert_eq!(out.is_error, required, "{}", out.content);
+        assert_eq!(out.content.contains("not a valid pattern"), required);
+    }
+}
+
 #[test]
 fn the_network_does_not_open_the_rest_of_the_sandbox() {
     if !sandboxed() {

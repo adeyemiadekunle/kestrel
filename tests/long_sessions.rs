@@ -319,7 +319,7 @@ fn the_model_hears_when_a_background_task_ends() {
             0 => calls("task_start", json!({ "command": "exit 4" })),
             1 => calls("bash", json!({ "command": "sleep 1" })),
             2 => says("It failed."),
-            3 => calls("task_start", json!({ "command": "sleep 1; echo built" })),
+            3 => calls("task_start", json!({ "command": "sleep 4; echo built" })),
             _ => says("Later."),
         },
         9,

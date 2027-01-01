@@ -90,7 +90,7 @@ impl CommandRule {
     /// For restrictions: any part of the command counts.
     fn restricts(&self, command: &str) -> bool {
         let separators = [
-            ';', '&', '|', '(', ')', '{', '}', '`', '$', '\n', '\r', '"', '\'',
+            ';', '&', '|', '(', ')', '{', '}', '`', '$', '\n', '\r', '"', '\'', '<', '>',
         ];
         self.covers(command)
             || command
@@ -102,6 +102,11 @@ impl CommandRule {
 fn one_spaced(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
+
+/// Words of the shell that a command can follow.
+const SHELL_WORDS: &[&str] = &[
+    "!", "do", "elif", "else", "eval", "if", "then", "until", "while",
+];
 
 /// Programs that start the program named after them.
 const STARTERS: &[&str] = &[
@@ -157,7 +162,10 @@ fn forms_of(part: &str) -> Vec<String> {
             forms.push(program.into());
         }
     }
-    let words: Vec<&str> = part.split_whitespace().collect();
+    let words = part.split_whitespace();
+    let words: Vec<&str> = words
+        .skip_while(|word| SHELL_WORDS.contains(word))
+        .collect();
     let mut forms = Vec::new();
     add(&words, &mut forms, 0);
     forms
@@ -217,6 +225,13 @@ mod tests {
             "sudo -u me env -i A=b git push",
             "true && nice -n 5 git push -f",
             "sh -c 'git push'",
+            "for b in a b; do git push origin $b; done",
+            "if true; then git push; else git push -f; fi",
+            "if ! git push; then echo no; fi",
+            "while ! /usr/bin/git push; do sleep 1; done",
+            "eval git push",
+            "git push>log.txt",
+            "git push 2>&1 | tail",
         ] {
             assert!(push.restricts(command), "{command}");
         }
@@ -224,6 +239,7 @@ mod tests {
             "git status",
             "git log push",
             "echo push",
+            "echo if git push",
             "timeout 60 git pull",
         ] {
             assert!(!push.restricts(command), "{command}");

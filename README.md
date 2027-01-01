@@ -344,7 +344,7 @@ Choose one with `--mode`, `/mode` or `default_mode` in the settings. `auto` is a
 
 On macOS, on Windows, and on Linux with `bubblewrap` installed, commands and language servers run in a sandbox: they can change files only in the project and in temporary folders, and have no network unless you allow it. [Windows cannot fully keep the last part](#the-sandbox-on-windows). If you start Kestrel in a subfolder or a linked worktree of a Git repository, they can also commit to it, but not change its settings and hooks. They can read most of your files, but not the keys in `~/.ssh`, `~/.aws`, `~/.azure`, `~/.config/gcloud`, `~/.kube`, `~/.gnupg` and the macOS Keychain, except for programs such as `git` and `aws` that you allow to use the network. `kestrel doctor` shows whether yours works. In WSL, commands in the sandbox cannot start programs of Windows, such as `cmd.exe` or the Git Credential Manager, unless you allow it. Commands do not get Kestrel's API keys, and neither do they get `GH_TOKEN` and `GITHUB_TOKEN`, except for `gh` when you allow it to use the network. Without a sandbox, sign in with `gh auth login` instead. Every tool call is logged in `.kestrel/audit.jsonl`.
 
-When a command needs the network, such as `npm install`, Kestrel asks you. It also asks if a command failed without one, and then runs it again. On macOS, it asks separately about a command that only opens a port on this computer. Without anyone to ask, as with `kestrel run` in a script, it is refused. You can decide in advance about individual commands:
+When a command needs the network, such as `npm install`, Kestrel asks you. It also asks if a command failed without one, and then runs it again, also in the background. On macOS, it asks separately about a command that only opens a port on this computer. Without anyone to ask, as with `kestrel run` in a script, it is refused. You can decide in advance about individual commands:
 
 ```bash
 kestrel rules add "npm install *" --network   # always with network, in this project
@@ -577,7 +577,7 @@ A hook is a command in your settings that Kestrel runs at a certain moment:
 ```toml
 [[hooks]]
 event = "PostToolUse"
-matcher = "edit_file|write_file"      # only for these tools
+matcher = "edit_file|write_file"      # only for these tools, or a regular expression
 command = "./scripts/format.sh"
 timeout_secs = 30                     # 15 without this, and at most 120
 ```
@@ -601,7 +601,9 @@ The command gets JSON as its input, with the `event`, the `workspace`, the `sess
 
 - **Code 0** lets everything go on. It can print `{"additionalContext": "…"}` to add something, or `{"updatedInput": {…}}` to change the `args`.
 - **Code 2** refuses it. The model sees what the hook wrote to its error output.
-- Any other code is a mistake of the hook. Kestrel tells you, and goes on. With `required = true`, it refuses instead.
+- Any other code is a mistake of the hook. Kestrel tells you, and goes on. With `required = true`, it refuses instead, also if the `matcher` is not a valid pattern.
+
+Commands run with `bash`, and in the background with `task_start`, so a hook that guards commands needs `matcher = "bash|task_start"`.
 
 For `PermissionRequest`, print `{"decision": "allow"}`, or `{"decision": "deny", "reason": "…"}`. If the hook prints neither, Kestrel asks you. This one allows commands that only run tests:
 

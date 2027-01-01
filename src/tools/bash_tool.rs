@@ -169,7 +169,7 @@ fn lacked_network(output: &str) -> bool {
 
 /// Whether a command seems to have failed because it could not open a port, for which it needs the
 /// network too.
-fn lacked_port(output: &str) -> bool {
+pub(crate) fn lacked_port(output: &str) -> bool {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
         Regex::new(
@@ -200,7 +200,7 @@ fn wants_network(command: &str) -> bool {
 
 /// Whether running all of a command a second time does no more than running it once. Of `git commit
 /// && git push`, only the second part may run again, which the model can do.
-fn can_repeat(command: &str) -> bool {
+pub(crate) fn can_repeat(command: &str) -> bool {
     static RE: OnceLock<[Regex; 2]> = OnceLock::new();
     let [several, lasting] = RE.get_or_init(|| {
         [
@@ -214,15 +214,14 @@ fn can_repeat(command: &str) -> bool {
 }
 
 /// What a command that failed seems to have needed from the network, and did not have.
-fn lacked(command: &str, run: &ProcessOutcome, localhost: bool) -> Option<Need> {
-    if run.stopped || run.success() && !hides_failure(command) {
+pub(crate) fn lacked(command: &str, output: &str, success: bool, localhost: bool) -> Option<Need> {
+    if success && !hides_failure(command) {
         return None;
     }
-    let output = format!("{}\n{}", run.stdout, run.stderr);
-    if cfg!(target_os = "macos") && !localhost && lacked_port(&output) {
+    if cfg!(target_os = "macos") && !localhost && lacked_port(output) {
         return Some(Need::Ports);
     }
-    let is_network = lacked_network(&output) || wants_network(command) && !run.success();
+    let is_network = lacked_network(output) || wants_network(command) && !success;
     is_network.then_some(Need::Network)
 }
 
@@ -274,7 +273,7 @@ fn run(
                 let partial_out = strip_ansi_escapes(&running.stdout_so_far);
                 let partial_err = strip_ansi_escapes(&running.stderr_so_far);
                 let hook = ctx.gate.when_task_ends(&ctx.policy.canonical_root);
-                let adopted = ctx.tasks.adopt_running(&ctx.policy, cmd, running, hook);
+                let adopted = ctx.tasks.adopt_running(policy, cmd, network, running, hook);
                 let changes =
                     before.and_then(|b| ctx.checkpoints.mark_changed_since(b, &ctx.policy));
                 if changes.is_none() {
@@ -395,10 +394,12 @@ impl Tool for BashTool {
                 Ok(run) => run,
                 Err(output) => return *output,
             };
-            if network || !is_enforced(policy.sandbox_mode) || !can_repeat(cmd) {
+            if network || run.stopped || !is_enforced(policy.sandbox_mode) || !can_repeat(cmd) {
                 break run;
             }
-            let Some(need) = lacked(cmd, &run, policy.sandbox_extra.localhost) else {
+            let output = format!("{}\n{}", run.stdout, run.stderr);
+            let localhost = policy.sandbox_extra.localhost;
+            let Some(need) = lacked(cmd, &output, run.success(), localhost) else {
                 break run;
             };
             // What it changed already, it could change twice.

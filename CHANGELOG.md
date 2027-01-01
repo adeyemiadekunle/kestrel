@@ -14,6 +14,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Commands that fail without a network**: Kestrel itself asks whether to run them again with one. Before, this depended on the model, which sometimes gave up instead. If you say no, it does not ask again for that command in the session. A command that changed files, or does something that must not happen twice, such as `git commit -m x && git push`, is still left to the model.
 - **Commands that open a port, on a Mac**: Kestrel asks whether that one command may use the ports of this computer, without the internet. `sandbox_localhost = true` still allows it for all commands.
 - **A saved rule with network access** now gives a command the network from the start. Before, it only saved the question, and the command still failed if the model did not ask for the network.
+- **Background commands that fail without a network or a port**: Kestrel asks about them too, if they fail within the first seconds, and starts them again. If one fails later, the model is told why.
+
+### Fixed
+- **Your own tools**: what the model gives a tool can no longer become a part of the command around it, such as with one argument that names another, or inside of `"{{quotes}}"`. In `http_url`, arguments cannot lead to another address.
+- **Rules that forbid a command, or ask about it** now also find it in loops and conditions, such as `for … do git push`, after `eval`, and before `>`.
+- **Hooks with a `matcher` that is not a valid pattern**: Kestrel tells you. With `required = true`, nothing runs until it is corrected. Before, such a hook never ran, without a word.
+- **File rules for `task_start`** also look at the folder that the command runs in.
 
 ## [0.14.0] - 2027-01-01
 

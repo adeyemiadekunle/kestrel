@@ -1,4 +1,5 @@
-use crate::policy::WorkspacePolicy;
+use crate::policy::{Need, WorkspacePolicy};
+use crate::tools::bash_tool::{lacked, lacked_port};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
@@ -57,6 +58,8 @@ struct ManagedTask {
     /// Until it has ended. Its number may belong to another program later.
     group: Mutex<Option<crate::process::GroupRegistration>>,
     roots: Vec<PathBuf>,
+    /// Without one, the sandbox kept it from the network. It may still have had ports.
+    access: TaskAccess,
     state: Mutex<(BackgroundTaskState, Option<i32>, Option<u64>)>,
     ring: Arc<Mutex<VecDeque<String>>>,
     /// The model knows that it has ended.
@@ -66,6 +69,22 @@ struct ManagedTask {
     /// The command has ended, but not everything it started.
     #[cfg(unix)]
     left_running: std::sync::atomic::AtomicBool,
+}
+
+/// What the sandbox let a background command use.
+#[derive(Clone, Copy)]
+struct TaskAccess {
+    network: bool,
+    ports: bool,
+}
+
+impl TaskAccess {
+    fn of(policy: &WorkspacePolicy, network: bool) -> Self {
+        Self {
+            network: network || !crate::sandbox::is_enforced(policy.sandbox_mode),
+            ports: policy.sandbox_extra.localhost,
+        }
+    }
 }
 
 impl ManagedTask {
@@ -313,14 +332,27 @@ impl BackgroundTaskManager {
         if trimmed.is_empty() {
             bail!("background task command cannot be empty");
         }
-        policy.check_command(trimmed, network)?;
-
         let cwd = match working_dir {
             Some(wd) => policy.resolve_workspace_path(wd)?,
             None => policy.canonical_root.clone(),
         };
+        policy.check_command_in(trimmed, &cwd, network)?;
+        self.launch(policy, trimmed, label, &cwd, network, hook)
+    }
 
-        let mut cmd = policy.shell(trimmed, &cwd, network)?;
+    /// Starts a command that may run, without asking about it.
+    pub(crate) fn launch(
+        &self,
+        policy: &WorkspacePolicy,
+        command: &str,
+        label: Option<&str>,
+        cwd: &Path,
+        network: bool,
+        hook: Option<OnEnd>,
+    ) -> Result<TaskSummary> {
+        let trimmed = command.trim();
+
+        let mut cmd = policy.shell(trimmed, cwd, network)?;
         cmd.stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -358,6 +390,7 @@ impl BackgroundTaskManager {
             label: label.map(ToString::to_string),
             command: trimmed.to_string(),
             roots: policy.roots().map(Path::to_path_buf).collect(),
+            access: TaskAccess::of(policy, network),
             pid,
             log_path,
             started_at: now,
@@ -382,6 +415,7 @@ impl BackgroundTaskManager {
         &self,
         policy: &WorkspacePolicy,
         command: &str,
+        network: bool,
         mut running: crate::process::RunningProcess,
         hook: Option<OnEnd>,
     ) -> Result<TaskSummary> {
@@ -431,6 +465,7 @@ impl BackgroundTaskManager {
             label: Some("promoted from bash timeout".into()),
             command: command.trim().to_string(),
             roots: policy.roots().map(Path::to_path_buf).collect(),
+            access: TaskAccess::of(policy, network),
             pid,
             log_path,
             started_at: now,
@@ -548,6 +583,45 @@ impl BackgroundTaskManager {
         self.told(&summary);
         let text = task.tail(tail_lines);
         Ok((summary, text))
+    }
+
+    /// What a command that failed, or could not open a port, seems to have needed and did not have.
+    pub(crate) fn lacked(&self, id: &str) -> Option<Need> {
+        let task = self.tasks.lock().unwrap().get(id.trim()).cloned()?;
+        if task.access.network {
+            return None;
+        }
+        let (state, exit_code, _) = task.poll_state();
+        let output = task.tail(RING_CAP);
+        let ended = state == BackgroundTaskState::Completed;
+        // One that goes on can say so too, such as a server that is started again at each change.
+        if state == BackgroundTaskState::Stopped || !ended && !lacked_port(&output) {
+            return None;
+        }
+        let success = ended && exit_code == Some(0);
+        lacked(&task.command, &output, success, task.access.ports)
+    }
+
+    /// Waits a moment for a command that has just started to fail for want of a network.
+    pub(crate) fn lacked_at_start(&self, id: &str) -> Option<Need> {
+        const LONGEST: Duration = Duration::from_secs(3);
+        let start = Instant::now();
+        loop {
+            let task = self.tasks.lock().unwrap().get(id).cloned()?;
+            if task.access.network || crate::turn::stopped() {
+                return None;
+            }
+            let ended = task.poll_state().0 != BackgroundTaskState::Running;
+            if ended {
+                // What it wrote last may still be on its way.
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            let lacked = self.lacked(id);
+            if lacked.is_some() || ended || start.elapsed() > LONGEST {
+                return lacked;
+            }
+            crate::turn::sleep(Duration::from_millis(100));
+        }
     }
 
     /// The last lines for the user. The model still does not know of them.
@@ -714,7 +788,7 @@ mod adopted_output {
             _ => panic!("it ended"),
         };
         let id = tasks
-            .adopt_running(&policy, script, running, None)
+            .adopt_running(&policy, script, false, running, None)
             .unwrap()
             .id;
         let begun = std::time::Instant::now();
