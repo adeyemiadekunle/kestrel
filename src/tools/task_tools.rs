@@ -32,7 +32,7 @@ impl Tool for TaskStartTool {
         };
         let label = args.get("label").and_then(|v| v.as_str());
         let working_dir = args.get("working_dir").and_then(|v| v.as_str());
-        let network = args["network"] == true;
+        let network = args["network"] == true || ctx.policy.has_network_rule(command);
         match ctx.tasks.start_for(
             &ctx.policy,
             command,

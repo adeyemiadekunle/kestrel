@@ -116,7 +116,7 @@ impl WebFetchTool {
             // A page can lead on to another website, so each step is checked.
             refuse_credentials(ctx, &url)?;
             let host = host_and_port(&url)?;
-            let allowed = ctx.policy.check_website(&host.0, &url);
+            let allowed = ctx.policy.check_page(&host.0, &url);
             allowed.map_err(|e| e.to_string())?;
             // Asked for once, as the name could lead to another address the next time.
             let addresses = if self.allow_private {

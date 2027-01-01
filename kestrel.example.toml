@@ -37,6 +37,9 @@ max_steps = 80
 # web_search = "brave"
 # Websites to open without asking. "*" stands for all of them.
 # web_hosts = ["docs.rs", "*.python.org"]
+# Kestrel also reads well-known websites about programming without asking, such as docs.rs, GitHub,
+# npm and MDN (default true).
+# known_websites = false
 # Let the model try web apps in a browser (default true): files of the project, and servers on this
 # computer once you allow "localhost". Other websites need `web = true` as well.
 # browser = false
