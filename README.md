@@ -330,7 +330,7 @@ kestrel auth use chatgpt        # uses what you signed in to before, without its
 kestrel auth logout anthropic
 ```
 
-Keys are saved in the macOS Keychain, Windows Credential Manager or Linux Secret Service. If there is none, they go into an unencrypted file that only your user account can read. A key in an environment variable is used first, and so is one in the `.env` of a project that you trust. In other projects, a key in `.env` is only used when you have none of your own.
+Keys are saved in the macOS Keychain, Windows Credential Manager or Linux Secret Service. If there is none, they go into an unencrypted file that only your user account can read. On a Mac, all keys are in one entry of the Keychain, so macOS asks for them together. A key in an environment variable is used first, and so is one in the `.env` of a project that you trust. In other projects, a key in `.env` is only used when you have none of your own.
 
 ## What Kestrel may do
 
