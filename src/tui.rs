@@ -1,6 +1,7 @@
 use crate::agent::{AgentHarness, EventSink, HarnessEvent};
 use crate::config::{CatalogItem, HarnessConfig};
 use crate::credentials::{account, clean_key};
+use crate::input;
 use crate::llm::capabilities::ProviderKind;
 use crate::llm::types::ContentPart;
 use crate::llm::{check_api_key, effective_base_url, is_key_missing, KeyCheck, LlmClient};
@@ -14,7 +15,7 @@ use crate::theme::Theme;
 use crate::turn::TurnControl;
 use anyhow::Result;
 use crossterm::event::{
-    self, DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, EnableBracketedPaste,
+    DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, EnableBracketedPaste,
     EnableFocusChange, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers,
     MouseEventKind,
 };
@@ -28,7 +29,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph, Wrap};
 use ratatui::{Frame, Terminal};
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -326,7 +327,7 @@ const COMMANDS: &[(&str, &str)] = &[
         "Choose the model; `/model <model> --default` keeps it",
     ),
     ("/models", "List, add or remove models"),
-    ("/mode", "read-only, interactive or workspace-write"),
+    ("/mode", "manual, accept-edits or auto"),
     ("/diff", "Show what the last turn changed"),
     (
         "/copy",
@@ -497,6 +498,8 @@ pub struct TuiApp {
     pub streaming_text: String,
     pub streaming_thinking: String,
     pub tools_log: Vec<ToolLogEntry>,
+    /// What to say about each edit once it is made, by the id of its call.
+    edits_asked: BTreeMap<String, String>,
     pub scroll_from_bottom: u16,
     /// Top row pinned when the user scrolled up during streaming so text never drifts (`6e`).
     scroll_anchor: std::cell::Cell<Option<usize>>,
@@ -523,6 +526,9 @@ pub struct TuiApp {
     pub model_filter: String,
     pub model_picker_idx: usize,
     pub catalog: Vec<CatalogItem>,
+    /// The list was opened, so the providers are asked for their models.
+    wants_models: bool,
+    models_seen: usize,
     /// Interactive searchable session picker opened by bare `/resume` (`6i`).
     pub show_session_picker: bool,
     pub session_filter: String,
@@ -622,8 +628,12 @@ impl TuiApp {
     /// Whether the user is in the middle of typing. An approval question that appears then must not
     /// take the next letter for an answer.
     fn is_typing(&self) -> bool {
+        !self.input.is_empty() && self.typed_just_now()
+    }
+
+    fn typed_just_now(&self) -> bool {
         let pause = Duration::from_secs(1);
-        !self.input.is_empty() && self.last_typed.is_some_and(|at| at.elapsed() < pause)
+        self.last_typed.is_some_and(|at| at.elapsed() < pause)
     }
 
     /// Gives a message to the running turn, or keeps it for the next one if this one is over.
@@ -1084,6 +1094,7 @@ impl TuiApp {
             streaming_thinking: String::new(),
             show_commands: false,
             tools_log: Vec::new(),
+            edits_asked: BTreeMap::new(),
             scroll_from_bottom: 0,
             scroll_anchor: std::cell::Cell::new(None),
             turn_start_in_tokens: harness.session.total_usage.input_tokens,
@@ -1104,7 +1115,9 @@ impl TuiApp {
             show_model_picker: false,
             model_filter: String::new(),
             model_picker_idx: 0,
-            catalog: config.all_models(),
+            catalog: crate::llm::offered::models(config),
+            wants_models: false,
+            models_seen: 0,
             show_session_picker: false,
             session_filter: String::new(),
             session_picker_idx: 0,
@@ -1146,7 +1159,7 @@ impl TuiApp {
         app.chat.push(ChatEntry::System(format!(
             "Kestrel TUI — model={} mode={}. Type a prompt, /commands, or press F3 for Skills & Commands.",
             app.active_model,
-            app.permission_mode.as_str()
+            app.permission_mode.label()
         )));
         let runs_unasked = harness.policy.mode == PermissionMode::WorkspaceWrite;
         let note = crate::sandbox::missing_note(harness.policy.sandbox_mode);
@@ -1249,6 +1262,7 @@ impl TuiApp {
         self.session_id = harness.session.id.clone();
         self.total_in_tokens = harness.session.total_usage.input_tokens;
         self.total_out_tokens = harness.session.total_usage.output_tokens;
+        self.total_cached_tokens = harness.session.total_usage.cached_tokens;
         self.total_cost_usd = harness.session.total_cost_usd;
         self.show_earlier(&harness.session);
         self.read_older();
@@ -1332,13 +1346,8 @@ impl TuiApp {
     /// Opens the model picker sorted with usable/configured models first, clearing stale filter
     /// text and pre-selecting the currently active model (`6j`).
     pub fn open_model_picker(&mut self, config: &HarnessConfig) {
-        let mut models = config.all_models();
-        models.sort_by_key(|m| {
-            let ready = !is_key_missing(&m.spec, &Default::default());
-            let active = m.spec == self.active_model;
-            (!active, !ready)
-        });
-        self.catalog = models;
+        self.list_models(config);
+        self.wants_models = true;
         self.model_filter.clear();
         self.model_picker_idx = self
             .catalog
@@ -1347,6 +1356,36 @@ impl TuiApp {
             .unwrap_or(0);
         self.list_offset.set(0);
         self.show_model_picker = true;
+    }
+
+    /// Lists what the user can choose now, with the model in use first.
+    fn list_models(&mut self, config: &HarnessConfig) {
+        self.models_seen = crate::llm::offered::changes();
+        self.catalog = crate::llm::offered::models(config);
+        self.catalog.sort_by_key(|m| m.spec != self.active_model);
+    }
+
+    /// Asks the providers for their models, and shows the answers in the open list. Returns whether
+    /// it changed.
+    fn update_models(&mut self, config: &HarnessConfig) -> bool {
+        if !self.show_model_picker {
+            return false;
+        }
+        if std::mem::take(&mut self.wants_models) {
+            crate::llm::offered::refresh(|| ());
+        }
+        if self.models_seen == crate::llm::offered::changes() {
+            return false;
+        }
+        let chosen = self.filtered_models().get(self.model_picker_idx).cloned();
+        let chosen = chosen.map(|m| m.spec.clone());
+        self.list_models(config);
+        let place = self.filtered_models().into_iter();
+        let place = place
+            .map(|m| &m.spec)
+            .position(|s| Some(s) == chosen.as_ref());
+        self.model_picker_idx = place.unwrap_or(0);
+        true
     }
 
     pub fn open_session_picker(&mut self, workspace: &Path) {
@@ -1449,16 +1488,15 @@ impl TuiApp {
                 arguments,
             } => {
                 let short = format_tool_detail(&name, &arguments, &self.workspace);
-                if let Some(command) = CommandEntry::new(None, id, &name, &arguments) {
+                if let Some(command) = CommandEntry::new(None, id.clone(), &name, &arguments) {
                     // What the model said comes before what it did.
                     self.finish_streaming();
                     self.chat.push(ChatEntry::Command(command));
                 } else if let Some(action_line) =
                     format_inline_edit_action(&name, &arguments, &self.workspace)
                 {
-                    // Show edited files inline in chat so narrow terminals (<100 cols) see them too (`6d`).
                     self.finish_streaming();
-                    self.chat.push(ChatEntry::System(action_line));
+                    self.edits_asked.insert(id, action_line);
                 }
                 self.tools_log.push(ToolLogEntry {
                     name,
@@ -1477,6 +1515,11 @@ impl TuiApp {
                 duration_ms,
             } => {
                 self.command_ended(None, &id, is_error, duration_ms, &output);
+                // Show edited files inline in chat so narrow terminals (<100 cols) see them too (`6d`).
+                let edit = self.edits_asked.remove(&id);
+                if let Some(action_line) = edit.filter(|_| !is_error) {
+                    self.chat.push(ChatEntry::System(action_line));
+                }
                 let tag = if is_error {
                     format!("err {duration_ms}ms")
                 } else {
@@ -1569,7 +1612,9 @@ impl TuiApp {
                 self.status_message =
                     format!("Done ({steps} step(s), +{added_in} in / +{added_out} out tokens)");
             }
-            HarnessEvent::Subagent { id, role, event } => match *event {
+            HarnessEvent::Subagent {
+                id, role, event, ..
+            } => match *event {
                 HarnessEvent::ToolCallRequested {
                     id: call_id,
                     name,
@@ -1876,24 +1921,15 @@ impl TuiApp {
             .max_cost_usd
             .map(|limit| format!(" of {}", crate::config::usd(limit)));
         let limit = limit.unwrap_or_default();
-        let used = if is_narrow {
-            format!("  ${:.4}{limit}", self.total_cost_usd)
-        } else {
-            let cached = match cached {
-                0 => String::new(),
-                share => format!(", {share}% cached"),
-            };
-            format!(
-                "  |  tok:{}in/{}out (${:.4}{limit}{cached})",
-                self.total_in_tokens, self.total_out_tokens, self.total_cost_usd
-            )
+        let used = format!("${:.4}{limit}", self.total_cost_usd);
+        let cached = match cached {
+            0 => String::new(),
+            share => format!(", {share}% cached"),
         };
-        let model_display = if is_narrow {
-            let max_w = usize::from(f.area().width / 3).clamp(10, 26);
-            status::fit(&self.active_model, max_w)
-        } else {
-            self.active_model.clone()
-        };
+        let all_used = format!(
+            "tok:{}in/{}out ({used}{cached})",
+            self.total_in_tokens, self.total_out_tokens
+        );
         let mut header_spans = vec![
             Span::styled(
                 if is_narrow {
@@ -1919,20 +1955,36 @@ impl TuiApp {
         if let Some(ctx) = ctx_span {
             header_spans.push(ctx);
         }
+        // What does not fit would be cut off at the end, so less is said in less room.
+        let mode = self.permission_mode.label();
+        let taken: usize = header_spans.iter().map(Span::width).sum();
+        let room = usize::from(f.area().width.saturating_sub(2)).saturating_sub(taken);
+        let model = self.active_model.as_str();
+        let short = model.rsplit('/').next().unwrap_or(model);
+        let gaps = |gap: &str| 2 + mode.len() + 2 * gap.len();
+        let (model, gap, used) = [
+            (model, "  |  ", &all_used),
+            (model, "  |  ", &used),
+            (short, "  |  ", &used),
+        ]
+        .into_iter()
+        .find(|(model, gap, used)| model.len() + gaps(gap) + used.len() <= room)
+        .unwrap_or((short, "  ", &used));
+        let model_room = room.saturating_sub(gaps(gap) + used.len()).max(10);
         header_spans.extend([
             Span::raw("  "),
             Span::styled(
-                model_display,
+                match model.len() <= model_room {
+                    true => model.to_string(),
+                    false => status::fit(model, model_room),
+                },
                 Style::default()
                     .fg(Color::Yellow)
                     .add_modifier(Modifier::BOLD),
             ),
-            Span::raw(if is_narrow { " " } else { "  |  " }),
-            Span::styled(
-                self.permission_mode.label(),
-                Style::default().fg(Color::Magenta),
-            ),
-            Span::raw(used),
+            Span::raw(gap),
+            Span::styled(mode, Style::default().fg(Color::Magenta)),
+            Span::raw(format!("{gap}{used}")),
         ]);
         let header_line = Line::from(header_spans);
         let header = Paragraph::new(header_line).block(
@@ -2119,14 +2171,13 @@ impl TuiApp {
 
             let filtered = self.filtered_models();
             let modal_inner_w = usize::from(modal_chunks[1].width.saturating_sub(2)).max(24);
-            let label_w = (modal_inner_w * 42 / 100).clamp(16, 40);
+            let label_w = (modal_inner_w * 55 / 100).clamp(16, 46);
             let family_w = (modal_inner_w * 16 / 100).clamp(8, 14);
             let list_items: Vec<ListItem> = filtered
                 .iter()
                 .enumerate()
                 .map(|(i, item)| {
                     let is_active = item.spec == self.active_model;
-                    let ready = !is_key_missing(&item.spec, &Default::default());
                     let label = match &item.alias {
                         Some(a) => format!("{a} -> {}", item.spec),
                         None => item.spec.clone(),
@@ -2138,7 +2189,6 @@ impl TuiApp {
                         (false, true) => " ★",
                         (false, false) => "  ",
                     };
-                    let tag = if ready { "[ready]" } else { "[no key]" };
                     let style = if selected {
                         Style::default()
                             .fg(Color::Black)
@@ -2148,16 +2198,13 @@ impl TuiApp {
                         Style::default()
                             .fg(Color::Yellow)
                             .add_modifier(Modifier::BOLD)
-                    } else if !ready {
-                        Style::default().fg(Color::DarkGray)
                     } else {
                         Style::default()
                     };
                     ListItem::new(Line::from(Span::styled(
                         format!(
-                            "{prefix} {:<label_w$} {:<8} {:<family_w$} {}",
+                            "{prefix} {:<label_w$} {:<family_w$} {}",
                             status::fit(&label, label_w),
-                            tag,
                             status::fit(&item.family, family_w),
                             item.notes
                         ),
@@ -2168,7 +2215,8 @@ impl TuiApp {
             let list_title = if filtered.is_empty() && self.model_filter.contains('/') {
                 format!(" Press Enter to use custom `{}` ", self.model_filter.trim())
             } else {
-                format!(" {} model(s) — ★ active ", filtered.len())
+                let count = filtered.len();
+                format!(" {count} models you can use. For others: /login <provider> ")
             };
             let list_widget = List::new(list_items)
                 .block(Block::default().borders(Borders::ALL).title(list_title));
@@ -2524,10 +2572,14 @@ fn take_terminal() -> Result<()> {
         EnableFocusChange,
         EnableMouseCapture
     )?;
+    #[cfg(windows)]
+    input::start()?;
     Ok(())
 }
 
 fn restore_terminal() {
+    #[cfg(windows)]
+    input::stop();
     let _ = disable_raw_mode();
     let _ = execute!(
         io::stdout(),
@@ -2745,6 +2797,7 @@ fn run_tui_loop(
         poll_key_check(&mut app, &mut harness_slot);
         changed |= is_checking || app.poll_files() || app.poll_tasks();
         changed |= app.poll_older();
+        changed |= app.update_models(config);
         // A running turn shows how long it takes. Otherwise the screen stays as it is.
         if changed || app.busy && drawn.elapsed() > Duration::from_millis(200) {
             if app.busy {
@@ -2780,11 +2833,12 @@ fn run_tui_loop(
             continue;
         }
 
-        let is_waiting = app.busy || is_checking || app.files.reading.is_some();
+        let is_waiting =
+            app.busy || app.show_model_picker || is_checking || app.files.reading.is_some();
         let wait = if is_waiting { 33 } else { 1000 };
-        if event::poll(Duration::from_millis(wait))? {
+        if input::poll(Duration::from_millis(wait))? {
             changed = true;
-            let event = event::read()?;
+            let event = input::read()?;
             match &event {
                 Event::FocusGained => crate::notify::focus(true),
                 Event::FocusLost => crate::notify::focus(false),
@@ -2958,6 +3012,17 @@ fn handle_key_prompt(app: &mut TuiApp, key: KeyEvent, harness_slot: &mut Option<
     }
 }
 
+/// Windows reports AltGr as Ctrl with Alt, also for `@`, `\`, `{` and others that many keyboards only
+/// have there. No shortcut here uses such a character, so it was typed.
+fn without_alt_gr(mut key: KeyEvent) -> KeyEvent {
+    let alt_gr = KeyModifiers::CONTROL | KeyModifiers::ALT;
+    let is_text = |c: char| !c.is_control() && !c.is_ascii_alphanumeric() && c != ' ';
+    if key.modifiers.contains(alt_gr) && matches!(key.code, KeyCode::Char(c) if is_text(c)) {
+        key.modifiers.remove(alt_gr);
+    }
+    key
+}
+
 fn handle_question(app: &mut TuiApp, key: KeyEvent) {
     let Some(open) = app.pending_question.as_mut() else {
         return;
@@ -3048,6 +3113,7 @@ fn handle_key(
     worker_rx: &mut Option<Receiver<WorkerMsg>>,
     config: &mut HarnessConfig,
 ) {
+    let key = without_alt_gr(key);
     let control = key.modifiers.contains(KeyModifiers::CONTROL);
     if control && key.code == KeyCode::Char('c') {
         app.interrupt();
@@ -3055,9 +3121,16 @@ fn handle_key(
     }
     app.quit_asked = None;
 
-    let typed =
-        matches!(key.code, KeyCode::Char(_)) && !key.modifiers.contains(KeyModifiers::CONTROL);
+    // Enter then sends what was typed.
+    let typed = match key.code {
+        KeyCode::Char(_) => !control,
+        code => code == KeyCode::Enter,
+    };
     if app.pending_approval.is_some() && !(typed && app.is_typing()) {
+        if key.code == KeyCode::Enter && app.typed_just_now() {
+            // Pressed again or held after a message was sent, before the user can have read this.
+            return;
+        }
         let can_save = app
             .pending_approval
             .as_ref()
@@ -3161,8 +3234,6 @@ fn handle_key(
         return;
     }
 
-    // Enter then sends what was typed.
-    let typed = typed || key.code == KeyCode::Enter;
     if app.pending_question.is_some() && !(typed && app.is_typing()) {
         handle_question(app, key);
         return;
@@ -3567,7 +3638,7 @@ fn focus_of(line: &str) -> Option<&str> {
 fn compact(harness: &mut AgentHarness, focus: &str) -> Result<String> {
     let result = harness.compact(Some(focus));
     match result {
-        _ if harness.was_stopped => Ok("[Stopped by the user.]".into()),
+        _ if harness.was_stopped => Ok(crate::session::STOPPED.into()),
         Ok(sizes) => Ok(crate::session_commands::compacted(sizes)),
         Err(e) => Err(e),
     }
@@ -3592,7 +3663,7 @@ fn handle_tui_slash(
         if let Some(said) = crate::session_commands::run(cmd, arg, h, config) {
             app.permission_mode = h.policy.mode;
             app.max_cost_usd = h.config.max_cost_usd;
-            app.catalog = config.all_models();
+            app.catalog = crate::llm::offered::models(config);
             app.chat.push(match said {
                 Ok(said) => ChatEntry::System(said),
                 Err(e) => ChatEntry::Error(format!("{e:#}")),
@@ -3893,6 +3964,7 @@ mod tests {
         assert!(!rendered.contains("Reading a.rs"));
 
         // Open model picker and filter to Gemini
+        app.catalog = HarnessConfig::default().all_models();
         app.show_model_picker = true;
         app.model_filter = "gemini".into();
         let filtered = app.filtered_models();
@@ -4076,6 +4148,11 @@ mod tests {
             &[KeyCode::Char('a'), KeyCode::Char('y')],
         );
         assert!(app.input == "may" && reply.try_recv().is_err());
+        // Enter sends the message. Pressed twice, it still answers nothing.
+        press(&mut app, &mut config, &[KeyCode::Enter, KeyCode::Enter]);
+        assert_eq!(app.steering, ["may"]);
+        assert!(app.input.is_empty() && reply.try_recv().is_err());
+        assert!(app.pending_approval.is_some());
         app.last_typed = Instant::now().checked_sub(Duration::from_secs(2));
         // A single letter never approves without Enter (`6a`).
         press(&mut app, &mut config, &[KeyCode::Char('y')]);
@@ -4234,6 +4311,14 @@ mod tests {
         key(&mut app, KeyCode::Right, ctrl);
         assert_eq!(app.cursor, 3);
 
+        // AltGr on Windows, and a shortcut with the same keys.
+        let mut typed = idle_app(&tmp).0;
+        for c in ['@', '\\', '{', '€', 'ć'] {
+            key(&mut typed, KeyCode::Char(c), ctrl | KeyModifiers::ALT);
+        }
+        key(&mut typed, KeyCode::Char('x'), ctrl | KeyModifiers::ALT);
+        assert_eq!(typed.input, "@\\{€ć");
+
         // An earlier message does not replace what is being written.
         app.history.push("earlier".into());
         key(&mut app, KeyCode::Up, none);
@@ -4339,6 +4424,7 @@ mod tests {
         let role = "explorer".to_string();
         app.ingest_event(HarnessEvent::Subagent {
             id: 1,
+            parent: None,
             role: role.clone(),
             event: Box::new(asked(
                 "a",
@@ -4348,6 +4434,7 @@ mod tests {
         });
         app.ingest_event(HarnessEvent::Subagent {
             id: 1,
+            parent: None,
             role,
             event: Box::new(done("a", "code_execute", false, "script done")),
         });
@@ -4646,7 +4733,7 @@ mod tests {
         assert!(text(120).contains("Controls"));
         let narrow = text(80);
         assert!(!narrow.contains("Controls") && !narrow.contains("Code Mode & Tools"));
-        assert!(narrow.contains("twice: Quit") && narrow.contains("workspace-write"));
+        assert!(narrow.contains("twice: Quit") && narrow.contains("mode=Auto"));
     }
 
     #[test]
@@ -4665,7 +4752,7 @@ mod tests {
             ("/diff", "changed no files"),
             ("/tokens", "Session usage"),
             ("/tasks", "no background tasks"),
-            ("/mode interactive", "from the next step on"),
+            ("/mode interactive", "mode is Manual from the next step on"),
         ] {
             app.insert_text(line);
             press(&mut app, &mut config, &[KeyCode::Enter]);
@@ -4685,20 +4772,33 @@ mod tests {
         let (mut app, _harness) = small_app(&dir);
         let config = HarnessConfig::default();
 
-        // 6d: File edits appear inline in chat and cleanly formatted in sidebar.
-        app.ingest_event(HarnessEvent::ToolCallRequested {
-            id: "c1".into(),
-            name: "edit_file".into(),
-            arguments: serde_json::json!({
-                "path": "src/lib.rs",
-                "old_string": "a\nb",
-                "new_string": "a\nb\nc"
-            }),
-        });
-        assert!(app
-            .chat
-            .iter()
-            .any(|e| e.text().contains("Edited src/lib.rs (+3 -2)")));
+        // 6d: File edits appear inline in chat and cleanly formatted in sidebar. Not before they are
+        // made: the user may still deny them.
+        let says_edited = |app: &TuiApp| {
+            let mut chat = app.chat.iter();
+            chat.any(|e| e.text().contains("Edited src/lib.rs (+3 -2)"))
+        };
+        for is_denied in [true, false] {
+            app.ingest_event(HarnessEvent::ToolCallRequested {
+                id: "c1".into(),
+                name: "edit_file".into(),
+                arguments: serde_json::json!({
+                    "path": "src/lib.rs",
+                    "old_string": "a\nb",
+                    "new_string": "a\nb\nc"
+                }),
+            });
+            assert!(!says_edited(&app));
+            app.ingest_event(HarnessEvent::ToolCallCompleted {
+                id: "c1".into(),
+                name: "edit_file".into(),
+                is_error: is_denied,
+                preview: String::new(),
+                output: String::new(),
+                duration_ms: 1,
+            });
+            assert_eq!(says_edited(&app), !is_denied);
+        }
         assert_eq!(app.tools_log.last().unwrap().detail, "src/lib.rs");
 
         // 6g: Mid-turn total_in_tokens update doesn't zero out the TurnFinished delta, and retries dedup.

@@ -58,7 +58,7 @@ pub fn render_tool_guide(catalog: &ToolCatalog) -> String {
          {guide}\
          Use `code_execute` when one script replaces many calls, such as calling a tool for every \
          item of a list, or when only a small part of large results matters. Its JavaScript has no \
-         imports, classes, timers or `fetch`, and only what it returns or logs reaches you:\n\
+         imports, classes, `Date`, timers, `fetch` or `matchAll`, and only what it returns or logs reaches you:\n\
          ```ts\n\
          interface ToolResult {{ ok: boolean; is_error: boolean; content: string }} // a failed call does not throw\n\
          declare const tools: {{\n\

@@ -54,7 +54,7 @@ class Connection extends EventEmitter {
       clientCapabilities: {
         fs: { readTextFile: false, writeTextFile: false },
         terminal: false,
-        _meta: { kestrel: { takesOwnWords: true } },
+        _meta: { kestrel: { takesOwnWords: true, startsInManual: true } },
       },
     });
     this.can = answer.agentCapabilities?.sessionCapabilities ?? {};
@@ -109,7 +109,10 @@ class Connection extends EventEmitter {
     if (method === "session/update") {
       this.emit("update", params.sessionId, params.update);
     } else if (method === "_kestrel/task_ended") {
-      this.emit("taskEnded", params.sessionId, params.text);
+      const { sessionId, text, taskId, exitCode } = params;
+      this.emit("taskEnded", sessionId, text, { taskId, exitCode });
+    } else if (method === "_kestrel/unsent") {
+      this.emit("unsent", params.sessionId, params.messages);
     } else if (method === "session/request_permission") {
       const { optionId, words } = (await this._ask?.(params)) ?? {};
       const outcome = optionId ? { outcome: "selected", optionId } : { outcome: "cancelled" };

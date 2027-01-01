@@ -210,6 +210,8 @@ pub enum StopReason {
     ToolUse,
     MaxTokens,
     StopSequence,
+    /// The model refused, or its provider filtered the reply.
+    Refused,
 }
 
 /// Token accounting reported by a provider.

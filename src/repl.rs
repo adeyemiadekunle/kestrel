@@ -1,13 +1,13 @@
 use crate::agent::{AgentHarness, TerminalEventSink};
 use crate::config::HarnessConfig;
 use crate::llm::capabilities::ModelSpec;
-use crate::llm::{is_key_missing, list_provider_models, live_providers, ClientOptions};
+use crate::llm::{is_key_missing, live_providers, ClientOptions};
 use crate::session::{Said, Session};
 use crate::session_commands::Watch;
 use crate::turn::TurnControl;
 use anyhow::{Context, Result};
 use std::collections::VecDeque;
-use std::io::{self, BufRead, IsTerminal, Write};
+use std::io::{self, IsTerminal, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
@@ -19,7 +19,7 @@ pub fn run_repl(
     say_out!(
         "\x1b[1mkestrel\x1b[0m | model: \x1b[36m{}\x1b[0m | mode: \x1b[33m{}\x1b[0m | workspace: {}",
         harness.client.spec.canonical_id(),
-        harness.policy.mode.as_str(),
+        harness.policy.mode.label(),
         harness.policy.workspace_root.display()
     );
     println!("Type a coding prompt or `/help` for commands. `/quit` to exit.\n");
@@ -56,19 +56,15 @@ pub fn run_repl(
         write_out!("\x1b[1;34m>\x1b[0m ");
         let _ = io::stdout().flush();
 
-        // Bytes, because pasted text that is not valid UTF-8 should not end the session.
-        let mut raw = Vec::new();
-        // Locked only while reading, because questions during a turn read answers too.
         waits.store(true, Ordering::Relaxed);
-        let n = io::stdin().lock().read_until(b'\n', &mut raw)?;
+        let message = crate::input::read_message();
         waits.store(false, Ordering::Relaxed);
         crate::notify::seen();
-        let line = String::from_utf8_lossy(&raw);
-        if n == 0 {
+        let Some(message) = message? else {
             println!();
             break;
-        }
-        if !handle_line(line.trim(), harness, config, &sink, &mut queued) {
+        };
+        if !handle_line(&message, harness, config, &sink, &mut queued) {
             break;
         }
     }
@@ -103,6 +99,11 @@ fn handle_line(
     queued: &mut VecDeque<String>,
 ) -> bool {
     if input.is_empty() {
+        return true;
+    }
+    // Only a line on its own is a command. In text that was pasted, one may start alike.
+    if input.contains('\n') {
+        run_turn(input.trim(), Vec::new(), harness, sink, queued);
         return true;
     }
     // A script must not run commands because a line of it happens to start like this.
@@ -237,10 +238,9 @@ fn with_typing<T>(
                     control.stop();
                 }
                 let line = TERMINAL_INPUT.try_lock().ok().and_then(|_reading| {
-                    let mut raw = Vec::new();
-                    let read = line_ready(Duration::ZERO)
-                        && io::stdin().lock().read_until(b'\n', &mut raw).is_ok();
-                    read.then(|| String::from_utf8_lossy(&raw).trim().to_string())
+                    line_ready(Duration::ZERO)
+                        .then(|| crate::input::read_message().ok()?)
+                        .flatten()
                 });
                 if let Some(line) = line {
                     crate::notify::seen();
@@ -271,7 +271,9 @@ fn typed_during_turn(
     watch: &Watch,
     queued: &mut VecDeque<String>,
 ) {
-    let (command, rest) = line.split_once(char::is_whitespace).unwrap_or((&line, ""));
+    // Text that was pasted is a message, whatever its first line starts with.
+    let words = if line.contains('\n') { "text" } else { &line };
+    let (command, rest) = words.split_once(char::is_whitespace).unwrap_or((words, ""));
     match command {
         "" => return,
         "/stop" => {
@@ -391,7 +393,7 @@ fn handle_slash_command(
                  /theme <name>         Change the colors, such as light or dark-colorblind\n\
                  /login [provider]     Save an API key\n\
                  /models               List the models; also live [provider], add and remove\n\
-                 /mode <mode>          Switch permission mode (read-only|workspace-write|interactive)\n\
+                 /mode <mode>          Switch permission mode (manual|accept-edits|auto)\n\
                  /bench                Run speed & token-efficiency benchmark suite\n\
                  /tasks                List background tasks; /tasks stop <number> ends one\n\
                  /memory               Show what is remembered; /memory delete <number>\n\
@@ -497,28 +499,15 @@ fn handle_slash_command(
                     }
                     for provider in live_providers(prov_arg) {
                         println!("Live models for `{provider}`:");
-                        match list_provider_models(provider, &ClientOptions::default()) {
-                            Ok(models) => {
-                                let mut hidden = 0usize;
-                                for m in models {
-                                    if show_all || m.coding_suitable {
-                                        println!("  {}", m.spec);
-                                    } else {
-                                        hidden += 1;
-                                    }
-                                }
-                                if hidden > 0 {
-                                    println!(
-                                        "  ({hidden} model(s) that do not suit coding hidden; pass --all to show)"
-                                    );
-                                }
-                            }
-                            Err(e) => println!("  [error] {e}"),
-                        }
+                        let opts = ClientOptions::default();
+                        println!(
+                            "{}",
+                            crate::session_commands::live_models(provider, &opts, show_all)
+                        );
                     }
                 }
                 _ => {
-                    for entry in config.all_models() {
+                    for entry in config.available_models() {
                         let label = match &entry.alias {
                             Some(a) => format!("{a} -> {}", entry.spec),
                             None => entry.spec.clone(),

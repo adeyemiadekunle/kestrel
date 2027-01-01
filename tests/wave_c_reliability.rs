@@ -2,6 +2,7 @@ use kestrel::agent::{AgentConfig, AgentHarness};
 use kestrel::config::HarnessConfig;
 use kestrel::hooks::{HookConfig, HookEvent};
 use kestrel::llm::{ClientOptions, LlmClient};
+use kestrel::paths::PathExt;
 use kestrel::policy::{ApprovalDecision, ApprovalHandler, PermissionMode, WorkspacePolicy};
 use kestrel::tools::{ToolContext, ToolRegistry};
 use kestrel_core::types::{CompletionRequest, ContentPart, Message, Role};
@@ -64,7 +65,7 @@ fn apply_settings_clears_hooks_restores_skills_and_prunes_removed_config_folders
         harness
             .policy
             .folders
-            .contains(&cfg_folder.path().canonicalize().unwrap()),
+            .contains(&cfg_folder.path().canonical().unwrap()),
         "cfg_folder should be added"
     );
     assert!(
@@ -88,7 +89,7 @@ fn apply_settings_clears_hooks_restores_skills_and_prunes_removed_config_folders
         !harness
             .policy
             .folders
-            .contains(&cfg_folder.path().canonicalize().unwrap()),
+            .contains(&cfg_folder.path().canonical().unwrap()),
         "removed config folder should be pruned on reload"
     );
     assert!(

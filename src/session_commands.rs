@@ -4,8 +4,9 @@ use crate::agent::AgentHarness;
 use crate::checkpoint::CheckpointManager;
 use crate::config::{usd, HarnessConfig, ModelProfile, ProjectFolder};
 use crate::context::ContextPart;
-use crate::llm::capabilities::ModelSpec;
+use crate::llm::capabilities::{ModelSpec, ProviderKind};
 use crate::llm::types::TokenUsage;
+use crate::llm::{list_provider_models, ClientOptions};
 use crate::memory::MemoryStore;
 use crate::paths::PathExt;
 use crate::policy::{visible, PermissionMode};
@@ -16,6 +17,32 @@ use crate::turn::TurnControl;
 use anyhow::Result;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+
+/// What a provider offers now, one model in each line.
+pub fn live_models(provider: ProviderKind, opts: &ClientOptions, show_all: bool) -> String {
+    let models = match list_provider_models(provider, opts) {
+        Ok(models) => models,
+        Err(e) => return format!("  [error] {e}"),
+    };
+    if models.is_empty() {
+        return "  (0 models returned)".into();
+    }
+    let total = models.len();
+    let shown = models.into_iter().filter(|m| show_all || m.coding_suitable);
+    let mut lines: Vec<String> = shown
+        .map(|m| {
+            let size = m.context_window.map(|c| format!(" ctx={c}"));
+            let name = m.display_name.map(|name| format!(" ({name})"));
+            let about = size.unwrap_or_default() + &name.unwrap_or_default();
+            format!("  {:<52}{about}", m.spec)
+        })
+        .collect();
+    let hidden = total - lines.len();
+    if hidden > 0 {
+        lines.push(format!("  ({hidden} model(s) hidden that do not suit coding, such as speech and image models, or that are retired or outdated; pass --all to list them)"));
+    }
+    lines.join("\n")
+}
 
 /// Canonical built-in slash command entry shared across TUI, REPL, ACP, and CLI surfaces (`4i`).
 #[derive(Debug, Clone, Copy)]
@@ -115,7 +142,7 @@ pub const BUILTIN_COMMANDS: &[BuiltinCommand] = &[
     BuiltinCommand {
         name: "mode",
         description: "Switch permission mode",
-        hint: Some("read-only | workspace-write | interactive"),
+        hint: Some("manual | accept-edits | auto"),
         acp: true,
     },
     BuiltinCommand {
@@ -393,7 +420,7 @@ impl Watch {
                     self.control.set_mode(mode);
                     format!(
                         "Permission mode is {} from the next step on. What runs now is not changed; /stop ends it.",
-                        mode.as_str()
+                        mode.label()
                     )
                 }
                 None => MODE_USAGE.into(),
@@ -529,7 +556,7 @@ fn plan_command(harness: &mut AgentHarness, arg: &str) -> String {
         }
         "off" | "exit" | "stop" => {
             let mode = harness.exit_plan_mode(None);
-            format!("Exited Plan Mode (now in {} mode).", mode.as_str())
+            format!("Exited Plan Mode (now in {} mode).", mode.label())
         }
         _ => {
             harness.enter_plan_mode();
@@ -760,14 +787,12 @@ fn list_files(files: &[std::path::PathBuf]) -> String {
     format!("{} file(s):{}", files.len(), names.collect::<String>())
 }
 
-const MODE_USAGE: &str = "Usage: /mode <read-only|workspace-write|interactive>";
+const MODE_USAGE: &str = "Usage: /mode <manual|accept-edits|auto>";
 
 fn mode_named(name: &str) -> Option<PermissionMode> {
     match name {
-        "read-only" => Some(PermissionMode::ReadOnly),
-        "workspace-write" | "workspace" => Some(PermissionMode::WorkspaceWrite),
-        "interactive" => Some(PermissionMode::Interactive),
-        _ => None,
+        "workspace" => Some(PermissionMode::WorkspaceWrite),
+        name => PermissionMode::named(name),
     }
 }
 
@@ -789,7 +814,7 @@ pub(crate) fn set_mode(harness: &mut AgentHarness, arg: &str) -> String {
         return why;
     }
     harness.set_permission_mode(mode);
-    format!("Permission mode set to {}", mode.as_str())
+    format!("Permission mode set to {}", mode.label())
 }
 
 /// Shows or changes what this session may cost.

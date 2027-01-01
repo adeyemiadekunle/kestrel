@@ -95,6 +95,66 @@ fn system_prompt(
 /// Whether a message asks something in prose (ignoring `?` inside fenced code blocks, inline
 /// code spans, or inside identifiers/URLs) (`1j`).
 pub fn has_question(text: &str) -> bool {
+    let prose = prose_of(text);
+    let mut chars = prose.chars().peekable();
+    let mut in_inline_code = false;
+    while let Some(c) = chars.next() {
+        if c == '`' {
+            in_inline_code = !in_inline_code;
+            continue;
+        }
+        if in_inline_code {
+            continue;
+        }
+        let ends = chars
+            .peek()
+            .is_none_or(|next| !next.is_alphanumeric() && *next != '.');
+        if matches!(c, '？' | '؟') || (c == '?' && ends) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether a sentence of its own tells to change something, such as “Why does it fail? Fix it.”
+/// Only in English. In other languages, the model is asked to make sure.
+pub(crate) fn asks_for_change(text: &str) -> bool {
+    const BEFORE: [&str; 7] = ["please", "then", "and", "now", "so", "just", "also"];
+    const VERBS: [&str; 18] = [
+        "fix",
+        "change",
+        "add",
+        "update",
+        "remove",
+        "delete",
+        "rename",
+        "replace",
+        "write",
+        "create",
+        "implement",
+        "correct",
+        "repair",
+        "refactor",
+        "rewrite",
+        "edit",
+        "make",
+        "move",
+    ];
+    let prose = prose_of(text);
+    let sentences = prose.split_inclusive(['.', '!', '?', ';', '\n']);
+    sentences
+        .filter(|sentence| !sentence.ends_with('?'))
+        .any(|sentence| {
+            let words = sentence.split(|c: char| !c.is_alphanumeric() && c != '\'');
+            let words = words.filter(|w| !w.is_empty()).map(str::to_lowercase);
+            let mut words = words.skip_while(|w| BEFORE.contains(&w.as_str()));
+            let is_verb = words.next().is_some_and(|w| VERBS.contains(&w.as_str()));
+            is_verb && !matches!(words.next().as_deref(), Some("nothing" | "no"))
+        })
+}
+
+/// A message without its fenced code blocks.
+fn prose_of(text: &str) -> String {
     let mut in_fence = false;
     let mut fence_char = '`';
     let mut fence_len = 0usize;
@@ -122,24 +182,7 @@ pub fn has_question(text: &str) -> bool {
             }
         }
     }
-    let mut chars = prose.chars().peekable();
-    let mut in_inline_code = false;
-    while let Some(c) = chars.next() {
-        if c == '`' {
-            in_inline_code = !in_inline_code;
-            continue;
-        }
-        if in_inline_code {
-            continue;
-        }
-        let ends = chars
-            .peek()
-            .is_none_or(|next| !next.is_alphanumeric() && *next != '.');
-        if matches!(c, '？' | '؟') || (c == '?' && ends) {
-            return true;
-        }
-    }
-    false
+    prose
 }
 
 /// Whether a message sounds as if it held a rule or preference for later too. The model decides
@@ -703,7 +746,8 @@ pub(crate) fn summarize_with_llm(
     let cb = req
         .stream
         .then_some(&mut noop as &mut dyn FnMut(crate::llm::types::StreamEvent));
-    let (resp, _) = client.complete(&req, cb)?;
+    let resp = client.complete(&req, cb);
+    let (resp, _) = resp.map_err(|err| err.in_short(client.spec.provider))?;
     *used = resp.usage;
     let out = resp.message.text_content();
     // A connection that was cut can look like the regular end of a reply.

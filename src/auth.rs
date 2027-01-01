@@ -175,6 +175,26 @@ pub fn login_with_options(
     device_code: bool,
     no_browser: bool,
 ) -> Result<()> {
+    sign_in(name, base_url, no_verify, oauth, device_code, no_browser).map(|_| ())
+}
+
+/// What the user signed in to, and the models that it said it has.
+#[non_exhaustive]
+pub struct SignedIn {
+    pub provider: ProviderKind,
+    pub models: Vec<RemoteModelInfo>,
+    pub with_chatgpt: bool,
+}
+
+/// Like [`login_with_options`]. `None` means that the user gave up.
+pub fn sign_in(
+    name: &str,
+    base_url: Option<&str>,
+    no_verify: bool,
+    oauth: bool,
+    device_code: bool,
+    no_browser: bool,
+) -> Result<Option<SignedIn>> {
     let wants_chatgpt = name.eq_ignore_ascii_case("chatgpt") || oauth || device_code;
     if wants_chatgpt {
         let is_openai = name.eq_ignore_ascii_case("chatgpt")
@@ -199,10 +219,12 @@ pub fn login_with_options(
             crate::openai_oauth::login_pkce(&base_url, &cfg)?
         };
         println!("Signed in with ChatGPT (saved in {}).", saved.location);
-        if let Some(var) = overriding_variable(ProviderKind::OpenAi) {
-            println!("Note: {var} is also set in your environment and takes precedence.");
-        }
-        return Ok(());
+        use_chatgpt(&base_url)?;
+        return Ok(Some(SignedIn {
+            provider: ProviderKind::OpenAi,
+            models: Vec::new(),
+            with_chatgpt: true,
+        }));
     }
 
     let provider = parse_provider(name)?;
@@ -215,14 +237,103 @@ pub fn login_with_options(
     let prompt = format!("Paste the {provider} API key for {base_url} (hidden): ");
     let Some(raw) = read_key(&prompt)? else {
         println!("Cancelled.");
-        return Ok(());
+        return Ok(None);
     };
     let key = credentials::clean_key(&raw)?;
-    if no_verify {
+    let models = if no_verify {
         let saved = credentials::save(provider, &base_url, &key)?;
         println!("{}", saved_message(provider, &saved));
-    } else if check_and_save(provider, &base_url, &key, interactive)?.is_none() {
+        Some(Vec::new())
+    } else {
+        check_and_save(provider, &base_url, &key, interactive)?
+    };
+    if models.is_none() {
         println!("Nothing was saved.");
+    } else if provider == ProviderKind::OpenAi && crate::openai_oauth::find(&base_url).is_some() {
+        println!("This key is used from now on, and not ChatGPT. To change that: `kestrel auth use chatgpt`.");
+    }
+    Ok(models.map(|models| SignedIn {
+        provider,
+        models,
+        with_chatgpt: false,
+    }))
+}
+
+/// Where an API key for OpenAI comes from, which counts before a sign-in with ChatGPT.
+fn used_before_chatgpt(base_url: &str) -> Option<String> {
+    key_source(ProviderKind::OpenAi, base_url).filter(|from| !from.starts_with("ChatGPT"))
+}
+
+/// From now on, the sign-in with ChatGPT counts, and not a key that was saved before.
+fn use_chatgpt(base_url: &str) -> Result<()> {
+    if credentials::put_aside(ProviderKind::OpenAi, base_url, true)? {
+        println!("ChatGPT is used from now on. Your OpenAI key stays saved. To use it again: `kestrel auth use openai`.");
+    }
+    if let Some(key) = used_before_chatgpt(base_url) {
+        println!("Note: there is also an API key for OpenAI, which is used first: {key}.");
+    }
+    Ok(())
+}
+
+/// `kestrel auth use`.
+pub fn use_saved(name: &str, base_url: Option<&str>) -> Result<SignedIn> {
+    let with_chatgpt = name.eq_ignore_ascii_case("chatgpt");
+    let provider = match with_chatgpt {
+        true => ProviderKind::OpenAi,
+        false => parse_provider(name)?,
+    };
+    let base_url = effective_base_url(provider, base_url);
+    let is_there = if with_chatgpt {
+        crate::openai_oauth::find(&base_url).is_some()
+    } else if provider == ProviderKind::OpenAi {
+        credentials::put_aside(provider, &base_url, false)?
+            || used_before_chatgpt(&base_url).is_some()
+    } else {
+        key_source(provider, &base_url).is_some()
+    };
+    if !is_there {
+        bail!("you have not signed in to {name} yet. Run `kestrel auth login {name}`");
+    }
+    if with_chatgpt {
+        use_chatgpt(&base_url)?;
+    }
+    Ok(SignedIn {
+        provider,
+        models: Vec::new(),
+        with_chatgpt,
+    })
+}
+
+/// What the user can sign in to, as JSON for the menus of editors. It contains no keys.
+pub fn sign_ins() -> serde_json::Value {
+    let mut all = Vec::new();
+    for provider in keyed_providers().filter(|p| is_offered(*p)) {
+        let base_url = effective_base_url(provider, None);
+        let mut source = key_source(provider, &base_url);
+        let mut is_used = source.is_some();
+        if provider == ProviderKind::OpenAi {
+            let key = used_before_chatgpt(&base_url);
+            let saved = crate::openai_oauth::find(&base_url).map(|saved| saved.location);
+            is_used = key.is_some();
+            all.push(serde_json::json!({
+                "id": "chatgpt", "name": "ChatGPT", "isUsed": saved.is_some() && !is_used,
+                "source": saved, "usedFirst": overriding_variable(provider),
+            }));
+            source = key.or_else(|| Some(credentials::find(provider, &base_url)?.location));
+        }
+        let (name, url) = provider_onboarding_info(provider);
+        all.push(serde_json::json!({
+            "id": provider.as_str(), "name": name, "keyUrl": url, "source": source,
+            "isUsed": is_used, "usedFirst": overriding_variable(provider),
+        }));
+    }
+    serde_json::Value::Array(all)
+}
+
+/// Makes a model of a provider the default, for a user who has not chosen one.
+pub fn use_first_model(config_path: &std::path::Path, signed_in: &SignedIn) -> Result<()> {
+    if let Some(model) = first_model(signed_in.provider, &signed_in.models) {
+        choose(config_path, model)?;
     }
     Ok(())
 }
@@ -234,7 +345,11 @@ pub fn logout(name: &str, base_url: Option<&str>) -> Result<()> {
     } else {
         parse_provider(name)?
     };
-    let mut removed = credentials::remove(provider, base_url)?;
+    // A key for OpenAI is another sign-in, which the user did not name.
+    let mut removed = match name.eq_ignore_ascii_case("chatgpt") {
+        true => Vec::new(),
+        false => credentials::remove(provider, base_url)?,
+    };
     if matches!(
         provider,
         ProviderKind::OpenAi | ProviderKind::OpenAiResponses
@@ -260,7 +375,7 @@ pub fn logout(name: &str, base_url: Option<&str>) -> Result<()> {
 pub fn print_sources() {
     for provider in keyed_providers() {
         let base_url = effective_base_url(provider, None);
-        let source = key_source(provider, &base_url).unwrap_or_else(|| {
+        let mut source = key_source(provider, &base_url).unwrap_or_else(|| {
             match check_address(provider, &base_url) {
                 Ok(()) => "no key".into(),
                 Err(_) => format!(
@@ -269,12 +384,24 @@ pub fn print_sources() {
                 ),
             }
         });
+        if crate::llm::prefers_chatgpt(provider, &base_url) {
+            source.push_str(", and a saved key that is not used now");
+        } else if provider == ProviderKind::OpenAi
+            && !source.starts_with("ChatGPT")
+            && crate::openai_oauth::find(&base_url).is_some()
+        {
+            source.push_str(", and a sign-in with ChatGPT that is not used now");
+        }
         println!("  {:<12} {source}", provider.as_str());
     }
     match credentials::list() {
         Ok(saved) => {
             let elsewhere = saved.iter().filter(|k| {
-                ProviderKind::from_prefix(&k.provider)
+                let provider = match k.provider.as_str() {
+                    crate::openai_oauth::OPENAI_OAUTH_ACCOUNT => Some(ProviderKind::OpenAi),
+                    name => ProviderKind::from_prefix(name),
+                };
+                provider
                     .is_none_or(|p| effective_base_url(p, None).trim_end_matches('/') != k.base_url)
             });
             for k in elsewhere {
@@ -328,7 +455,7 @@ pub fn no_model_message() -> String {
     let ready = keyed_providers()
         .filter(|p| is_offered(*p))
         .find(|p| key_source(*p, &effective_base_url(*p, None)).is_some())
-        .and_then(|p| starting_model(p, &[]));
+        .and_then(|p| first_model(p, &[]));
     match ready {
         Some(model) => format!(
             "No model is chosen yet. You have a key for {model}: add `--model {model}`, or put `default_model = \"{model}\"` in kestrel.toml"
@@ -435,7 +562,7 @@ pub fn first_run_setup(config_path: &std::path::Path) -> Result<Option<String>> 
             None => return Ok(None),
         }
     };
-    let Some(model) = starting_model(provider, &live) else {
+    let Some(model) = first_model(provider, &live) else {
         return Ok(None);
     };
     choose(config_path, model).map(Some)
@@ -464,6 +591,22 @@ fn local_model() -> std::result::Result<String, String> {
     model.map(|m| m.spec).ok_or_else(|| {
         "Ollama has no model for coding yet. Get one with `ollama pull <model>`, and choose this again.".into()
     })
+}
+
+/// The model to start with for a user who signed in to this provider and has not chosen one.
+pub fn model_to_start_with(provider: ProviderKind) -> Option<String> {
+    let live = crate::llm::list_provider_models(provider, &Default::default());
+    first_model(provider, &live.unwrap_or_default())
+}
+
+/// Like [`starting_model`]. ChatGPT does not say what an account has, and not each plan has the
+/// larger models.
+fn first_model(provider: ProviderKind, live: &[RemoteModelInfo]) -> Option<String> {
+    let base_url = effective_base_url(provider, None);
+    match live.is_empty() && crate::llm::uses_chatgpt(provider, &Default::default(), &base_url) {
+        true => Some("openai/gpt-6-luna".into()),
+        false => starting_model(provider, live),
+    }
 }
 
 /// Picks a curated model the account can use, else any coding model it can use.
@@ -499,6 +642,14 @@ mod tests {
             keyed_providers().filter(|p| p.as_str() == "openai").count(),
             1
         );
+    }
+
+    #[test]
+    fn each_provider_has_a_model_to_start_with() {
+        let own = |p: &ProviderKind| !p.is_cloud() && *p != ProviderKind::OpenAiCompatible;
+        for provider in keyed_providers().filter(own) {
+            assert!(starting_model(provider, &[]).is_some(), "{provider}");
+        }
     }
 
     #[test]

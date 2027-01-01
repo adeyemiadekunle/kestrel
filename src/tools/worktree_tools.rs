@@ -162,7 +162,11 @@ impl Tool for WorktreeMergeTool {
             };
             WorktreeManager::merge_with_options(root, id, cleanup, commit, &checked)
         }) {
-            Ok(outcome) => {
+            Ok(mut outcome) => {
+                // Only a merge that a model asked for has a checkpoint.
+                if outcome.merged && outcome.had_changes && !commit {
+                    outcome.summary.push_str(" `/undo` takes it back.");
+                }
                 let text = serde_json::to_string_pretty(&outcome)
                     .unwrap_or_else(|_| outcome.summary.clone());
                 if outcome.merged {

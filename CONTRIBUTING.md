@@ -9,7 +9,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all
 node --test sdks/node/test/sdk.test.mjs
 PYTHONPATH=sdks/python/src python3 -m unittest discover -s sdks/python/tests
-node --test editors/vscode/test/chat.test.js
+node --test editors/vscode/test/*.test.js
 ```
 
 Kestrel compiles with Rust 1.91 or newer. The tests of the SDKs and the VS Code extension use the program in `target`, so build it first. `kestrel demo` shows a whole turn without a model.
@@ -55,10 +55,11 @@ It says `better`, `worse` or `no clear difference`, and how often chance alone w
 
 ## Release
 
-1. Set the new version in every `Cargo.toml` and `package.json`, in `pyproject.toml` and in `kestrel_sdk/__init__.py`, and give the unreleased notes in [CHANGELOG.md](CHANGELOG.md) that version.
+1. Set the new version in every `Cargo.toml` and `package.json`, in `pyproject.toml`, in `kestrel_sdk/__init__.py`, in the manifests of `editors/zed` and `editors/acp-registry`, in `kestrel.wit`, and in `edge.js` and `mcp.js` of the WebAssembly package, and give the unreleased notes in [CHANGELOG.md](CHANGELOG.md) that version.
    `scripts/check-versions.sh` finds one that you missed.
    Each entry has to be under `Added`, `Changed`, `Security` or `Fixed`: the page of the release shows them the same way. `scripts/release-notes.sh vX.Y.Z` prints it.
 2. After the merge, start **Cross-Platform Nightly** on `main`. It needs to pass on Windows and Linux.
-3. Push the tag `vX.Y.Z`. [release.yml](.github/workflows/release.yml) builds the programs, publishes the GitHub release and updates the Homebrew formula.
-4. Start **Publish Packages** ([publish.yml](.github/workflows/publish.yml)) on GitHub's Actions page with that tag. It does a trial run for crates.io, npm and PyPI unless you tick `publish`. A published version can never be replaced.
-5. Measure the new program for the browser demo, as [its guide](examples/wasm-vite/README.md#version-size-and-speed) says.
+3. Push the tag `vX.Y.Z`. [release.yml](.github/workflows/release.yml) builds the programs, publishes the GitHub release and pushes the new Homebrew formula to the branch `chore/homebrew-vX.Y.Z`.
+4. Open the pull request for that branch with the link in the summary of the release run, and merge it. Until then, Homebrew installs the version before.
+5. Start **Publish Packages** ([publish.yml](.github/workflows/publish.yml)) on GitHub's Actions page with that tag. It does a trial run for crates.io, npm and PyPI unless you tick `publish`. A published version can never be replaced.
+6. Measure the new program for the browser demo, as [its guide](examples/wasm-vite/README.md#version-size-and-speed) says.

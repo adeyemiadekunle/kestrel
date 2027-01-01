@@ -31,13 +31,16 @@ Do not share a key of your own with visitors. They would use up your credit, and
 
 ## What Kestrel does here
 
-| In [src/agent.ts](src/agent.ts) | |
+| In [src/agent.ts](src/agent.ts) & [`@kestrel-code/wasm`](../../crates/kestrel-wasm/README.md) | |
 |---|---|
-| `normalize_request` | Fits the conversation and the tools to the model |
-| `stream_filter_push` | Separates text, thinking and tool calls while a reply arrives |
-| `extract_xml` | Finds the tool calls in a finished reply |
-| `execute_code` | Runs the model's scripts, which can only call the file tools |
-| `list_models`, `inspect_model` | Know the models and their limits |
+| `Kestrel.create()` / `WasmHarness` | Typed async TypeScript SDK (and backwards-compatible raw `wasm-bindgen` bindings) |
+| `normalizeRequest` / `normalize_request` | Fits the conversation and the tools to the model |
+| `pushStreamChunk` / `stream_filter_push` | Separates text, thinking and tool calls while a reply arrives |
+| `extractXml` / `extract_xml` | Finds the tool calls in a finished reply |
+| `executeCode` / `executeStream` | Runs async Code Mode scripts with `AbortSignal` cancellation, fuel/time/state limits, and tool policies |
+| `addTool` / `registerSkill` / `loadSkillFromUrl` | Adds external tools (with bound handlers) and external `SKILL.md` skills at runtime |
+| Subpath adapters (`mcp`, `sandbox`, `edge`, `local`, `bridge`, `ide`) | Remote HTTP MCP client, multi-tenant `KestrelPool`, Edge MCP server, Ollama/WebLLM + OPFS, Mobile WebView RPC bridge, and Browser IDE (`vscode.dev`) adapter |
+| `listModels`, `inspectModel` | Know the models, capabilities, and cost estimates |
 
 The agent's loop, the tools and the page are part of this example. The shell is [just-bash](https://justbash.dev).
 

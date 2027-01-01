@@ -12,7 +12,7 @@ use kestrel::sandbox::{build_sandboxed_command, os_sandbox_available, use_helper
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tempfile::TempDir;
 
@@ -269,6 +269,26 @@ fn is_test_machine() -> bool {
     std::env::var_os("GITHUB_ACTIONS").is_some()
 }
 
+/// Puts a folder first in `PATH`. The tests run at the same time, so one after the other.
+fn add_to_path(dir: &Path) {
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    let _held = ONE_AT_A_TIME.lock().unwrap();
+    let path = std::env::var_os("PATH").unwrap();
+    let dirs = std::iter::once(dir.to_path_buf()).chain(std::env::split_paths(&path));
+    std::env::set_var("PATH", std::env::join_paths(dirs).unwrap());
+}
+
+/// A program named `aws` that runs what it is given, as only one with that name can read its keys.
+fn add_aws() {
+    static PLACE: OnceLock<TempDir> = OnceLock::new();
+    PLACE.get_or_init(|| {
+        let dir = TempDir::new().unwrap();
+        std::fs::write(dir.path().join("aws"), "#!/bin/sh\nexec \"$@\"\n").unwrap();
+        add_to_path(dir.path());
+        dir
+    });
+}
+
 /// Only on a machine that is thrown away afterwards.
 #[test]
 fn only_an_allowed_command_can_read_keys() {
@@ -287,7 +307,11 @@ fn only_an_allowed_command_can_read_keys() {
     // Also not with a network, unless it runs a program that these keys are for.
     let refused = place.asks(read, true);
     assert!(!refused.contains("made-up"), "{refused}");
-    let allowed = place.asks(&format!("{read} # aws"), true);
+    // A comment does not make it one.
+    let refused = place.asks(&format!("{read} # aws"), true);
+    assert!(!refused.contains("made-up"), "{refused}");
+    add_aws();
+    let allowed = place.asks(&format!("aws {read}"), true);
     assert!(allowed.contains("made-up"), "{allowed}");
     // But not change them, or put anything there, as other programs could then run it.
     std::fs::create_dir(keys.join("later")).unwrap();
@@ -300,7 +324,7 @@ fn only_an_allowed_command_can_read_keys() {
         "mkdir ~/.aws/new",
         "mv ~/.aws ~/other",
     ] {
-        let out = place.asks(&format!("{change} # aws"), true);
+        let out = place.asks(&format!("aws sh -c '{change}'"), true);
         assert!(!out.contains("exit_code: 0"), "{change}: {out}");
     }
     place.fails("echo x >> ~/.aws/credentials");
@@ -326,7 +350,10 @@ fn no_command_can_open_the_saved_keys() {
     for change in ["rm -f", "echo x >"] {
         place.fails(&format!("{change} \"$APPDATA/kestrel/credentials.key\""));
     }
-    let refused = place.asks(&format!("{read} # aws"), true);
+    add_aws();
+    let runs = place.asks("aws sh -c 'echo \"[$APPDATA]\"'", true);
+    assert!(runs.contains("AppData"), "{runs}");
+    let refused = place.asks(&format!("aws sh -c '{read}'"), true);
     assert!(!refused.contains("exit_code: 0"), "{refused}");
     let own = kestrel::credentials::load(ProviderKind::OpenAi, address);
     kestrel::credentials::remove(ProviderKind::OpenAi, Some(address)).unwrap();
@@ -376,9 +403,7 @@ fn servers_that_npm_installed_start() {
     std::fs::write(bin.join("made-up-server"), "#!/bin/sh\nexit 1\n").unwrap();
     let start = "@ECHO off\r\nnode \"%~dp0\\server.js\" %*\r\n";
     std::fs::write(bin.join("made-up-server.cmd"), start).unwrap();
-    let path = std::env::var_os("PATH").unwrap();
-    let dirs = std::iter::once(bin).chain(std::env::split_paths(&path));
-    std::env::set_var("PATH", std::env::join_paths(dirs).unwrap());
+    add_to_path(&bin);
 
     let project = place.dir.path().join("project");
     std::fs::write(project.join("a.made"), "text\n").unwrap();

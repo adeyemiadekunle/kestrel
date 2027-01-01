@@ -7,13 +7,16 @@ const http = require("node:http");
 const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
+const { numberOf } = require("../src/back.js");
 const { changedLines } = require("../src/changes.js");
 const { Chat } = require("../src/chat.js");
 const { chooseChat } = require("../src/chats.js");
 const { Connection } = require("../src/connection.js");
-const { placeIn, placeOf, readLink } = require("../src/places.js");
+const { placeIn, placeOf, readLink, toChoose } = require("../src/places.js");
 const { findProgram } = require("../src/program.js");
 const { readQuestion } = require("../src/questions.js");
+const { Selected } = require("../src/selected.js");
+const { modelIn, readPage, saveKey, signIn, signIns } = require("../src/signin.js");
 const { Suggestions, linesAround } = require("../src/suggestions.js");
 
 const kestrel = () => {
@@ -29,7 +32,7 @@ function folder(t) {
 }
 
 /** A chat with a real Kestrel and a model that gives `answer(request, number)`, as text for a gap. */
-async function chatWith(t, answer, args = []) {
+async function chatWith(t, answer, args = ["--mode", "workspace-write"]) {
   const [home, cwd] = [folder(t), folder(t)];
   const asked = [];
   const model = http.createServer((request, response) => {
@@ -119,11 +122,147 @@ test("a chat shows what is said and done, and goes on later", async (t) => {
   chat.close();
   const again = new Chat(connection, cwd);
   await again.load(chat.id, chat.title);
-  assert.deepEqual(again.items.map(({ kind }) => kind), ["user", "agent"]);
+  assert.deepEqual(again.items.map(({ kind }) => kind), ["user", "tool", "agent"]);
+  const [, step] = again.items;
+  assert.deepEqual([step.title, step.status, step.durationMs], ["Edited a.txt", "completed", undefined]);
+  assert.deepEqual(step.lines.lines, tool.lines.lines);
+  assert.equal(tool.title, step.title);
   assert.deepEqual(await again.writtenBefore(), [again.items[0].text]);
+  assert.equal(again.canUndo, true);
   await again.send("/undo");
   assert.match(again.items.at(-1).text, /1 file/);
   assert.equal(fs.existsSync(path.join(cwd, "a.txt")), false);
+  again.close();
+  const undone = new Chat(connection, cwd);
+  await undone.load(chat.id);
+  assert.equal(undone.canUndo, false);
+});
+
+test("an earlier chat shows neither a change that waited nor Kestrel's own words", async (t) => {
+  const write = call("write_file", { path: "a.txt", content: "one\n" });
+  const { chat, cwd, connection } = await chatWith(t, (_, n) => {
+    // The first one waits, as the message has a question in it.
+    if (n < 2) return write;
+    if (n === 2) return { content: "Done." };
+    setTimeout(() => chat.stop());
+    return new Promise(() => {});
+  });
+  await chat.start();
+  await chat.send("Can you add a.txt?");
+  await chat.send("Tell me a story");
+  const shown = ({ items }) => items.map(({ kind, title, text }) => [kind, title ?? text]);
+  const expected = [
+    ["user", "Can you add a.txt?"],
+    ["tool", "Edited a.txt"],
+    ["agent", "Done."],
+    ["user", "Tell me a story"],
+    ["note", "Stopped"],
+  ];
+  assert.deepEqual(shown(chat), expected);
+  chat.close();
+  const again = new Chat(connection, cwd);
+  await again.load(chat.id, chat.title);
+  assert.deepEqual(shown(again), expected);
+});
+
+test("a chat goes back to before a message, with or without the files", async (t) => {
+  const { chat, cwd, connection, asked } = await chatWith(t, (_, n) => {
+    if (n === 1) return call("write_file", { path: "a.txt", content: "one\n" });
+    if (n === 4) return call("write_file", { path: "a.txt", content: "two\n" });
+    return { content: "Fine." };
+  });
+  const text = () => fs.readFileSync(path.join(cwd, "a.txt"), "utf8");
+  const kinds = ({ items }) => items.map(({ kind }) => kind);
+  await chat.start();
+  await chat.send("Hello");
+  const attached = [{ path: path.join(cwd, "b.txt"), lines: "1-2", text: "the selection" }];
+  await chat.send("Write it", attached);
+  await chat.send("Hello");
+  await chat.send("Write it again");
+  assert.equal(text(), "two\n");
+
+  const last = await chat.findMessage(chat.items.findLastIndex(({ kind }) => kind === "user"));
+  assert.deepEqual(await chat.goBack(last, true), { text: "Write it again", attached: [] });
+  assert.equal(text(), "two\n");
+  assert.deepEqual(kinds(chat), ["user", "agent", "user", "tool", "agent", "user", "agent"]);
+
+  // What was attached comes back too.
+  assert.deepEqual(await chat.goBack(await chat.findMessage(2), false), { text: "Write it", attached });
+  assert.equal(fs.existsSync(path.join(cwd, "a.txt")), false);
+  assert.deepEqual(kinds(chat), ["user", "agent", "note"]);
+  assert.match(chat.items[2].text, /a\.txt/);
+  assert.equal(chat.canUndo, false);
+  await chat.send("Go on");
+  const said = JSON.stringify(asked.at(-1).messages);
+  assert.ok(!said.includes("Write it") && said.includes("Hello"), said);
+
+  // The same in a saved chat, which does not know what was attached.
+  chat.close();
+  const again = new Chat(connection, cwd);
+  await again.load(chat.id, chat.title);
+  assert.deepEqual(await again.goBack(await again.findMessage(0), false), { text: "Hello", attached: [] });
+  assert.deepEqual(again.items, []);
+  await assert.rejects(again.goBack({ at: 0, number: 1, text: "Hello" }, false), /not there any more/);
+});
+
+test("a message to go back to is certain, or none", () => {
+  const user = (text, attached) => ({ kind: "user", text, attached });
+  const items = [user("a"), { kind: "agent", text: "b" }, user("/undo"), user("b", [{}]), user("a")];
+  const known = (...texts) => texts.reverse().map((text) => ({ text }));
+  const number = (at, messages) => numberOf(items, items[at], messages);
+  assert.deepEqual([0, 2, 3, 4].map((at) => number(at, known("a", "b\n\nSee c", "a"))), [3, undefined, 2, 1]);
+  // Kestrel knows one of the two only, and not which.
+  assert.deepEqual([0, 4].map((at) => number(at, known("a"))), [undefined, undefined]);
+  assert.equal(number(0, known("something else")), undefined);
+});
+
+test("a chat begins in Manual, unless the user chose another mode", async (t) => {
+  const answer = () => ({ content: "Fine." });
+  const { chat, cwd } = await chatWith(t, answer, []);
+  // The settings of a project do not count as the user's choice.
+  fs.writeFileSync(path.join(cwd, "kestrel.toml"), 'default_mode = "workspace-write"\n');
+  await chat.start();
+  assert.equal(chat.mode, "interactive");
+  const { chat: own } = await chatWith(t, answer, ["--mode", "workspace-write"]);
+  await own.start();
+  assert.equal(own.mode, "workspace-write");
+});
+
+test("the time of a turn leaves out the wait for the user", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+  const connection = new EventEmitter();
+  let end;
+  connection.request = () => new Promise((resolve) => (end = resolve));
+  const chat = new Chat(connection, "/project");
+  chat.id = "s";
+  const sent = chat.send("go");
+  const pass = (ms) => t.mock.timers.tick(ms);
+  pass(2_000);
+  const toolCall = { toolCallId: "c", title: "Running ls" };
+  chat._update({ sessionUpdate: "tool_call", status: "in_progress", ...toolCall });
+  const answered = chat.ask({ toolCall, options: [{ optionId: "once", name: "Allow once", kind: "allow_once" }] });
+  pass(60_000);
+  chat.answer(1, "once");
+  await answered;
+  pass(1_000);
+  chat._update({ sessionUpdate: "tool_call_update", toolCallId: "c", status: "completed", title: "Ran ls" });
+  chat._update({ sessionUpdate: "agent_message_chunk", content: { text: "Done." } });
+  pass(500);
+  end({ stopReason: "end_turn" });
+  await sent;
+
+  const { groupTurns } = await import("../media/format.js");
+  const [turn] = groupTurns(chat.items);
+  assert.equal(turn.blocks[0].durationMs, 3_000);
+  assert.equal(turn.durationMs, 3_500);
+  assert.equal(chat.items[1].title, "Ran ls");
+  assert.equal(chat.items[1].durationMs, 1_000);
+});
+
+test("the files to choose from are those of the project", () => {
+  const names = [".gitignore", ".kestrel/sessions/s.json", ".kestrel/skills/a/SKILL.md", "b.txt", "lib/.kestrel/audit.jsonl", "a.txt"];
+  const chosen = toChoose(names.map((name) => ({ name })));
+  assert.deepEqual(chosen.map(({ name }) => name), ["a.txt", "b.txt", ".gitignore", ".kestrel/skills/a/SKILL.md"]);
 });
 
 test("an older Kestrel does not say how full the context is", async (t) => {
@@ -261,6 +400,33 @@ test("a turn can be stopped, steered mid-turn, and messages can wait for its end
   await turn;
   assert.equal(chat.isBusy, false);
   assert.ok(asked.length <= 3);
+});
+
+test("a command waits for the end of the turn, and unread messages come back", async (t) => {
+  let release;
+  const held = new Promise((resolve) => (release = resolve));
+  const { chat, asked } = await chatWith(t, async (_, n) => {
+    if (n === 0) await held;
+    return n === 1 ? new Promise(() => {}) : { content: "Fine." };
+  });
+  await chat.start();
+  const turn = chat.send("first");
+  while (asked.length === 0) await new Promise((r) => setTimeout(r, 10));
+  await chat.send("/mode read-only");
+  assert.deepEqual(chat.queue.map(({ text }) => text), ["/mode read-only"]);
+  release();
+  await turn;
+  // It was run as a command, and the model never saw it.
+  assert.equal(asked.length, 1);
+  assert.equal(chat.options.find(({ id }) => id === "mode").value, "read-only");
+
+  const stopped = chat.send("second");
+  while (asked.length === 1) await new Promise((r) => setTimeout(r, 10));
+  await chat.send("one more thing");
+  assert.deepEqual(chat.queue, []);
+  chat.stop();
+  await stopped;
+  assert.deepEqual(chat.stop().map(({ text }) => text), ["one more thing"]);
 });
 
 test("code is suggested at the cursor, and typing it asks nothing again", async (t) => {
@@ -533,4 +699,289 @@ test("what comes together with the id of a new chat is not lost", async () => {
   const chat = new Chat(connection, "/project");
   await chat.start();
   assert.deepEqual(chat.commands.map(({ name }) => name), ["review"]);
+});
+
+test("queued messages can be edited or steered immediately and tool durations are captured", async () => {
+  const steered = [];
+  const connection = new EventEmitter();
+  connection.request = async (method, params) => {
+    if (method === "_kestrel/steer") {
+      steered.push(params.text);
+      return { steered: true };
+    }
+    return {};
+  };
+  const chat = new Chat(connection, "/project");
+  chat.id = "sess-q";
+  chat.isBusy = true;
+  await chat.send("first queued", [], { queue: true });
+  await chat.send("second queued", [], { queue: true });
+  assert.deepEqual(chat.queue.map(({ text }) => text), ["first queued", "second queued"]);
+
+  const edited = chat.editQueued(0);
+  assert.equal(edited.text, "first queued");
+  assert.deepEqual(chat.queue.map(({ text }) => text), ["second queued"]);
+
+  await chat.steerQueued(0);
+  assert.deepEqual(chat.queue, []);
+  assert.deepEqual(steered, ["second queued"]);
+
+  chat._update({ sessionUpdate: "tool_call", toolCallId: "c1", title: "Read a.rs", status: "in_progress" });
+  chat._update({
+    sessionUpdate: "tool_call_update",
+    toolCallId: "c1",
+    status: "completed",
+    _meta: { kestrel: { durationMs: 1450 } },
+  });
+  const tool = chat.items.find(({ kind }) => kind === "tool");
+  assert.equal(tool.durationMs, 1450);
+});
+
+test("VS Code UI helpers group interleaved work, aggregate edits, and tokenize code", async () => {
+  const { formatDuration, groupTurns, highlightLines, isFileRef, splitChoiceLabel } = await import("../media/format.js");
+
+  assert.equal(formatDuration(50), "");
+  assert.equal(formatDuration(450), "450 ms");
+  assert.equal(formatDuration(1400), "1 s");
+  assert.equal(formatDuration(65000), "1 min 5 s");
+
+  assert.deepEqual(splitChoiceLabel("(Recommended) Use SQLite"), { label: "Use SQLite", recommended: true });
+  assert.deepEqual(splitChoiceLabel("Use SQLite (recommended)"), { label: "Use SQLite", recommended: true });
+  assert.deepEqual(splitChoiceLabel("Use Postgres"), { label: "Use Postgres", recommended: false });
+
+  assert.equal(isFileRef("src/acp.rs:42"), true);
+  assert.equal(isFileRef("apps/desktop/src/App.tsx#L10-L20"), true);
+  assert.equal(isFileRef("https://example.com/a.rs"), false);
+  assert.equal(isFileRef("just_a_symbol"), false);
+
+  const edit = { kind: "tool", title: "Editing a.rs", path: "/p/src/a.rs", lines: { added: 9, removed: 9, lines: [] } };
+  const turns = groupTurns([
+    { kind: "user", text: "Fix it", attached: [], at: 0, until: 4000 },
+    { kind: "thought", text: "checking", at: 300 },
+    { kind: "tool", title: "Read a.rs", status: "completed", durationMs: 40, at: 900 },
+    { kind: "agent", text: "Found the issue.", at: 1000 },
+    {
+      kind: "tool",
+      title: "Edit a.rs",
+      status: "completed",
+      durationMs: 50,
+      at: 2000,
+      path: "/p/src/a.rs",
+      name: "src/a.rs",
+      lines: { added: 3, removed: 1, lines: [] },
+    },
+    { ...edit, status: "failed", at: 2500 },
+    { kind: "agent", text: "All fixed.", at: 3200 },
+  ]);
+
+  assert.equal(turns.length, 1);
+  assert.deepEqual(turns[0].blocks.map((b) => b.kind), ["work", "agent", "work", "agent"]);
+  // With the time in which the model was thinking.
+  assert.equal(turns[0].blocks[0].durationMs, 1000);
+  assert.equal(turns[0].blocks[2].durationMs, 1200);
+  assert.equal(turns[0].durationMs, 4000);
+  const read = { kind: "tool", title: "Read a.rs", status: "completed" };
+  const isRunning = (isBusy) => groupTurns([{ kind: "user", text: "Go" }, read], isBusy)[0].blocks[0].running;
+  assert.deepEqual([isRunning(true), isRunning(false)], [true, false]);
+  assert.equal(turns[0].changes.length, 1);
+  assert.deepEqual(turns[0].changes[0], { number: 4, path: "/p/src/a.rs", name: "src/a.rs", added: 3, removed: 1 });
+
+  const tokens = highlightLines('const answer = 42; // hi', "ts")[0];
+  assert.ok(tokens.some((t) => t.kind === "kw" && t.text === "const"));
+  assert.ok(tokens.some((t) => t.kind === "num" && t.text === "42"));
+  assert.ok(tokens.some((t) => t.kind === "com" && t.text.includes("// hi")));
+});
+
+test("multi-question progress parsing and background tracking work cleanly", async () => {
+  const { splitQuestionProgress } = await import("../media/format.js");
+  assert.deepEqual(splitQuestionProgress("[1/3] Which database?"), {
+    step: { current: 1, total: 3 },
+    text: "Which database?",
+  });
+  assert.deepEqual(splitQuestionProgress("Question 2/4: Target OS?"), {
+    step: { current: 2, total: 4 },
+    text: "Target OS?",
+  });
+  assert.deepEqual(splitQuestionProgress("Plain question?"), {
+    step: null,
+    text: "Plain question?",
+  });
+
+  const connection = new EventEmitter();
+  connection.request = async () => ({});
+  const chat = new Chat(connection, "/project");
+  chat.id = "sess-bg";
+  chat._update({
+    sessionUpdate: "tool_call",
+    toolCallId: "sub-1",
+    title: "Researcher: scan repo",
+    status: "in_progress",
+    _meta: { kestrel: { tool: "subagent" } },
+  });
+  assert.equal(chat.backgrounds.length, 1);
+  assert.equal(chat.backgrounds[0].status, "running");
+
+  chat._update({
+    sessionUpdate: "tool_call_update",
+    toolCallId: "sub-1",
+    status: "completed",
+    content: [{ type: "content", content: { type: "text", text: "Done scanning." } }],
+  });
+  assert.equal(chat.backgrounds[0].status, "completed");
+  assert.equal(chat.backgrounds[0].output, "Done scanning.");
+
+  chat._update({
+    sessionUpdate: "tool_call",
+    toolCallId: "bg-1",
+    title: "Start dev server",
+    status: "in_progress",
+    _meta: { kestrel: { tool: "task_start" } },
+  });
+  chat._update({ sessionUpdate: "tool_call_update", toolCallId: "bg-1", status: "completed" });
+  assert.equal(chat.backgrounds[1].status, "running");
+  connection.emit("taskEnded", "sess-bg", "`pnpm dev` ended with exit code 0");
+  assert.equal(chat.backgrounds[1].status, "completed");
+});
+
+test("the end of a background command counts for that command", () => {
+  const connection = new EventEmitter();
+  connection.request = async () => ({});
+  const chat = new Chat(connection, "/project");
+  chat.id = "s";
+  const start = (toolCallId, title, id) => {
+    const _meta = { kestrel: { tool: "task_start" } };
+    chat._update({ sessionUpdate: "tool_call", toolCallId, title, status: "in_progress", _meta });
+    const content = id && [{ type: "content", content: { type: "text", text: `{\n  "id": "${id}",\n  "label": null` } }];
+    chat._update({ sessionUpdate: "tool_call_update", toolCallId, status: "completed", content });
+  };
+  const statuses = () => chat.backgrounds.map(({ status }) => status);
+  start("1", "node error-page.js", "task_1");
+  start("2", "npm run dev", "task_2");
+
+  const text = "The background command `node error-page.js` ended with exit code 0.";
+  connection.emit("taskEnded", "s", text, { taskId: "task_1", exitCode: 0 });
+  assert.deepEqual(statuses(), ["completed", "running"]);
+  connection.emit("taskEnded", "s", "The background command `npm run dev` was ended by a signal.", {
+    taskId: "task_2",
+    exitCode: null,
+  });
+  assert.deepEqual(statuses(), ["completed", "failed"]);
+
+  // An older Kestrel does not say which one it was, so with two of them it is not guessed.
+  start("3", "a");
+  start("4", "b");
+  connection.emit("taskEnded", "s", "The background command `a` ended with exit code 0.", {});
+  assert.deepEqual(statuses(), ["completed", "failed", "running", "running", "completed"]);
+});
+
+test("reusable VS Code Select helpers group provider models and navigate by key", async () => {
+  const { moveByKey, normalizeSelectOptions, searchOptions } = await import("../media/select.js");
+
+  const opts = normalizeSelectOptions([
+    { value: "anthropic/claude-sonnet-4-6", name: "anthropic/claude-sonnet-4-6" },
+    { value: "openai/gpt-5.4", name: "openai/gpt-5.4" },
+    { value: "anthropic/claude-opus-4-6", name: "anthropic/claude-opus-4-6" },
+  ]);
+  assert.deepEqual(
+    opts.map(({ group, label }) => `${group}:${label}`),
+    ["Anthropic:claude-sonnet-4-6", "Anthropic:claude-opus-4-6", "OpenAI:gpt-5.4"],
+  );
+  assert.deepEqual(searchOptions(opts, "OPUS anthropic"), [1]);
+  assert.deepEqual(searchOptions(opts, " "), [0, 1, 2]);
+
+  const labels = ["Manual", "Accept edits", "Read only"];
+  assert.equal(moveByKey(labels, 0, "ArrowDown"), 1);
+  assert.equal(moveByKey(labels, 0, "ArrowUp"), 2);
+  assert.equal(moveByKey(labels, 1, "Home"), 0);
+  assert.equal(moveByKey(labels, 0, "End"), 2);
+  assert.equal(moveByKey(labels, 0, "r"), 2);
+  assert.equal(moveByKey(labels, 0, "z"), null);
+});
+
+test("selected code goes with one message, unless it holds keys or is not of the project", () => {
+  const selected = new Selected();
+  const editor = (fsPath, text = "one\ntwo", end = { line: 2, character: 3 }, scheme = "file") => ({
+    document: { uri: { scheme, fsPath }, getText: () => text },
+    selection: { isEmpty: !text, start: { line: 1, character: 0 }, end },
+  });
+  const isOurs = (file) => file.startsWith("/p/");
+  const now = (one, attached = []) => selected.now(one, attached, isOurs);
+  const code = { path: "/p/a.js", lines: "2-3", text: "one\ntwo" };
+  assert.deepEqual(now(editor("/p/a.js")), code);
+  assert.equal(now(editor("/p/a.js", "one\n", { line: 2, character: 0 })).lines, "2");
+  assert.equal(now(editor("/p/a.js"), [code]), undefined);
+  assert.equal(now(editor("/p/.env.example")).lines, "2-3");
+  for (const file of ["/p/.env", "/p/.env.local", "/p/prod.env", "/p/.envrc", "/else/a.js"]) {
+    assert.equal(now(editor(file)), undefined, file);
+  }
+  for (const text of ["", " \n", "x".repeat(50_001)]) assert.equal(now(editor("/p/a.js", text)), undefined);
+  assert.equal(now(editor("/p/a.js", "one", undefined, "output")), undefined);
+  assert.equal(now(undefined), undefined);
+
+  // It is sent or removed, and stays in the editor. Then the user selects again.
+  selected.finish(code);
+  assert.equal(now(editor("/p/a.js")), undefined);
+  assert.equal(now(editor("/p/b.js")).path, "/p/b.js");
+  selected.renew("/p/a.js");
+  assert.deepEqual(now(editor("/p/a.js")), code);
+});
+
+/** A home without keys, and a provider that takes one key. */
+async function provider(t, accepts = "good-key-12345") {
+  const server = http.createServer((request, response) => {
+    const isGood = request.headers["x-api-key"] === accepts;
+    response.writeHead(isGood ? 200 : 401, { "content-type": "application/json" });
+    response.end(JSON.stringify(isGood ? { data: [] } : { error: { message: "no" } }));
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => server.close());
+  const home = folder(t);
+  const url = `http://127.0.0.1:${server.address().port}`;
+  const own = { HOME: home, USERPROFILE: home, KESTREL_CREDENTIAL_STORE: "file", ANTHROPIC_BASE_URL: url };
+  const env = { ...process.env, ...own };
+  for (const name of ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "ANTHROPIC_API_KEY", "KESTREL_CONFIG"]) delete env[name];
+  return { env, server };
+}
+
+// Windows always gives the folder of the real user, whose keys are not for a test.
+const elsewhere = { skip: process.platform === "win32" };
+test("a key is saved only if the provider takes it, or the user is sure", elsewhere, async (t) => {
+  const { env, server } = await provider(t);
+  const find = async () => (await signIns(kestrel(), { env })).find(({ id }) => id === "anthropic");
+  const to = await find();
+  assert.equal(to.source, null);
+  assert.match(to.keyUrl, /^https:/);
+  await assert.rejects(saveKey(kestrel(), to, "bad-key-123456", { env }), {
+    message: `${to.name} does not accept this key.`,
+  });
+  assert.equal((await find()).source, null);
+  const said = await saveKey(kestrel(), to, "good-key-12345", { env });
+  const { model, isNew } = modelIn(said);
+  assert.match(model, /^anthropic\/claude-/);
+  assert.equal(isNew, true);
+  assert.deepEqual(modelIn(`A key.\nStill using ${model}.\n`), { model, isNew: false });
+  assert.deepEqual(modelIn("Saved.\n"), { model: undefined, isNew: false });
+  assert.ok((await find()).source);
+
+  server.closeAllConnections();
+  await new Promise((resolve) => server.close(resolve));
+  await assert.rejects(saveKey(kestrel(), to, "other-key-12345", { env }), { canSkip: true });
+  await saveKey(kestrel(), to, "other-key-12345", { env, isSure: true });
+});
+
+test("the page of ChatGPT is read from what Kestrel prints", () => {
+  const url = "https://auth.openai.com/oauth/authorize?scope=openid%20email&state=a";
+  const wait = "Waiting for sign-in to complete ...\n";
+  const shown = `Open this URL in your browser to sign in with ChatGPT:\n  ${url}\n`;
+  assert.deepEqual(readPage(shown), { url, code: undefined, isReady: false });
+  assert.deepEqual(readPage(shown + wait), { url, code: undefined, isReady: true });
+  const device = `To sign in with ChatGPT, open:\r\n  https://a.example/codex\r\nAnd enter code: AB-12\r\n${wait}`;
+  assert.deepEqual(readPage(device), { url: "https://a.example/codex", code: "AB-12", isReady: true });
+});
+
+test("nothing happens if no provider is chosen", async () => {
+  let items;
+  const window = { showQuickPick: async (all) => void (items = all) };
+  assert.equal(await signIn({ window }, kestrel()), undefined);
+  assert.deepEqual([items[0].to.id, items.length > 5], ["chatgpt", true]);
 });

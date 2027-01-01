@@ -236,7 +236,11 @@ fn commands_reach_only_what_the_user_allows() {
     {
         let place = home.join(".docker/desktop");
         std::fs::create_dir_all(&place).unwrap();
-        let _open = std::os::unix::net::UnixListener::bind(place.join("docker.sock")).unwrap();
+        // By a short way, as the path of a socket may have only 108 bytes.
+        let short = TempDir::new().unwrap();
+        let link = short.path().join("d");
+        std::os::unix::fs::symlink(&place, &link).unwrap();
+        let _open = std::os::unix::net::UnixListener::bind(link.join("docker.sock")).unwrap();
         let look = "ls ~/.docker/desktop; test -S ~/.docker/desktop/docker.sock && echo reached";
         let seen = run("", look);
         assert!(seen.contains("docker.sock"), "{seen}");
@@ -291,6 +295,7 @@ fn a_project_cannot_open_the_sandbox() {
     std::fs::write(
         dir.path().join("kestrel.toml"),
         "sandbox_writable = [\"~/x\"]\nsandbox_readable = [\"~/.ssh\"]\nsandbox_localhost = true\n\
+         sandbox_windows_programs = true\n\
          plugin_catalogs = [\"https://example.com/c.json\"]\nweb_hosts = [\"*\"]\nmax_steps = 7\n",
     )
     .unwrap();
@@ -300,6 +305,7 @@ fn a_project_cannot_open_the_sandbox() {
     let config = HarnessConfig::load_with_trust(None, dir.path(), &trust).unwrap();
     assert!(config.sandbox_writable.is_empty() && config.sandbox_readable.is_empty());
     assert!(!config.sandbox_localhost && config.plugin_catalogs.is_empty());
+    assert!(!config.sandbox_windows_programs);
     assert!(config.web_hosts.is_empty());
     assert_eq!(config.max_steps, 7);
     let ignored = config.ignored_workspace_settings.join("\n");
@@ -307,6 +313,7 @@ fn a_project_cannot_open_the_sandbox() {
         "sandbox_writable",
         "sandbox_readable",
         "sandbox_localhost",
+        "sandbox_windows_programs",
         "plugin_catalogs",
         "web_hosts",
     ] {
@@ -315,6 +322,7 @@ fn a_project_cannot_open_the_sandbox() {
     let trusted =
         HarnessConfig::load_with_trust(None, dir.path(), &WorkspaceTrust::Always).unwrap();
     assert!(trusted.sandbox_localhost && trusted.sandbox_writable == ["~/x"]);
+    assert!(trusted.sandbox_windows_programs);
 }
 
 #[test]
@@ -406,7 +414,7 @@ fn going_on_later_keeps_a_stricter_mode_and_stays_out_of_git() {
     };
     run(&["--mode", "read-only", "run", "Hi"]);
     let said = run(&["--continue", "run", "Go on"]);
-    assert!(said.contains("Using read-only mode, as before"), "{said}");
+    assert!(said.contains("Using Read only mode, as before"), "{said}");
     let said = run(&["--continue", "--mode", "workspace-write", "run", "Go on"]);
     assert!(!said.contains("Using read-only"), "{said}");
     let said = run(&["--continue", "run", "Go on"]);

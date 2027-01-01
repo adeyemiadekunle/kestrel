@@ -13,11 +13,102 @@ use kestrel_core::suggest::{Cursor, INSTRUCTIONS};
 use kestrel_core::thinking::ThinkingLevel;
 use kestrel_core::tool_search::PortableToolCatalog;
 use kestrel_core::types::{CompletionRequest, Message, StreamEvent, TokenUsage, ToolDefinition};
-use kestrel_core::vm::{CodeModeVm, VmHost, VmLimits, VmToolOutput, VmToolSearchHit};
+use kestrel_core::vm::{
+    vm_abort, CodeModeVm, VmExecutionReport, VmHost, VmLimits, VmToolOutput, VmToolSearchHit,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
 use wasm_bindgen::prelude::*;
+
+const SUSPEND_SENTINEL: &str = "\0KESTREL_SUSPEND\0";
+const DEFAULT_WASM_MAX_OUTPUT_BYTES: usize = 262_144;
+const DEFAULT_WASM_MAX_STATE_BYTES: usize = 1_048_576;
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+struct WasmVmLimits {
+    max_steps: Option<usize>,
+    max_tool_calls: Option<usize>,
+    max_output_bytes: Option<usize>,
+    timeout_ms: Option<u64>,
+    max_state_bytes: Option<usize>,
+}
+
+#[cfg(target_arch = "wasm32")]
+fn now_ms() -> f64 {
+    js_sys::Date::now()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn now_ms() -> f64 {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs_f64() * 1000.0)
+        .unwrap_or(0.0)
+}
+
+fn parse_wasm_limits(limits_json: Option<&str>) -> Result<(VmLimits, usize, usize), String> {
+    let parsed: WasmVmLimits = match limits_json {
+        Some(raw) if !raw.trim().is_empty() => {
+            serde_json::from_str(raw).map_err(|e| format!("invalid limits JSON: {e}"))?
+        }
+        _ => WasmVmLimits::default(),
+    };
+    let mut limits = VmLimits::default();
+    if let Some(v) = parsed.max_steps {
+        limits.max_steps = v;
+    }
+    if let Some(v) = parsed.max_tool_calls {
+        limits.max_tool_calls = v;
+    }
+    let max_output_bytes = parsed
+        .max_output_bytes
+        .unwrap_or(DEFAULT_WASM_MAX_OUTPUT_BYTES);
+    limits.max_output_bytes = max_output_bytes;
+    if let Some(ms) = parsed.timeout_ms {
+        limits.timeout = Duration::from_millis(ms);
+    }
+    let max_state_bytes = parsed
+        .max_state_bytes
+        .unwrap_or(DEFAULT_WASM_MAX_STATE_BYTES);
+    Ok((limits, max_output_bytes, max_state_bytes))
+}
+
+fn report_output_bytes(report: &VmExecutionReport) -> usize {
+    let ret_bytes = serde_json::to_string(&report.return_value).map_or(0, |s| s.len());
+    let log_bytes: usize = report.logs.iter().map(String::len).sum();
+    ret_bytes.saturating_add(log_bytes)
+}
+
+fn classify_vm_error(message: &str) -> &'static str {
+    if message.contains("fuel exhausted")
+        || message.contains("exceeded max tool calls")
+        || message.contains("exceeds ")
+        || message.contains("nested too deeply")
+        || message.contains("too large")
+    {
+        "LIMIT_EXCEEDED"
+    } else if message.contains("timed out") {
+        "TIMEOUT"
+    } else {
+        "EXECUTION_ERROR"
+    }
+}
+
+fn parse_tool_output(raw: String) -> VmToolOutput {
+    if let Ok(parsed) = serde_json::from_str::<VmToolOutput>(&raw) {
+        parsed
+    } else {
+        VmToolOutput {
+            is_error: false,
+            content: raw,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct CustomWasmModel {
@@ -270,6 +361,35 @@ impl WasmHarness {
         Ok(count)
     }
 
+    /// Adds or updates a single `ToolDefinition` in the tool catalog, returning total tool count.
+    pub fn upsert_tool(&mut self, tool_json: &str) -> Result<usize, JsValue> {
+        let def: ToolDefinition = serde_json::from_str(tool_json)
+            .map_err(|e| JsValue::from_str(&format!("invalid tool JSON: {e}")))?;
+        if let Some(slot) = self.tool_defs.iter_mut().find(|t| t.name == def.name) {
+            *slot = def;
+        } else {
+            self.tool_defs.push(def);
+        }
+        self.catalog = PortableToolCatalog::build(self.tool_defs.clone());
+        Ok(self.tool_defs.len())
+    }
+
+    /// Removes a tool by name from the catalog, returning `true` if a tool was removed.
+    pub fn remove_tool(&mut self, name: &str) -> bool {
+        let before = self.tool_defs.len();
+        self.tool_defs.retain(|t| t.name != name);
+        let removed = self.tool_defs.len() < before;
+        if removed {
+            self.catalog = PortableToolCatalog::build(self.tool_defs.clone());
+        }
+        removed
+    }
+
+    /// Returns JSON array of all registered `ToolDefinition` objects.
+    pub fn list_tools(&self) -> String {
+        serde_json::to_string(&self.tool_defs).unwrap_or_else(|_| "[]".into())
+    }
+
     /// Searches registered tools using Okapi BM25 or `regex:<pattern>`.
     pub fn search_tools(&self, query: &str, limit: usize) -> String {
         let hits = self.catalog.search(query, limit);
@@ -296,6 +416,24 @@ impl WasmHarness {
             .collect();
         self.skill_catalog = PortableSkillCatalog::from_summaries(summaries);
         Ok(rendered)
+    }
+
+    /// Removes a registered skill by name (case-insensitive), returning `true` if removed.
+    pub fn remove_skill(&mut self, name: &str) -> bool {
+        let key = name.to_ascii_lowercase();
+        let before = self.skills.len();
+        self.skills
+            .retain(|s| s.frontmatter.name.to_ascii_lowercase() != key);
+        let removed = self.skills.len() < before;
+        if removed {
+            let summaries = self
+                .skills
+                .iter()
+                .map(|s| SkillSummary::from(&s.frontmatter))
+                .collect();
+            self.skill_catalog = PortableSkillCatalog::from_summaries(summaries);
+        }
+        removed
     }
 
     /// Returns JSON array of all registered skill summaries.
@@ -446,9 +584,317 @@ impl WasmHarness {
         serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
     }
 
+    /// Executes a TypeScript/JS Code Mode script in `CodeModeVm` with full sandbox limits,
+    /// wall-clock timeout, cancellation checks, and async suspend/replay support.
+    ///
+    /// `state_json` is the `state` that the script begins with, instead of that of the session. The
+    /// rounds of one replayed script have to begin alike, also if another script ends in between.
+    ///
+    /// Returns a JSON envelope with one of three statuses:
+    /// - `{"status": "completed", "report": VmExecutionReport}`
+    /// - `{"status": "suspended", "calls": [{"name": string, "args": any}]}`
+    /// - `{"status": "error", "code": string, "message": string}`
+    pub fn execute_code_with_options(
+        &mut self,
+        script: &str,
+        host_callback: Option<js_sys::Function>,
+        parallel_callback: Option<js_sys::Function>,
+        limits_json: Option<String>,
+        cancel_check: Option<js_sys::Function>,
+        state_json: Option<String>,
+    ) -> Result<String, JsValue> {
+        let (limits, max_output_bytes, max_state_bytes) =
+            match parse_wasm_limits(limits_json.as_deref()) {
+                Ok(v) => v,
+                Err(message) => {
+                    return Ok(json!({
+                        "status": "error",
+                        "code": "VALIDATION_ERROR",
+                        "message": message,
+                    })
+                    .to_string());
+                }
+            };
+
+        let given_state: Option<BTreeMap<String, Value>> =
+            match state_json.as_deref().map(serde_json::from_str).transpose() {
+                Ok(state) => state,
+                Err(e) => {
+                    return Ok(json!({
+                        "status": "error",
+                        "code": "VALIDATION_ERROR",
+                        "message": format!("invalid state JSON: {e}"),
+                    })
+                    .to_string());
+                }
+            };
+
+        if let Some(ref check) = cancel_check {
+            if check
+                .call0(&JsValue::NULL)
+                .ok()
+                .is_some_and(|v| v.is_truthy())
+            {
+                return Ok(json!({
+                    "status": "error",
+                    "code": "ABORTED",
+                    "message": "CodeMode VM execution was aborted",
+                })
+                .to_string());
+            }
+        }
+
+        struct OptionsVmHost<'a> {
+            catalog: &'a PortableToolCatalog,
+            state: &'a BTreeMap<String, Value>,
+            pending_state: Option<BTreeMap<String, Value>>,
+            cb: Option<js_sys::Function>,
+            parallel_cb: Option<js_sys::Function>,
+            cancel_check: Option<js_sys::Function>,
+            started_ms: f64,
+            timeout_ms: f64,
+            max_state_bytes: usize,
+            suspended: Option<Vec<(String, Value)>>,
+            cancelled: Cell<bool>,
+            timed_out: Cell<bool>,
+            state_limit_error: Option<String>,
+        }
+
+        impl OptionsVmHost<'_> {
+            fn check_cancel_or_timeout(&self) -> bool {
+                if self.suspended.is_some() || self.cancelled.get() || self.timed_out.get() {
+                    return true;
+                }
+                if let Some(ref check) = self.cancel_check {
+                    if check
+                        .call0(&JsValue::NULL)
+                        .ok()
+                        .is_some_and(|v| v.is_truthy())
+                    {
+                        self.cancelled.set(true);
+                        return true;
+                    }
+                }
+                if (now_ms() - self.started_ms) >= self.timeout_ms {
+                    self.timed_out.set(true);
+                    return true;
+                }
+                false
+            }
+        }
+
+        impl VmHost for OptionsVmHost<'_> {
+            fn call_tool(&mut self, name: &str, args: Value) -> anyhow::Result<VmToolOutput> {
+                if self.check_cancel_or_timeout() {
+                    return Err(vm_abort("CodeMode VM execution interrupted"));
+                }
+                let Some(ref func) = self.cb else {
+                    anyhow::bail!("no JS host_callback provided to handle tool '{name}'");
+                };
+                let args_str = serde_json::to_string(&args)?;
+                let res = func
+                    .call2(
+                        &JsValue::NULL,
+                        &JsValue::from_str(name),
+                        &JsValue::from_str(&args_str),
+                    )
+                    .map_err(|e| anyhow::anyhow!("JS tool callback error: {e:?}"))?;
+                let raw = res.as_string().unwrap_or_default();
+                if raw == SUSPEND_SENTINEL {
+                    self.suspended = Some(vec![(name.to_string(), args)]);
+                    return Err(vm_abort("CodeMode VM suspended for async tool call"));
+                }
+                Ok(parse_tool_output(raw))
+            }
+
+            fn call_tools_parallel(&mut self, specs: Vec<(String, Value)>) -> Vec<VmToolOutput> {
+                if self.check_cancel_or_timeout() {
+                    return Vec::new();
+                }
+                if let Some(ref func) = self.parallel_cb {
+                    let payload: Vec<Value> = specs
+                        .iter()
+                        .map(|(name, args)| json!({ "name": name, "args": args }))
+                        .collect();
+                    let specs_json =
+                        serde_json::to_string(&payload).unwrap_or_else(|_| "[]".into());
+                    match func.call1(&JsValue::NULL, &JsValue::from_str(&specs_json)) {
+                        Ok(res) => {
+                            let raw = res.as_string().unwrap_or_default();
+                            if raw == SUSPEND_SENTINEL {
+                                self.suspended = Some(specs);
+                                return Vec::new();
+                            }
+                            if let Ok(parsed) = serde_json::from_str::<Vec<VmToolOutput>>(&raw) {
+                                return parsed;
+                            }
+                            return specs
+                                .into_iter()
+                                .map(|_| VmToolOutput {
+                                    is_error: true,
+                                    content: "invalid JSON from JS parallel_callback".into(),
+                                })
+                                .collect();
+                        }
+                        Err(e) => {
+                            let msg = format!("JS parallel callback error: {e:?}");
+                            return specs
+                                .into_iter()
+                                .map(|_| VmToolOutput {
+                                    is_error: true,
+                                    content: msg.clone(),
+                                })
+                                .collect();
+                        }
+                    }
+                }
+                let mut out = Vec::with_capacity(specs.len());
+                for (name, args) in specs {
+                    match self.call_tool(&name, args) {
+                        Ok(res) => out.push(res),
+                        Err(e) => {
+                            if self.suspended.is_some()
+                                || self.cancelled.get()
+                                || self.timed_out.get()
+                            {
+                                return Vec::new();
+                            }
+                            out.push(VmToolOutput {
+                                is_error: true,
+                                content: e.to_string(),
+                            });
+                        }
+                    }
+                }
+                out
+            }
+
+            fn search_tools(&self, query: &str, limit: usize) -> Vec<VmToolSearchHit> {
+                self.catalog.search(query, limit)
+            }
+
+            fn load_state(&self) -> BTreeMap<String, Value> {
+                self.state.clone()
+            }
+
+            fn save_state(&mut self, state: BTreeMap<String, Value>) {
+                let bytes = serde_json::to_string(&state).map_or(usize::MAX, |s| s.len());
+                if bytes > self.max_state_bytes {
+                    self.state_limit_error = Some(format!(
+                        "CodeMode VM state size ({bytes} bytes) exceeds max_state_bytes ({})",
+                        self.max_state_bytes
+                    ));
+                    return;
+                }
+                self.pending_state = Some(state);
+            }
+
+            fn elapsed_us(&self) -> u128 {
+                ((now_ms() - self.started_ms).max(0.0) * 1000.0) as u128
+            }
+
+            fn is_timed_out(&self, _timeout: Duration) -> bool {
+                self.check_cancel_or_timeout()
+            }
+        }
+
+        let timeout_ms = limits.timeout.as_secs_f64() * 1000.0;
+        let mut host = OptionsVmHost {
+            catalog: &self.catalog,
+            state: given_state.as_ref().unwrap_or(&self.vm_state),
+            pending_state: None,
+            cb: host_callback,
+            parallel_cb: parallel_callback,
+            cancel_check,
+            started_ms: now_ms(),
+            timeout_ms,
+            max_state_bytes,
+            suspended: None,
+            cancelled: Cell::new(false),
+            timed_out: Cell::new(false),
+            state_limit_error: None,
+        };
+
+        match CodeModeVm::execute(script, &mut host, limits) {
+            Ok(report) => {
+                if let Some(message) = host.state_limit_error.take() {
+                    return Ok(json!({
+                        "status": "error",
+                        "code": "LIMIT_EXCEEDED",
+                        "message": message,
+                    })
+                    .to_string());
+                }
+                let out_bytes = report_output_bytes(&report);
+                if out_bytes > max_output_bytes {
+                    let message = format!(
+                        "CodeMode VM output ({out_bytes} bytes) exceeds limit ({max_output_bytes})"
+                    );
+                    return Ok(json!({
+                        "status": "error",
+                        "code": "LIMIT_EXCEEDED",
+                        "message": message,
+                    })
+                    .to_string());
+                }
+                if let Some(next_state) = host.pending_state.take() {
+                    self.vm_state = next_state;
+                }
+                serde_json::to_string(&json!({
+                    "status": "completed",
+                    "report": report,
+                }))
+                .map_err(|e| JsValue::from_str(&e.to_string()))
+            }
+            Err(err) => {
+                if let Some(calls) = host.suspended.take() {
+                    let calls_json: Vec<Value> = calls
+                        .into_iter()
+                        .map(|(name, args)| json!({ "name": name, "args": args }))
+                        .collect();
+                    return Ok(json!({
+                        "status": "suspended",
+                        "calls": calls_json,
+                    })
+                    .to_string());
+                }
+                if host.cancelled.get() {
+                    return Ok(json!({
+                        "status": "error",
+                        "code": "ABORTED",
+                        "message": "CodeMode VM execution was aborted",
+                    })
+                    .to_string());
+                }
+                if host.timed_out.get() {
+                    let message = format!("CodeMode VM timed out after {}ms", timeout_ms as u64);
+                    return Ok(json!({
+                        "status": "error",
+                        "code": "TIMEOUT",
+                        "message": message,
+                    })
+                    .to_string());
+                }
+                let message = err.to_string();
+                let code = classify_vm_error(&message);
+                Ok(json!({
+                    "status": "error",
+                    "code": code,
+                    "message": message,
+                })
+                .to_string())
+            }
+        }
+    }
+
     /// Returns the persistent VM `state` object as JSON.
     pub fn get_vm_state(&self) -> String {
         serde_json::to_string(&self.vm_state).unwrap_or_else(|_| "{}".into())
+    }
+
+    /// Clears the persistent VM `state` object for this harness session.
+    pub fn reset_vm_state(&mut self) {
+        self.vm_state.clear();
     }
 }
 
@@ -628,5 +1074,110 @@ return { top: found[0].name, count: [1, 2, 3].reduce((a, b) => a + b, 0) };
             .match_skill_triggers("check app", r#"["src/index.ts"]"#)
             .contains("web-perf"));
         assert!(h.search_skills("bundle", 5).contains("web-perf"));
+        assert!(h.remove_skill("WEB-PERF"));
+        assert!(!h.remove_skill("web-perf"));
+        assert_eq!(h.list_skills(), "[]");
+
+        let tool_json = json!({
+            "name": "ping_service",
+            "description": "Ping an external HTTP service",
+            "parameters": { "type": "object", "properties": {} }
+        })
+        .to_string();
+        assert_eq!(h.upsert_tool(&tool_json).unwrap(), 1);
+        assert!(h.list_tools().contains("ping_service"));
+        assert!(h.remove_tool("ping_service"));
+        assert!(!h.remove_tool("ping_service"));
+        assert_eq!(h.list_tools(), "[]");
+    }
+
+    #[test]
+    fn execute_code_with_options_enforces_limits_and_resets_state() {
+        let mut h = WasmHarness::new();
+
+        let ok_raw = h
+            .execute_code_with_options(
+                r#"state.count = 42; return { ok: true, n: state.count };"#,
+                None,
+                None,
+                Some(r#"{"max_steps": 5000, "max_state_bytes": 1024}"#.into()),
+                None,
+                None,
+            )
+            .unwrap();
+        let ok: Value = serde_json::from_str(&ok_raw).unwrap();
+        assert_eq!(ok["status"], "completed");
+        assert_eq!(ok["report"]["return_value"], json!({ "ok": true, "n": 42 }));
+        assert_eq!(h.get_vm_state(), r#"{"count":42}"#);
+
+        let fuel_raw = h
+            .execute_code_with_options(
+                r#"let x = 0; while (true) { x += 1; }"#,
+                None,
+                None,
+                Some(r#"{"max_steps": 200}"#.into()),
+                None,
+                None,
+            )
+            .unwrap();
+        let fuel: Value = serde_json::from_str(&fuel_raw).unwrap();
+        assert_eq!(fuel["status"], "error");
+        assert_eq!(fuel["code"], "LIMIT_EXCEEDED");
+
+        let out_raw = h
+            .execute_code_with_options(
+                r#"state.count = 99; let s = ""; for (let i = 0; i < 40; i++) { s = s + "aaaa"; } return s;"#,
+                None,
+                None,
+                Some(r#"{"max_output_bytes": 64}"#.into()),
+                None,
+                None,
+            )
+            .unwrap();
+        let out: Value = serde_json::from_str(&out_raw).unwrap();
+        assert_eq!(out["status"], "error");
+        assert_eq!(out["code"], "LIMIT_EXCEEDED");
+        // State stays transactional when output exceeds limit.
+        assert_eq!(h.get_vm_state(), r#"{"count":42}"#);
+
+        let state_raw = h
+            .execute_code_with_options(
+                r#"let s = ""; for (let i = 0; i < 40; i++) { s = s + "xxxx"; } state.big = s; return true;"#,
+                None,
+                None,
+                Some(r#"{"max_state_bytes": 64}"#.into()),
+                None,
+                None,
+            )
+            .unwrap();
+        let state_err: Value = serde_json::from_str(&state_raw).unwrap();
+        assert_eq!(state_err["status"], "error");
+        assert_eq!(state_err["code"], "LIMIT_EXCEEDED");
+        assert_eq!(h.get_vm_state(), r#"{"count":42}"#);
+
+        let bad_limits_raw = h
+            .execute_code_with_options("return 1;", None, None, Some("{bad".into()), None, None)
+            .unwrap();
+        let bad_limits: Value = serde_json::from_str(&bad_limits_raw).unwrap();
+        assert_eq!(bad_limits["status"], "error");
+        assert_eq!(bad_limits["code"], "VALIDATION_ERROR");
+
+        // A script that is replayed begins with the state it is given, and not with the newest.
+        let given_raw = h
+            .execute_code_with_options(
+                "state.count += 1; return state.count;",
+                None,
+                None,
+                None,
+                None,
+                Some(r#"{"count":7}"#.into()),
+            )
+            .unwrap();
+        let given: Value = serde_json::from_str(&given_raw).unwrap();
+        assert_eq!(given["report"]["return_value"], 8);
+        assert_eq!(h.get_vm_state(), r#"{"count":8}"#);
+
+        h.reset_vm_state();
+        assert_eq!(h.get_vm_state(), "{}");
     }
 }

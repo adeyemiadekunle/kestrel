@@ -25,9 +25,16 @@ from kestrel_sdk import (
 )
 
 
+def folder(prefix: Optional[str] = None) -> "tempfile.TemporaryDirectory[str]":
+    # Windows lets go of the files of a program only a moment after its end.
+    more = {"ignore_cleanup_errors": True} if os.name == "nt" else {}
+    return tempfile.TemporaryDirectory(prefix=prefix, **more)
+
+
 # What the tests use must not get into the log of the person who runs them.
-_HOME = tempfile.TemporaryDirectory()
-os.environ["HOME"] = _HOME.name
+_HOME = folder()
+os.environ["HOME"] = os.environ["USERPROFILE"] = _HOME.name
+os.environ["APPDATA"] = os.path.join(_HOME.name, "AppData")
 os.environ["KESTREL_TEST_USAGE_DIR"] = os.path.join(_HOME.name, "usage")
 os.environ.pop("XDG_DATA_HOME", None)
 
@@ -110,7 +117,7 @@ class TestPythonKestrelSdk(unittest.TestCase):
             async with AsyncKestrelClient(on_question=answer_later, **options) as client:
                 self.assertEqual((await client.prompt("go")).reply, "Done.")
 
-        with tempfile.TemporaryDirectory() as ws, scripted_model(ask_then_finish) as (url, asked):
+        with folder() as ws, scripted_model(ask_then_finish) as (url, asked):
             options = {
                 "workspace": ws,
                 "model": "openai/a",
@@ -146,7 +153,7 @@ class TestPythonKestrelSdk(unittest.TestCase):
             async with AsyncKestrelClient(**options) as client:
                 self.assertEqual((await client.prompt("go", schema=schema)).answer, given)
 
-        with tempfile.TemporaryDirectory() as ws, scripted_model(model) as (url, _asked):
+        with folder() as ws, scripted_model(model) as (url, _asked):
             options = {
                 "workspace": ws,
                 "model": "openai/a",
@@ -198,7 +205,7 @@ for line in sys.stdin:
         def model(n: int) -> dict:
             return tool_call("files__connect", {}) if n == 0 else {"content": "Done."}
 
-        with tempfile.TemporaryDirectory() as ws, scripted_model(model) as (url, asked):
+        with folder() as ws, scripted_model(model) as (url, asked):
             server = pathlib.Path(ws, "server.py")
             server.write_text(script)
             config = pathlib.Path(ws, "settings.toml")
@@ -224,7 +231,7 @@ for line in sys.stdin:
         def look(n: int) -> dict:
             return tool_call("glob_files", {"pattern": f"*.{n}"}) if n < 3 else {"content": "Done."}
 
-        with tempfile.TemporaryDirectory() as ws, scripted_model(look) as (url, asked):
+        with folder() as ws, scripted_model(look) as (url, asked):
             with KestrelClient(
                 workspace=ws,
                 model="openai/gpt-6.2-sol",
@@ -241,7 +248,7 @@ for line in sys.stdin:
                 self.assertEqual(client.prompt("go on").outcome, "finished")
 
     def test_other_folders_and_the_end_of_background_commands(self) -> None:
-        with tempfile.TemporaryDirectory() as ws, tempfile.TemporaryDirectory() as other:
+        with folder() as ws, folder() as other:
             file = pathlib.Path(other, "a.txt")
             file.write_text("from the other folder")
             steps = [
@@ -267,7 +274,7 @@ for line in sys.stdin:
                 self.assertIn("ended with exit code 3", asked[-1])
 
     def test_files_can_be_kept_from_kestrel(self) -> None:
-        with tempfile.TemporaryDirectory() as ws:
+        with folder() as ws:
             pathlib.Path(ws, "a.pem").write_text("what it says")
             steps = [tool_call("read_file", {"path": "a.pem"}), {"content": "Done."}]
             with scripted_model(lambda n: steps[min(n, 1)]) as (url, asked), KestrelClient(
@@ -283,7 +290,7 @@ for line in sys.stdin:
                 self.assertNotIn("what it says", asked[1])
 
     def test_suggestions(self) -> None:
-        with tempfile.TemporaryDirectory() as ws, scripted_model(lambda _: {"text": "b();"}) as (
+        with folder() as ws, scripted_model(lambda _: {"text": "b();"}) as (
             url,
             asked,
         ):
@@ -309,7 +316,7 @@ for line in sys.stdin:
 
     def test_the_context_can_be_seen_and_compacted(self) -> None:
         model = scripted_model(lambda _n: {"content": "Done."})
-        with tempfile.TemporaryDirectory() as ws, model as (url, asked):
+        with folder() as ws, model as (url, asked):
             agents = pathlib.Path(ws, ".kestrel", "agents")
             agents.mkdir(parents=True)
             (agents / "looker.md").write_text("---\ndescription: Looks.\ntools: Read\n---\nLook.\n")
@@ -336,7 +343,7 @@ for line in sys.stdin:
             args = {"path": "a.txt", "content": str(n)}
             return tool_call("write_file", args) if n % 2 == 0 else {"content": "Done."}
 
-        with tempfile.TemporaryDirectory() as ws, scripted_model(write) as (url, asked):
+        with folder() as ws, scripted_model(write) as (url, asked):
             with KestrelClient(
                 workspace=ws,
                 model="openai/gpt-6.2-sol",
@@ -372,7 +379,7 @@ for line in sys.stdin:
                 client.archive_session(copy)
                 self.assertEqual([s["session_id"] for s in client.sessions()], [session])
                 self.assertEqual([s["session_id"] for s in client.sessions(archived=True)], [copy])
-                with tempfile.TemporaryDirectory() as other:
+                with folder() as other:
                     self.assertEqual(len(client.add_folder(other)), 1)
                     self.assertEqual(client.remove_folder(other), [])
                     moved = client.move_session(copy, other)
@@ -384,7 +391,7 @@ for line in sys.stdin:
         def answer(n: int) -> dict:
             return {"content": "Done."}
 
-        with tempfile.TemporaryDirectory() as ws, scripted_model(answer) as (url, asked):
+        with folder() as ws, scripted_model(answer) as (url, asked):
             with KestrelClient(
                 workspace=ws,
                 model="openai/gpt-6.2-sol",
@@ -404,7 +411,7 @@ for line in sys.stdin:
             self.assertEqual(efforts, ["low", "max", None])
 
     def test_sync_client_streaming_callbacks_skills_commands_and_memory(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="kestrel-py-sdk-") as tmp:
+        with folder(prefix="kestrel-py-sdk-") as tmp:
             ws = pathlib.Path(tmp)
             trust_file = ws / "trust.json"
             (ws / "README.md").write_text("# Python SDK Test Repo\n", encoding="utf-8")
@@ -425,7 +432,7 @@ for line in sys.stdin:
             ) as client:
                 info = client.info()
                 self.assertEqual(info["model"], "mock://echo")
-                self.assertTrue(len(client.models.list("gemini")) > 0)
+                self.assertTrue(len(client.models.list("gemini", all=True)) > 0)
 
                 # Register bidirectional Python host tool via @client.tool decorator
                 # (including a nested client RPC call back into Kestrel while tool.invoke is in flight!)
@@ -501,7 +508,7 @@ for line in sys.stdin:
 
     def test_async_client_streaming_and_codemode(self) -> None:
         async def run() -> None:
-            with tempfile.TemporaryDirectory(prefix="kestrel-py-async-") as tmp:
+            with folder(prefix="kestrel-py-async-") as tmp:
                 ws = pathlib.Path(tmp)
                 trust_file = ws / "trust.json"
                 async with AsyncKestrelClient(
@@ -526,7 +533,7 @@ for line in sys.stdin:
         asyncio.run(run())
 
     def test_changes_can_be_shown_undone_and_done_again(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="kestrel-py-undo-") as tmp:
+        with folder(prefix="kestrel-py-undo-") as tmp:
             file = pathlib.Path(tmp) / "notes.py"
             file.write_text("def before(): pass\n", encoding="utf-8")
             with KestrelClient(
@@ -544,7 +551,7 @@ for line in sys.stdin:
                 self.assertEqual(client.worktrees.list(), [])
 
     def test_http_client_authenticates_with_token(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="kestrel-py-http-") as tmp:
+        with folder(prefix="kestrel-py-http-") as tmp:
             daemon = subprocess.Popen(
                 [resolve_kestrel_binary(), "-w", tmp, "-m", "mock://echo"]
                 + ["serve", "--http", "127.0.0.1:0"],
@@ -561,6 +568,9 @@ for line in sys.stdin:
                     url = re.search(r"http://[\d.]+:\d+", line)
                 client = KestrelHttpClient(url[0], token="test-token")
                 self.assertIn("42", client.exec_code("return 42;").content)
+                failed = client.exec_code("throw new Error('no luck');")
+                self.assertTrue(failed.is_error)
+                self.assertIn("no luck", failed.content)
                 self.assertIn("hi", client.prompt("hi").reply)
                 self.assertEqual(client.usage_report(7)["days"], 7)
                 with self.assertRaisesRegex(KestrelRpcError, "suggestion_model"):
@@ -588,7 +598,7 @@ for line in sys.stdin:
         server = ThreadingHTTPServer(("127.0.0.1", 0), Held)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
-            with tempfile.TemporaryDirectory() as ws, KestrelClient(
+            with folder() as ws, KestrelClient(
                 workspace=ws,
                 model="openai/a",
                 base_url=f"http://127.0.0.1:{server.server_port}",
@@ -613,7 +623,9 @@ for line in sys.stdin:
             server.server_close()
 
     def test_closing_during_a_turn_also_ends_its_command(self) -> None:
-        command = "echo $$ > pid.tmp; mv pid.tmp pid; sleep 300; true"
+        # On Windows, the shell of Git has numbers of its own.
+        own = "cat /proc/$$/winpid" if os.name == "nt" else "echo $$"
+        command = f"{own} > pid.tmp; mv pid.tmp pid; sleep 300; true"
         call = {
             "index": 0,
             "id": "c",
@@ -636,6 +648,12 @@ for line in sys.stdin:
                 pass
 
         def runs(pid: int) -> bool:
+            if os.name == "nt":
+                # There, `os.kill` with 0 is Ctrl+C.
+                found = subprocess.run(
+                    ["tasklist", "/NH", "/FI", f"PID eq {pid}"], capture_output=True, text=True
+                )
+                return str(pid) in found.stdout.split()
             try:
                 os.kill(pid, 0)
                 return True
@@ -651,7 +669,7 @@ for line in sys.stdin:
         server = ThreadingHTTPServer(("127.0.0.1", 0), Model)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
-            with tempfile.TemporaryDirectory() as ws, ThreadPoolExecutor() as pool:
+            with folder() as ws, ThreadPoolExecutor() as pool:
                 client = KestrelClient(
                     workspace=ws,
                     # In the sandbox of Linux, the command would only know its number in there.
@@ -674,7 +692,7 @@ for line in sys.stdin:
             server.server_close()
 
     def test_tools_need_approval_unless_marked_read_only(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="kestrel-py-ro-") as tmp:
+        with folder(prefix="kestrel-py-ro-") as tmp:
             with KestrelClient(
                 workspace=tmp,
                 model="mock://echo",
@@ -687,13 +705,15 @@ for line in sys.stdin:
                 self.assertEqual(calls, [])
 
     def test_exited_process_reports_its_stderr(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="kestrel-py-exit-") as tmp:
-            fake = pathlib.Path(tmp) / "fake"
+        with folder(prefix="kestrel-py-exit-") as tmp:
+            script = pathlib.Path(tmp) / "fake.py"
             # More stderr than a pipe holds, to show that it is being read.
-            fake.write_text(
-                "#!/bin/sh\nhead -c 300000 /dev/zero | tr '\\0' 'x\\n' >&2\n"
-                "echo >&2; echo fatal: bad config >&2; exit 3\n"
+            script.write_text(
+                "import sys\nsys.stderr.write('x\\n' * 150_000)\nsys.exit('fatal: bad config')\n"
             )
+            fake = pathlib.Path(tmp) / ("fake.cmd" if os.name == "nt" else "fake")
+            start = "@" if os.name == "nt" else "#!/bin/sh\nexec "
+            fake.write_text(f'{start}"{sys.executable}" "{script}"\n')
             fake.chmod(0o755)
             client = KestrelClient(binary_path=str(fake), timeout=20)
             try:
@@ -710,7 +730,7 @@ for line in sys.stdin:
                 return tool_call("bash", {"command": "echo py-approved"})
             return {"content": "Done."}
 
-        with tempfile.TemporaryDirectory() as ws, scripted_model(model) as (url, asked):
+        with folder() as ws, scripted_model(model) as (url, asked):
             with KestrelClient(
                 workspace=ws,
                 model="openai/a",
@@ -730,7 +750,81 @@ for line in sys.stdin:
                 self.assertIn("iVBORw0KGgo=", asked[0])
                 mode = client.set_mode("read-only")
                 self.assertEqual(mode["permission_mode"], "read-only")
+                for name, value, label in [
+                    ("manual", "interactive", "Manual"),
+                    ("accept-edits", "accept-edits", "Accept edits"),
+                    ("auto", "workspace-write", "Auto"),
+                ]:
+                    mode = client.set_mode(name)
+                    self.assertEqual((mode["permission_mode"], mode["label"]), (value, label))
                 self.assertEqual(client.list_tasks(), [])
+
+    def test_breaking_out_of_a_stream_frees_the_session(self) -> None:
+        def model(n: int) -> dict:
+            return tool_call("bash", {"command": "sleep 30"}) if n % 2 == 0 else {"content": "Free."}
+
+        with folder() as ws, scripted_model(model) as (url, _):
+            options = dict(
+                workspace=ws,
+                model="openai/a",
+                base_url=url,
+                api_key="test-key",
+                mode="workspace-write",
+                binary_path=resolve_kestrel_binary(),
+            )
+            start = time.monotonic()
+            with KestrelClient(**options) as client:
+                for event in client.stream_prompt("Wait"):
+                    if event["type"] == "tool_call_requested":
+                        break
+                self.assertEqual(client.prompt("And now?").reply, "Free.")
+
+            async def leave() -> str:
+                async with AsyncKestrelClient(**options) as client:
+                    stream = client.stream_prompt("Wait")
+                    async for event in stream:
+                        if event["type"] == "tool_call_requested":
+                            break
+                    await stream.aclose()
+                    return (await client.prompt("And now?")).reply
+
+            self.assertEqual(asyncio.run(leave()), "Free.")
+            self.assertLess(time.monotonic() - start, 40)
+
+    def test_scripts_and_worktrees_ask_on_approval(self) -> None:
+        with folder() as ws:
+            for args in (["init", "-q"], ["commit", "-qm", "first", "--allow-empty"]):
+                own = ["-c", "user.name=a", "-c", "user.email=a@b.test"]
+                subprocess.run(["git", *own, *args], cwd=ws, check=True)
+            asked = []
+            decision = ["allow_once"]
+
+            def approve(request: dict) -> str:
+                asked.append(request["action"])
+                # It can call back while it decides.
+                self.assertTrue(client.info()["version"])
+                return decision[0]
+
+            with KestrelClient(
+                workspace=ws,
+                model="mock://echo",
+                mode="interactive",
+                binary_path=resolve_kestrel_binary(),
+                on_approval=approve,
+            ) as client:
+                script = 'return tools.write_file({ path: "b.txt", content: "b" });'
+                run = client.exec_code(script)
+                self.assertFalse(run.is_error, run.content)
+                self.assertEqual((pathlib.Path(ws) / "b.txt").read_text(), "b")
+                self.assertTrue(asked)
+                before = len(asked)
+                made = client.worktrees.create(label="mine")
+                self.assertGreater(len(asked), before)
+                client.worktrees.remove(made["id"])
+                decision[0] = "deny"
+                with self.assertRaises(KestrelRpcError):
+                    client.worktrees.create(label="other")
+                self.assertEqual(client.worktrees.list(), [])
 
 
 if __name__ == "__main__":

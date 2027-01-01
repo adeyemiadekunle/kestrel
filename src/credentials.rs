@@ -1,7 +1,7 @@
 //! API keys saved with `kestrel auth login`.
 //!
-//! Keys go into the operating system's credential store. `credentials.json` in the user's config
-//! directory records which keys exist, so nothing else has to open the store to find out, and holds
+//! Keys go into the operating system's credential store, on a Mac all into one entry (see
+//! `together`). `credentials.json` in the user's config directory records which keys exist, so nothing else has to open the store to find out, and holds
 //! the key itself only when no store is available. Each key is tied to the endpoint it was saved
 //! for and is never offered to another one.
 
@@ -10,7 +10,9 @@ use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
+use std::time::Instant;
 
 const SERVICE: &str = "kestrel";
 
@@ -28,6 +30,9 @@ struct Record {
     base_url: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     key: Option<String>,
+    /// The user has chosen another sign-in to the same provider since.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    is_put_aside: bool,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -112,6 +117,40 @@ fn cache_name(path: &Path, entry: &str) -> String {
     format!("{}\0{entry}", path.display())
 }
 
+/// Held while the store is opened, as the system may ask the user: one question at a time.
+static OPENING: Mutex<()> = Mutex::new(());
+
+/// Why saved keys could not be read when they were last needed, and when that was.
+static PROBLEMS: Mutex<BTreeMap<String, (Instant, String)>> = Mutex::new(BTreeMap::new());
+
+/// Whether the program has a window, so that somebody can answer the system.
+static HAS_WINDOW: AtomicBool = AtomicBool::new(false);
+
+/// When the user last did something that needs a key. See [`ask_again`].
+static ASKED_FOR: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// Call this when the user does something that needs a key, such as sending a message. Until then, a
+/// key that could not be read counts as not readable, so that the system does not ask again and
+/// again after a no.
+pub(crate) fn ask_again() {
+    *ASKED_FOR.lock().unwrap() = Some(Instant::now());
+}
+
+/// Lets the system ask the user for permission to read a saved key. For a program with a window:
+/// without this, only one in a terminal lets it ask, as the question would wait for ever where
+/// nobody sees it.
+pub fn let_system_ask() {
+    HAS_WINDOW.store(true, Ordering::Relaxed);
+}
+
+/// Why the key saved for this endpoint could not be read when it was last needed, without opening
+/// the credential store.
+pub(crate) fn problem_for(account: &str, base_url: &str) -> Option<String> {
+    let name = cache_name(&index_path()?, &entry_name(account, base_url));
+    let problems = PROBLEMS.lock().unwrap();
+    problems.get(&name).map(|(_, problem)| problem.clone())
+}
+
 fn needs_account(provider: ProviderKind) -> Result<&'static str> {
     account(provider).with_context(|| format!("provider '{provider}' does not use an API key"))
 }
@@ -139,6 +178,7 @@ pub(crate) fn save_for(account: &str, base_url: &str, key: &str) -> Result<Saved
         provider: account.to_string(),
         base_url: base_url.trim_end_matches('/').to_string(),
         key: (location == Location::File).then(|| key.to_string()),
+        is_put_aside: false,
     };
     let saved = describe(&record, &path);
     let previous = index.keys.insert(entry.clone(), record);
@@ -146,11 +186,35 @@ pub(crate) fn save_for(account: &str, base_url: &str, key: &str) -> Result<Saved
     if location == Location::File && previous.is_some_and(|r| r.location == Location::Os) {
         let _ = os_store::delete(&entry);
     }
-    cache()
-        .lock()
-        .unwrap()
-        .insert(cache_name(&path, &entry), key.to_string());
+    let name = cache_name(&path, &entry);
+    PROBLEMS.lock().unwrap().remove(&name);
+    cache().lock().unwrap().insert(name, key.to_string());
     Ok(saved)
+}
+
+/// Keeps a saved key without using it, or uses it again. Returns whether there is one.
+pub(crate) fn put_aside(provider: ProviderKind, base_url: &str, aside: bool) -> Result<bool> {
+    let path = index_path().context("no user config directory on this system")?;
+    let _lock = lock_file(INDEX_LOCK)?;
+    let mut index = read_index(&path)?;
+    let entry = entry_name(needs_account(provider)?, base_url);
+    let Some(record) = index.keys.get_mut(&entry) else {
+        return Ok(false);
+    };
+    if record.is_put_aside != aside {
+        record.is_put_aside = aside;
+        write_index(&path, &index)?;
+    }
+    Ok(true)
+}
+
+pub(crate) fn is_put_aside(provider: ProviderKind, base_url: &str) -> bool {
+    let index = index_path().and_then(|path| read_index(&path).ok());
+    let entry = account(provider).map(|account| entry_name(account, base_url));
+    index
+        .zip(entry)
+        .and_then(|(index, entry)| Some(index.keys.get(&entry)?.is_put_aside))
+        .unwrap_or(false)
 }
 
 /// Removes every key saved for a provider, or only the one for `base_url`.
@@ -179,7 +243,9 @@ pub(crate) fn remove_for(account: &str, base_url: Option<&str>) -> Result<Vec<Sa
         }
         index.keys.remove(&name);
         write_index(&path, &index)?;
-        cache().lock().unwrap().remove(&cache_name(&path, &name));
+        let cached = cache_name(&path, &name);
+        PROBLEMS.lock().unwrap().remove(&cached);
+        cache().lock().unwrap().remove(&cached);
         removed.push(describe(&record, &path));
     }
     Ok(removed)
@@ -242,10 +308,85 @@ pub(crate) fn load_for(account: &str, base_url: &str) -> Result<Option<String>> 
     if let Some(key) = cache().lock().unwrap().get(&cached) {
         return Ok(Some(key.clone()));
     }
-    let key = os_store::get(&entry)
-        .with_context(|| format!("could not read the saved key from {}", os_store::NAME))?;
-    cache().lock().unwrap().insert(cached, key.clone());
-    Ok(Some(key))
+    let asked_for = *ASKED_FOR.lock().unwrap();
+    open_once(&cached, asked_for, || {
+        let found = os_store::get(&entry)
+            .with_context(|| format!("could not read the saved key from {}", os_store::NAME));
+        if os_store::ALL_IN_ONE {
+            let others = index.keys.iter();
+            let others = others.filter(|(name, r)| **name != entry && r.location == Location::Os);
+            let others = others.map(|(name, _)| (cache_name(&path, name), name.as_str()));
+            note_others(others.collect(), &found);
+        }
+        found.map(|found| found.key)
+    })
+    .map(Some)
+}
+
+/// A key from the store, and the others that came with it.
+struct Found {
+    key: String,
+    others: BTreeMap<String, String>,
+}
+
+#[cfg(not(target_os = "macos"))]
+impl Found {
+    fn alone(key: String) -> Self {
+        let others = BTreeMap::new();
+        Self { key, others }
+    }
+}
+
+/// What opening the one entry says about the other keys in it, so that the system does not ask
+/// again for each of them. `others` are the names in the cache and in the entry.
+fn note_others(others: Vec<(String, &str)>, found: &Result<Found>) {
+    let mut problems = PROBLEMS.lock().unwrap();
+    for (cached, name) in others {
+        match found {
+            Ok(found) => {
+                if let Some(key) = found.others.get(name) {
+                    problems.remove(&cached);
+                    cache().lock().unwrap().insert(cached, key.clone());
+                }
+            }
+            Err(e) if e.is::<together::NotOpened>() => {
+                problems.insert(cached, (Instant::now(), format!("{e:#}")));
+            }
+            Err(_) => {}
+        }
+    }
+}
+
+/// Reads a key from the store. Whoever needs the same key meanwhile gets the same answer, also if
+/// the user said no, and the system does not ask again for each of them. Neither does it later,
+/// unless the user has done something that needs a key since, which was at `asked_for`.
+fn open_once(
+    name: &str,
+    asked_for: Option<Instant>,
+    read: impl FnOnce() -> Result<String>,
+) -> Result<String> {
+    let since = Instant::now();
+    let _turn = OPENING.lock().unwrap();
+    if let Some(key) = cache().lock().unwrap().get(name) {
+        return Ok(key.clone());
+    }
+    if let Some((at, problem)) = PROBLEMS.lock().unwrap().get(name) {
+        if *at >= since || asked_for.is_none_or(|asked_for| *at >= asked_for) {
+            bail!("{problem}");
+        }
+    }
+    let read = read();
+    let mut problems = PROBLEMS.lock().unwrap();
+    match &read {
+        Ok(key) => {
+            problems.remove(name);
+            cache().lock().unwrap().insert(name.into(), key.clone());
+        }
+        Err(e) => {
+            problems.insert(name.into(), (Instant::now(), format!("{e:#}")));
+        }
+    }
+    read
 }
 
 /// Like [`load_for`], but sees what another Kestrel saved since this one last looked.
@@ -266,6 +407,12 @@ pub(crate) fn lock_for(account: &str, base_url: &str) -> Result<std::fs::File> {
 /// Held while `credentials.json` is read and written again, or two that save at the same time
 /// would lose one of the keys.
 const INDEX_LOCK: &str = "index";
+
+/// Held while a settings file is read and written again. Without a place for it, settings can be
+/// changed nevertheless.
+pub(crate) fn lock_settings() -> Option<std::fs::File> {
+    lock_file("settings").ok()
+}
 
 fn lock_file(name: &str) -> Result<std::fs::File> {
     let dir = index_path().context("no user config directory on this system")?;
@@ -511,6 +658,161 @@ mod parts {
     }
 }
 
+/// Keeps all keys in one entry of the system's store. macOS asks the user for each entry, and again
+/// for each new version of the program, so with one entry it asks for all keys at once.
+///
+/// Versions before 0.14.0 gave each key an entry of its own. Such a key is moved when it is needed.
+/// If one of those versions saves a key again, that one is the newest, and is moved again.
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+mod together {
+    use super::Found;
+    use anyhow::{Context, Result};
+    use serde::{Deserialize, Serialize};
+    use std::collections::BTreeMap;
+
+    /// The names of the old entries all have an `@`.
+    const ALL: &str = "all-keys";
+    /// What is left in an old entry that macOS does not let this program remove. An older version
+    /// sends it as the key, so that the error of the provider says what to do.
+    const MOVED: &str = "moved-by-a-newer-kestrel-please-update";
+
+    pub trait Store {
+        /// `None` if there is no such entry. The system may ask the user.
+        fn get(&self, entry: &str) -> Result<Option<String>>;
+        /// Needs no permission, also for an entry of another version.
+        fn set(&self, entry: &str, value: &str) -> Result<()>;
+        /// Never asks the user, and fails instead.
+        fn delete(&self, entry: &str) -> Result<()>;
+        /// When the entry was last changed, or `None` if there is none. Needs no permission.
+        fn changed(&self, entry: &str) -> Result<Option<String>>;
+        /// Held while the entry is read and written again.
+        fn lock(&self) -> Result<Box<dyn std::any::Any>>;
+    }
+
+    /// The entry with all keys could not be read, so none of them could, and why.
+    #[derive(Debug)]
+    pub struct NotOpened(String);
+
+    impl std::fmt::Display for NotOpened {
+        fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str(&self.0)
+        }
+    }
+
+    impl std::error::Error for NotOpened {}
+
+    #[derive(Default, Clone, PartialEq, Serialize, Deserialize)]
+    struct Keys {
+        #[serde(default)]
+        keys: BTreeMap<String, String>,
+        /// Old entries that could not be removed, and when they were emptied.
+        #[serde(default)]
+        moved: BTreeMap<String, String>,
+    }
+
+    fn read(store: &dyn Store) -> Result<Keys> {
+        let all = store.get(ALL).map_err(|e| NotOpened(format!("{e:#}")))?;
+        // If it is damaged, the keys are lost, and the user can save them again.
+        Ok(all
+            .and_then(|all| serde_json::from_str(&all).ok())
+            .unwrap_or_default())
+    }
+
+    fn write(store: &dyn Store, keys: &Keys) -> Result<()> {
+        store.set(ALL, &serde_json::to_string(keys)?)
+    }
+
+    /// Whether an older version has saved this key since it was moved, or it never was.
+    fn is_old(store: &dyn Store, all: &Keys, entry: &str) -> Result<bool> {
+        let changed = store.changed(entry)?;
+        Ok(changed.is_some() && changed.as_ref() != all.moved.get(entry))
+    }
+
+    /// Removes an old entry, once its key is in the one with all of them.
+    fn clear(store: &dyn Store, all: &mut Keys, entry: &str) -> Result<()> {
+        all.moved.remove(entry);
+        if store.changed(entry)?.is_some() && store.delete(entry).is_err() {
+            store.set(entry, MOVED)?;
+            if let Some(changed) = store.changed(entry)? {
+                all.moved.insert(entry.into(), changed);
+            }
+        }
+        Ok(())
+    }
+
+    /// Puts a key with the others. It is there before its old entry is touched.
+    fn put(store: &dyn Store, mut all: Keys, entry: &str, value: &str) -> Result<()> {
+        let before = all.clone();
+        all.keys.insert(entry.into(), value.into());
+        if all != before {
+            write(store, &all)?;
+        }
+        let written = all.clone();
+        clear(store, &mut all, entry)?;
+        if all != written {
+            write(store, &all)?;
+        }
+        Ok(())
+    }
+
+    pub fn set(store: &dyn Store, entry: &str, value: &str) -> Result<()> {
+        let _lock = store.lock()?;
+        match read(store) {
+            Ok(all) => put(store, all, entry, value),
+            // Without permission for the others, it gets its own entry, and is moved later.
+            Err(_) => store.set(entry, value),
+        }
+    }
+
+    pub fn get(store: &dyn Store, entry: &str) -> Result<Found> {
+        // No other Kestrel changes the keys while an old one is moved, so that each entry has to be
+        // opened only once: the system can ask each time.
+        let lock = match store.changed(entry)? {
+            Some(_) => store.lock().ok(),
+            None => None,
+        };
+        let mut all = read(store)?;
+        if is_old(store, &all, entry)? {
+            let old = store.get(entry)?.filter(|value| value != MOVED);
+            if let Some(key) = old {
+                // If it cannot be moved, it works where it is.
+                if lock.is_some() {
+                    let _ = put(store, all.clone(), entry, &key);
+                }
+                all.keys.insert(entry.into(), key);
+            } else if !all.keys.contains_key(entry) {
+                // Another Kestrel has moved it meanwhile.
+                all = read(store)?;
+            }
+        }
+        let key = all.keys.remove(entry);
+        let key = key.context("it is no longer there; log in again")?;
+        // One that an older version saved since is not known yet.
+        let is_new = |name: &String| matches!(is_old(store, &all, name), Ok(false));
+        let others = all.keys.iter().filter(|(name, _)| is_new(name));
+        let others = others.map(|(name, key)| (name.clone(), key.clone()));
+        Ok(Found {
+            key,
+            others: others.collect(),
+        })
+    }
+
+    pub fn delete(store: &dyn Store, entry: &str) -> Result<()> {
+        let _lock = store.lock()?;
+        let mut all = read(store)?;
+        let before = all.clone();
+        all.keys.remove(entry);
+        clear(store, &mut all, entry)?;
+        if all.keys.is_empty() && all.moved.is_empty() && store.delete(ALL).is_ok() {
+            return Ok(());
+        }
+        if all != before {
+            write(store, &all)?;
+        }
+        Ok(())
+    }
+}
+
 /// Trims a pasted key and refuses anything that cannot be sent in an HTTP header.
 pub fn clean_key(raw: &str) -> Result<String> {
     let key = raw.trim();
@@ -525,68 +827,139 @@ pub fn clean_key(raw: &str) -> Result<String> {
 
 #[cfg(target_os = "macos")]
 mod os_store {
-    use super::SERVICE;
-    use anyhow::{bail, Result};
+    use super::{together, Found, SERVICE};
+    use anyhow::Result;
     use security_framework::base::Error;
+    use security_framework::item::{ItemClass, ItemSearchOptions};
     use security_framework::os::macos::keychain::{KeychainUserInteractionLock, SecKeychain};
     use security_framework::passwords::{
         delete_generic_password, get_generic_password, set_generic_password,
     };
     use std::io::IsTerminal;
+    use std::sync::atomic::Ordering;
+    use std::sync::{Mutex, MutexGuard};
 
     pub const NAME: &str = "macOS Keychain";
+    pub const ALL_IN_ONE: bool = true;
     const NOT_FOUND: i32 = -25300;
     const INTERACTION_NOT_ALLOWED: i32 = -25308;
+    /// Also for a key that another version of the program saved, when macOS may not ask.
+    const AUTH_FAILED: i32 = -25293;
+    const CANCELED: i32 = -128;
+
+    /// Whether macOS may ask is one setting for the whole program. So only one at a time changes it,
+    /// or the first to finish would let macOS ask while another still counts on it not to.
+    static SETTING: Mutex<()> = Mutex::new(());
+
+    /// The fields are dropped in this order.
+    pub(super) struct Quiet {
+        _setting: Option<KeychainUserInteractionLock>,
+        _turn: MutexGuard<'static, ()>,
+    }
 
     /// macOS may ask for permission in a window, for example after an upgrade. With nobody there
     /// to answer it, that would hang, so fail instead.
-    fn no_prompt_when_unattended() -> Option<KeychainUserInteractionLock> {
-        if std::io::stdin().is_terminal() || std::io::stderr().is_terminal() {
-            return None;
+    pub(super) fn no_prompt_when_unattended() -> Quiet {
+        no_prompt_if(!is_attended())
+    }
+
+    fn no_prompt_if(quiet: bool) -> Quiet {
+        let turn = SETTING.lock().unwrap();
+        let setting = quiet.then(SecKeychain::disable_user_interaction);
+        Quiet {
+            _setting: setting.and_then(Result::ok),
+            _turn: turn,
         }
-        SecKeychain::disable_user_interaction().ok()
+    }
+
+    fn is_attended() -> bool {
+        super::HAS_WINDOW.load(Ordering::Relaxed)
+            || std::io::stdin().is_terminal()
+            || std::io::stderr().is_terminal()
     }
 
     fn explain(e: Error) -> anyhow::Error {
-        if e.code() == INTERACTION_NOT_ALLOWED {
-            anyhow::anyhow!(
+        explain_to(e, is_attended())
+    }
+
+    pub(super) fn explain_to(e: Error, is_attended: bool) -> anyhow::Error {
+        match e.code() {
+            INTERACTION_NOT_ALLOWED | AUTH_FAILED if !is_attended => anyhow::anyhow!(
                 "macOS wants your permission first; run kestrel once in a terminal and choose Always Allow"
-            )
-        } else {
-            e.into()
+            ),
+            INTERACTION_NOT_ALLOWED | AUTH_FAILED | CANCELED => anyhow::anyhow!(
+                "macOS did not get your permission; try again and choose Always Allow"
+            ),
+            _ => e.into(),
+        }
+    }
+
+    /// The entries of one service.
+    pub(super) struct Keychain(pub &'static str);
+
+    impl together::Store for Keychain {
+        fn get(&self, entry: &str) -> Result<Option<String>> {
+            let _guard = no_prompt_when_unattended();
+            match get_generic_password(self.0, entry) {
+                Ok(bytes) => Ok(Some(String::from_utf8(bytes)?)),
+                Err(e) if e.code() == NOT_FOUND => Ok(None),
+                Err(e) => Err(explain(e)),
+            }
+        }
+
+        fn set(&self, entry: &str, value: &str) -> Result<()> {
+            let _guard = no_prompt_when_unattended();
+            set_generic_password(self.0, entry, value.as_bytes()).map_err(explain)
+        }
+
+        fn delete(&self, entry: &str) -> Result<()> {
+            let _guard = no_prompt_if(true);
+            match delete_generic_password(self.0, entry) {
+                Err(e) if e.code() != NOT_FOUND => Err(explain(e)),
+                _ => Ok(()),
+            }
+        }
+
+        fn changed(&self, entry: &str) -> Result<Option<String>> {
+            let _guard = no_prompt_if(true);
+            let mut search = ItemSearchOptions::new();
+            search.class(ItemClass::generic_password());
+            search.service(self.0).account(entry);
+            search.load_attributes(true).limit(1);
+            let found = match search.search() {
+                Err(e) if e.code() == NOT_FOUND => return Ok(None),
+                found => found.map_err(explain)?,
+            };
+            let about = found.first().and_then(|found| found.simplify_dict());
+            Ok(about.map(|mut about| about.remove("mdat").unwrap_or_default()))
+        }
+
+        fn lock(&self) -> Result<Box<dyn std::any::Any>> {
+            Ok(Box::new(super::lock_file("keychain")?))
         }
     }
 
     pub fn set(entry: &str, key: &str) -> Result<()> {
-        let _guard = no_prompt_when_unattended();
-        set_generic_password(SERVICE, entry, key.as_bytes()).map_err(explain)
+        together::set(&Keychain(SERVICE), entry, key)
     }
 
-    pub fn get(entry: &str) -> Result<String> {
-        let _guard = no_prompt_when_unattended();
-        match get_generic_password(SERVICE, entry) {
-            Ok(bytes) => Ok(String::from_utf8(bytes)?),
-            Err(e) if e.code() == NOT_FOUND => bail!("it is no longer there; log in again"),
-            Err(e) => Err(explain(e)),
-        }
+    pub fn get(entry: &str) -> Result<Found> {
+        together::get(&Keychain(SERVICE), entry)
     }
 
     pub fn delete(entry: &str) -> Result<()> {
-        let _guard = no_prompt_when_unattended();
-        match delete_generic_password(SERVICE, entry) {
-            Err(e) if e.code() != NOT_FOUND => Err(explain(e)),
-            _ => Ok(()),
-        }
+        together::delete(&Keychain(SERVICE), entry)
     }
 }
 
 #[cfg(windows)]
 mod os_store {
-    use super::{parts, sealed, SERVICE};
+    use super::{parts, sealed, Found, SERVICE};
     use anyhow::{Context, Result};
     use keyring_core::{api::CredentialStoreApi, Entry, Error};
 
     pub const NAME: &str = "Windows Credential Manager";
+    pub const ALL_IN_ONE: bool = false;
 
     fn open(entry: &str) -> Result<Entry> {
         let store = windows_native_keyring_store::Store::new()?;
@@ -621,9 +994,10 @@ mod os_store {
         parts::set(&Manager, entry, &sealed::seal(&secret_file()?, key)?)
     }
 
-    pub fn get(entry: &str) -> Result<String> {
+    pub fn get(entry: &str) -> Result<Found> {
         let value = parts::get(&Manager, entry)?;
-        Ok(sealed::open(&secret_file()?, &value)?.unwrap_or(value))
+        let key = sealed::open(&secret_file()?, &value)?.unwrap_or(value);
+        Ok(Found::alone(key))
     }
 
     /// Seals what an older version saved.
@@ -652,18 +1026,19 @@ mod os_store {
 
 #[cfg(not(any(target_os = "macos", windows)))]
 mod os_store {
-    use super::secret_tool;
+    use super::{secret_tool, Found};
     use anyhow::Result;
 
     pub const NAME: &str = "Secret Service keyring";
+    pub const ALL_IN_ONE: bool = false;
     const PROGRAM: &str = "secret-tool";
 
     pub fn set(entry: &str, key: &str) -> Result<()> {
         secret_tool::set(PROGRAM, entry, key)
     }
 
-    pub fn get(entry: &str) -> Result<String> {
-        secret_tool::get(PROGRAM, entry)
+    pub fn get(entry: &str) -> Result<Found> {
+        secret_tool::get(PROGRAM, entry).map(Found::alone)
     }
 
     pub fn delete(entry: &str) -> Result<()> {
@@ -754,14 +1129,15 @@ mod tests {
         let entry = format!("test-{}", std::process::id());
         let key = "k".repeat(3000);
         os_store::set(&entry, &key).unwrap();
-        let kept = os_store::get(&entry);
+        let get = || os_store::get(&entry).map(|found| found.key);
+        let kept = get();
         // What other programs see there.
         let seen = os_store::raw(&entry).unwrap();
         // One of an older version works, and is sealed later.
         os_store::set_raw(&entry, "made-up").unwrap();
-        let old = os_store::get(&entry);
+        let old = get();
         os_store::seal_old(&entry).unwrap();
-        let (sealed, same) = (os_store::raw(&entry).unwrap(), os_store::get(&entry));
+        let (sealed, same) = (os_store::raw(&entry).unwrap(), get());
         os_store::delete(&entry).unwrap();
         assert_eq!(kept.unwrap(), key);
         assert_eq!(
@@ -856,18 +1232,326 @@ mod tests {
         assert!(!args.contains("sk-secret-1"), "{args}");
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_keychain_that_wants_permission_is_not_called_a_wrong_password() {
+        // The second one comes for a key that another version of the program saved, and the third
+        // if the user closes the question.
+        for code in [-25308, -25293, -128] {
+            let error = || security_framework::base::Error::from_code(code);
+            let said = os_store::explain_to(error(), true).to_string();
+            assert!(said.contains("try again and choose Always Allow"), "{said}");
+            let said = os_store::explain_to(error(), false).to_string();
+            assert_eq!(said.contains("in a terminal"), code != -128, "{said}");
+        }
+    }
+
     /// Uses the real login Keychain under a throwaway name: `cargo test -- --ignored keychain`.
     #[cfg(target_os = "macos")]
     #[test]
     #[ignore]
     fn keychain_round_trip() {
-        let entry = format!("selftest-{}", std::process::id());
-        let result = os_store::set(&entry, "first")
-            .and_then(|()| os_store::set(&entry, "second"))
-            .and_then(|()| os_store::get(&entry));
-        os_store::delete(&entry).unwrap();
-        assert_eq!(result.unwrap(), "second");
-        assert!(os_store::get(&entry).is_err());
-        os_store::delete(&entry).unwrap();
+        use together::Store;
+        let store = os_store::Keychain("kestrel-selftest");
+        // As an older version saved it.
+        store.set("old@x", "first").unwrap();
+        let moved = together::get(&store, "old@x").map(|found| found.key);
+        let is_gone = store.changed("old@x").unwrap().is_none();
+        let result = together::set(&store, "new@x", "second")
+            .and_then(|()| together::get(&store, "new@x"))
+            .map(|found| (found.key, found.others.len()));
+        together::delete(&store, "old@x").unwrap();
+        together::delete(&store, "new@x").unwrap();
+        assert_eq!(moved.unwrap(), "first");
+        assert!(is_gone);
+        assert_eq!(result.unwrap(), ("second".into(), 1));
+        assert!(together::get(&store, "new@x").is_err());
+        assert!(store.changed("all-keys").unwrap().is_none());
+    }
+
+    /// The value, when it was changed, and which programs may read it.
+    type Entry = (String, u32, Vec<&'static str>);
+
+    /// A Keychain as macOS keeps it: another program needs the user's permission to read an entry
+    /// or to remove it, but not to overwrite it, which takes the permission from all others.
+    #[derive(Default)]
+    struct Chain {
+        entries: Mutex<BTreeMap<String, Entry>>,
+        clock: std::cell::Cell<u32>,
+        program: std::cell::Cell<&'static str>,
+        answer: std::cell::Cell<Answer>,
+        asked: std::cell::Cell<u32>,
+    }
+
+    #[derive(Default, Clone, Copy, PartialEq)]
+    enum Answer {
+        #[default]
+        Always,
+        Once,
+        No,
+    }
+
+    impl Chain {
+        fn run_as(&self, program: &'static str, answer: Answer) {
+            self.program.set(program);
+            self.answer.set(answer);
+            self.asked.set(0);
+        }
+        fn names(&self) -> Vec<String> {
+            self.entries.lock().unwrap().keys().cloned().collect()
+        }
+        fn key(&self, entry: &str) -> String {
+            together::get(self, entry).unwrap().key
+        }
+    }
+
+    impl together::Store for Chain {
+        fn get(&self, entry: &str) -> Result<Option<String>> {
+            let mut entries = self.entries.lock().unwrap();
+            let Some((value, _, allowed)) = entries.get_mut(entry) else {
+                return Ok(None);
+            };
+            if !allowed.contains(&self.program.get()) {
+                self.asked.set(self.asked.get() + 1);
+                match self.answer.get() {
+                    Answer::Always => allowed.push(self.program.get()),
+                    Answer::Once => {}
+                    Answer::No => bail!("the user said no"),
+                }
+            }
+            Ok(Some(value.clone()))
+        }
+        fn set(&self, entry: &str, value: &str) -> Result<()> {
+            self.clock.set(self.clock.get() + 1);
+            let mut entries = self.entries.lock().unwrap();
+            let program = self.program.get();
+            let allowed = match entries.remove(entry) {
+                Some((_, _, allowed)) if allowed.contains(&program) => allowed,
+                Some(_) => Vec::new(),
+                None => vec![program],
+            };
+            entries.insert(entry.into(), (value.into(), self.clock.get(), allowed));
+            Ok(())
+        }
+        fn delete(&self, entry: &str) -> Result<()> {
+            let mut entries = self.entries.lock().unwrap();
+            if let Some((_, _, allowed)) = entries.get(entry) {
+                anyhow::ensure!(allowed.contains(&self.program.get()), "not allowed");
+            }
+            entries.remove(entry);
+            Ok(())
+        }
+        fn changed(&self, entry: &str) -> Result<Option<String>> {
+            let entries = self.entries.lock().unwrap();
+            Ok(entries
+                .get(entry)
+                .map(|(_, changed, _)| changed.to_string()))
+        }
+        fn lock(&self) -> Result<Box<dyn std::any::Any>> {
+            Ok(Box::new(()))
+        }
+    }
+
+    /// What a version before 0.14.0 does when it saves keys.
+    fn saved_by_old(chain: &Chain, keys: &[(&str, &str)]) {
+        chain.run_as("old", Answer::Always);
+        for (entry, key) in keys {
+            together::Store::set(chain, entry, key).unwrap();
+        }
+    }
+
+    #[test]
+    fn all_keys_move_into_one_entry_that_is_asked_for_once() {
+        let chain = Chain::default();
+        let old = [("a@x", "1"), ("b@x", "2"), ("c@x", "3")];
+        saved_by_old(&chain, &old);
+        chain.run_as("new", Answer::Always);
+        for _ in 0..2 {
+            for (entry, key) in old {
+                assert_eq!(chain.key(entry), key);
+            }
+        }
+        // Once for each old entry, and never again.
+        assert_eq!(chain.asked.get(), 3);
+        assert_eq!(chain.names(), ["all-keys"]);
+
+        chain.run_as("newer", Answer::Always);
+        let found = together::get(&chain, "b@x").unwrap();
+        assert_eq!(found.key, "2");
+        let others = [("a@x", "1"), ("c@x", "3")].map(|(a, b)| (a.into(), b.into()));
+        assert_eq!(found.others, others.into());
+        together::set(&chain, "d@x", "4").unwrap();
+        assert_eq!(chain.key("d@x"), "4");
+        assert_eq!(chain.asked.get(), 1);
+
+        // Both versions still have the permission.
+        chain.run_as("new", Answer::No);
+        assert_eq!(chain.key("d@x"), "4");
+
+        together::delete(&chain, "a@x").unwrap();
+        assert!(together::get(&chain, "a@x").is_err());
+        assert_eq!(chain.key("c@x"), "3");
+        for entry in ["b@x", "c@x", "d@x"] {
+            together::delete(&chain, entry).unwrap();
+        }
+        assert!(chain.names().is_empty());
+    }
+
+    #[test]
+    fn a_key_is_moved_with_one_question_for_each_entry() {
+        let chain = Chain::default();
+        chain.run_as("new", Answer::Always);
+        together::set(&chain, "a@x", "1").unwrap();
+        saved_by_old(&chain, &[("b@x", "2")]);
+        // The user allows it this time only.
+        chain.run_as("newer", Answer::Once);
+        assert_eq!(chain.key("b@x"), "2");
+        assert_eq!(chain.asked.get(), 2);
+        chain.run_as("newer", Answer::Always);
+        assert_eq!(
+            (chain.key("a@x"), chain.key("b@x")),
+            ("1".into(), "2".into())
+        );
+    }
+
+    #[test]
+    fn an_old_entry_that_cannot_be_removed_is_emptied_and_not_read_again() {
+        let chain = Chain::default();
+        saved_by_old(&chain, &[("a@x", "secret-1")]);
+        chain.run_as("new", Answer::Once);
+        assert_eq!(chain.key("a@x"), "secret-1");
+        assert_eq!(chain.asked.get(), 1);
+        assert_eq!(chain.key("a@x"), "secret-1");
+        assert_eq!(chain.asked.get(), 1);
+        let left = chain.entries.lock().unwrap()["a@x"].0.clone();
+        assert!(left.contains("please-update") && clean_key(&left).is_ok());
+
+        // An older version that saves the key again has the newest one.
+        saved_by_old(&chain, &[("a@x", "secret-2"), ("b@x", "b")]);
+        chain.run_as("new", Answer::Always);
+        let found = together::get(&chain, "b@x").unwrap();
+        assert!(!found.others.contains_key("a@x"), "it is not the newest");
+        assert_eq!(chain.key("a@x"), "secret-2");
+        assert_eq!(chain.names(), ["all-keys"]);
+
+        // Also once it has been removed.
+        saved_by_old(&chain, &[("a@x", "secret-3")]);
+        chain.run_as("new", Answer::Once);
+        together::delete(&chain, "a@x").unwrap();
+        assert!(together::get(&chain, "a@x").is_err());
+        let entries = chain.entries.lock().unwrap();
+        assert!(!entries.values().any(|(value, ..)| value.contains("secret")));
+    }
+
+    #[test]
+    fn without_permission_nothing_is_lost() {
+        let chain = Chain::default();
+        saved_by_old(&chain, &[("old@x", "o")]);
+        chain.run_as("new", Answer::No);
+        let error = together::get(&chain, "old@x").err().unwrap();
+        // The others can still be read.
+        assert!(!error.is::<together::NotOpened>());
+        together::set(&chain, "a@x", "1").unwrap();
+        assert_eq!(chain.key("a@x"), "1");
+
+        chain.run_as("newer", Answer::No);
+        let error = together::get(&chain, "a@x").err().unwrap();
+        let error = error.context("could not read it");
+        assert!(error.is::<together::NotOpened>());
+        assert_eq!(format!("{error:#}"), "could not read it: the user said no");
+        assert!(together::delete(&chain, "a@x").is_err());
+        // A key that is saved now is kept, and is the newest later.
+        together::set(&chain, "a@x", "2").unwrap();
+        together::set(&chain, "b@x", "3").unwrap();
+        chain.run_as("newer", Answer::Always);
+        for (entry, key) in [("a@x", "2"), ("b@x", "3"), ("old@x", "o")] {
+            assert_eq!(chain.key(entry), key);
+        }
+        assert_eq!(chain.names(), ["all-keys"]);
+
+        // With a damaged entry, the user can save the key again.
+        together::Store::set(&chain, "all-keys", "{").unwrap();
+        assert!(together::get(&chain, "a@x").is_err());
+        together::set(&chain, "a@x", "4").unwrap();
+        assert_eq!(chain.key("a@x"), "4");
+    }
+
+    #[test]
+    fn one_answer_counts_for_all_keys_in_the_entry() {
+        let names = || ["note-a", "note-b"].map(|name| (name.to_string(), name));
+        let chain = Chain::default();
+        chain.run_as("new", Answer::Always);
+        together::set(&chain, "note-a", "1").unwrap();
+        together::set(&chain, "note-own", "2").unwrap();
+        chain.run_as("newer", Answer::No);
+        let found = together::get(&chain, "note-own").context("no");
+        note_others(names().into(), &found);
+        for (name, _) in names() {
+            assert!(PROBLEMS.lock().unwrap().contains_key(&name));
+        }
+        chain.run_as("newer", Answer::Always);
+        note_others(names().into(), &together::get(&chain, "note-own"));
+        assert!(!PROBLEMS.lock().unwrap().contains_key("note-a"));
+        assert_eq!(cache().lock().unwrap()["note-a"], "1");
+        // It was not in there.
+        assert!(PROBLEMS.lock().unwrap().contains_key("note-b"));
+    }
+
+    /// Whether macOS may ask is one setting for the whole program.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn keys_read_at_the_same_time_keep_macos_from_asking() {
+        use security_framework::os::macos::keychain::SecKeychain;
+        let readers: Vec<_> = (0..4)
+            .map(|_| {
+                std::thread::spawn(|| {
+                    (0..500).all(|_| {
+                        let _guard = os_store::no_prompt_when_unattended();
+                        std::thread::yield_now();
+                        !SecKeychain::user_interaction_allowed().unwrap()
+                    })
+                })
+            })
+            .collect();
+        assert!(readers.into_iter().all(|reader| reader.join().unwrap()));
+    }
+
+    #[test]
+    fn a_key_is_asked_for_once_however_many_need_it() {
+        use std::sync::atomic::AtomicUsize;
+        use std::time::Duration;
+        for answer in [Some("key"), None] {
+            let (name, asked) = (format!("once-{answer:?}"), AtomicUsize::new(0));
+            let all_wait = std::sync::Barrier::new(4);
+            let read = || {
+                asked.fetch_add(1, Ordering::Relaxed);
+                // As long as the user takes to answer.
+                std::thread::sleep(Duration::from_millis(300));
+                answer.map(String::from).context("the user said no")
+            };
+            std::thread::scope(|scope| {
+                for _ in 0..4 {
+                    scope.spawn(|| {
+                        all_wait.wait();
+                        assert_eq!(open_once(&name, None, read).ok().as_deref(), answer);
+                    });
+                }
+            });
+            assert_eq!(asked.load(Ordering::Relaxed), 1, "{answer:?}");
+            assert_eq!(
+                PROBLEMS.lock().unwrap().contains_key(&name),
+                answer.is_none()
+            );
+            // Nobody asks again by themselves, also not after something that the user did before.
+            let before = Instant::now().checked_sub(Duration::from_secs(60));
+            for asked_for in [None, before] {
+                let again = open_once(&name, asked_for, || panic!("asked again"));
+                assert_eq!(again.ok().as_deref(), answer);
+            }
+            // Later, the user can change their mind.
+            let now = Some(Instant::now());
+            assert_eq!(open_once(&name, now, || Ok("key".into())).unwrap(), "key");
+            assert!(!PROBLEMS.lock().unwrap().contains_key(&name));
+        }
     }
 }

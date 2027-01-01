@@ -82,6 +82,15 @@ test("requests go to OpenRouter with the key and its name for the model", async 
   }
 });
 
+test("too little credit is one short sentence", async () => {
+  answer = () => Response.json({ error: { message: "This request requires more credits" } }, { status: 402 });
+  const model = openRouter.openRouterModel(openRouter.FREE_MODEL, "sk-or-test");
+  const ask = async () => {
+    for await (const _ of model({ messages: [] }, new AbortController().signal));
+  };
+  await assert.rejects(ask, { message: "Not enough credit at openrouter for this request." });
+});
+
 test("a thinking level goes to OpenRouter in its own words", async () => {
   answer = () => new Response("data: [DONE]\n");
   const model = openRouter.openRouterModel(openRouter.FREE_MODEL, "sk-or-test");

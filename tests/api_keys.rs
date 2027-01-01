@@ -51,7 +51,7 @@ impl Provider {
                     let msg = format!("{{\"error\":{{\"message\":\"Incorrect key: {key}\"}}}}");
                     (401, msg)
                 } else if first.starts_with("GET") {
-                    (200, r#"{"data":[{"id":"some-model"}]}"#.to_string())
+                    (200, r#"{"data":[{"id":"some-model"},{"id":"some-model-2026-01-02"},{"id":"some-audio"}]}"#.to_string())
                 } else if chat_status != 200 {
                     (chat_status, r#"{"error":{"message":"down"}}"#.into())
                 } else if first.contains("/messages") {
@@ -111,6 +111,11 @@ impl Home {
 
     /// Sends each request to `serve --stdio` once the one before it was answered.
     fn call(&self, args: &[&str], requests: &[Value]) -> String {
+        self.call_and(args, requests, |_| ())
+    }
+
+    /// Like `call`, and does something after each answer.
+    fn call_and(&self, args: &[&str], requests: &[Value], then: impl Fn(&Value)) -> String {
         let mut child = self.start(args);
         let mut stdin = child.stdin.take().unwrap();
         let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
@@ -126,6 +131,7 @@ impl Home {
                     break;
                 }
             }
+            then(request);
         }
         drop(stdin);
         child.wait().unwrap();
@@ -202,6 +208,111 @@ fn login_saves_a_working_key_privately_and_logout_removes_it() {
         .unwrap()
         .contains("good-key-12345"));
     assert!(!home.run(&PROMPT, "").status.success());
+}
+
+#[test]
+fn the_first_sign_in_chooses_a_model_and_later_ones_keep_it() {
+    let provider = Provider::start(Some("good-key-12345"), 200);
+    let home = Home::new()
+        .env("ANTHROPIC_BASE_URL", &provider.url)
+        .env("DEEPSEEK_BASE_URL", &provider.url);
+    let listed = |id: &str| {
+        let out = home.run(&["auth", "list", "--json"], "");
+        assert!(!text(&out).contains("good-key-12345"));
+        let all: Vec<Value> = serde_json::from_slice(&out.stdout).unwrap();
+        all.into_iter().find(|to| to["id"] == id).unwrap()
+    };
+    assert_eq!(listed("anthropic")["source"], Value::Null);
+    assert_eq!(listed("chatgpt")["name"], "ChatGPT");
+
+    let out = home.run(&["auth", "login", "anthropic"], "good-key-12345\n");
+    assert!(text(&out).contains("Using anthropic/"), "{}", text(&out));
+    assert!(listed("anthropic")["source"].is_string());
+    let reply = home.run(&["--no-stream", "run", "hi"], "");
+    assert!(text(&reply).contains("HELLO"), "{}", text(&reply));
+
+    let out = home.run(&["login", "deepseek", "--no-verify"], "another-key-123\n");
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(!text(&out).contains("Using "), "{}", text(&out));
+    for (provider, is_new) in [("deepseek", true), ("deepseek", false), ("anthropic", true)] {
+        let args = ["login", provider, "--no-verify", "--default"];
+        let out = text(&home.run(&args, "another-key-123\n"));
+        let uses = format!("Using {provider}/");
+        assert_eq!(out.contains(&uses), is_new, "{out}");
+    }
+}
+
+#[test]
+fn the_sign_in_to_openai_that_was_chosen_last_is_used() {
+    let home = Home::new();
+    let place = "https://api.openai.com/v1";
+    let session = json!({ "access_token": "a", "token_endpoint": place, "client_id": "c" });
+    let session = json!({
+        "location": "file", "provider": "openai-oauth", "base_url": place,
+        "key": session.to_string(),
+    });
+    let saved = json!({ "keys": { format!("openai-oauth@{place}"): session } });
+    std::fs::create_dir_all(home.key_file().parent().unwrap()).unwrap();
+    std::fs::write(home.key_file(), saved.to_string()).unwrap();
+    // ChatGPT, and then the key: whether it is there, and whether it is used.
+    let state = || {
+        let out = home.run(&["auth", "list", "--json"], "");
+        let all: Vec<Value> = serde_json::from_slice(&out.stdout).unwrap();
+        ["chatgpt", "openai"].map(|id| {
+            let to = all.iter().find(|to| to["id"] == id).unwrap();
+            (to["source"].is_string(), to["isUsed"] == true)
+        })
+    };
+    let run = |args: &[&str]| text(&home.run(args, "a-key-of-openai\n"));
+    assert_eq!(state(), [(true, true), (false, false)]);
+
+    let said = run(&["auth", "login", "openai", "--no-verify", "--default"]);
+    assert!(said.contains("Using openai/"), "{said}");
+    assert_eq!(state(), [(true, false), (true, true)]);
+
+    let said = run(&["auth", "use", "chatgpt"]);
+    assert!(
+        said.contains("Using openai/gpt-6-luna from now on"),
+        "{said}"
+    );
+    assert_eq!(state(), [(true, true), (true, false)]);
+
+    let said = run(&["auth", "use", "openai"]);
+    assert!(said.contains("Still using openai/gpt-6-luna."), "{said}");
+    assert_eq!(state(), [(true, false), (true, true)]);
+    assert!(run(&["auth", "use", "deepseek"]).contains("not signed in to deepseek"));
+
+    // Without ChatGPT, the key counts again, and it is not removed with it.
+    run(&["auth", "use", "chatgpt"]);
+    run(&["auth", "logout", "chatgpt"]);
+    assert_eq!(state(), [(false, false), (true, true)]);
+}
+
+#[test]
+fn the_models_to_choose_from_are_those_the_account_has() {
+    let provider = Provider::start(Some("good-key-12345"), 200);
+    let home = Home::new();
+    assert!(text(&home.run(&["models"], "")).contains("no model that you can use"));
+    assert!(text(&home.run(&["models", "--all"], "")).contains("anthropic/claude-"));
+
+    let home = home
+        .env("ANTHROPIC_API_KEY", "good-key-12345")
+        .env("ANTHROPIC_BASE_URL", &provider.url);
+    let said = text(&home.run(&["models"], ""));
+    assert!(said.contains("anthropic/some-model "), "{said}");
+    for other in ["claude-", "openai/", "2026-01-02", "some-audio"] {
+        assert!(!said.contains(other), "{said}");
+    }
+    let list = json!({ "jsonrpc": "2.0", "id": 1, "method": "models.list" });
+    let said = home.call(&["-m", "mock://echo", "serve", "--stdio"], &[list]);
+    let answer = said
+        .lines()
+        .find(|line| line.contains("\"models\""))
+        .unwrap();
+    let answer: Value = serde_json::from_str(answer).unwrap();
+    let models = answer["result"]["models"].as_array().unwrap();
+    let models: Vec<_> = models.iter().map(|m| m["spec"].as_str().unwrap()).collect();
+    assert_eq!(models, ["anthropic/some-model"]);
 }
 
 #[test]
@@ -346,6 +457,44 @@ fn switching_models_over_rpc_keeps_keys_with_their_provider() {
     let said = home.call(&["--no-stream", "serve", "--stdio"], &requests);
     assert_eq!(openai.seen(), ["rpc-key-12345"], "{said}");
     assert_eq!(anthropic.seen(), ["claude-key-123"], "{said}");
+}
+
+#[test]
+fn a_key_that_could_not_be_read_is_tried_again_with_the_next_message() {
+    let provider = Provider::start(Some("good-key-12345"), 200);
+    let home = Home::new().env("ANTHROPIC_BASE_URL", &provider.url);
+    let out = home.run(&["auth", "login", "anthropic"], "good-key-12345\n");
+    assert!(out.status.success(), "{}", text(&out));
+    let readable = std::fs::read_to_string(home.key_file()).unwrap();
+    // The store of the system has no such key, as if the user had not let it hand the key over.
+    let mut index: Value = serde_json::from_str(&readable).unwrap();
+    for record in index["keys"].as_object_mut().unwrap().values_mut() {
+        record["location"] = "os".into();
+        record.as_object_mut().unwrap().remove("key");
+    }
+    std::fs::write(home.key_file(), index.to_string()).unwrap();
+
+    let prompt = |id: u64| {
+        let params = json!({ "prompt": "hi" });
+        json!({ "jsonrpc": "2.0", "id": id, "method": "session.prompt", "params": params })
+    };
+    let before = provider.seen().len();
+    let args = [
+        "-m",
+        "anthropic/claude-sonnet-5-6",
+        "--no-stream",
+        "serve",
+        "--stdio",
+    ];
+    let said = home.call_and(&args, &[prompt(1), prompt(2)], |request| {
+        if request["id"] == 1 {
+            assert_eq!(provider.seen().len(), before);
+            std::fs::write(home.key_file(), &readable).unwrap();
+        }
+    });
+    assert!(said.contains("could not read the saved key"), "{said}");
+    assert!(said.contains("HELLO"), "{said}");
+    assert_eq!(provider.seen().len(), before + 1, "{said}");
 }
 
 #[test]

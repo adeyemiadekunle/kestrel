@@ -1,3 +1,4 @@
+use crate::llm::capabilities::ProviderKind;
 use std::cell::{Cell, RefCell};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};
@@ -26,6 +27,14 @@ pub enum LlmError {
 
     #[error("HTTP {status}: {}", readable(body))]
     HttpStatus { status: u16, body: String },
+
+    /// The account at this provider cannot pay for the request. It may still have some credit.
+    #[error("Not enough credit at {0} for this request.")]
+    OutOfCredit(ProviderKind),
+
+    /// The user signed in with ChatGPT, whose models depend on the plan.
+    #[error("Your ChatGPT account does not offer {0}. Choose another model.")]
+    NotInChatGpt(String),
 
     #[error("transport error: {0}")]
     Transport(String),
@@ -88,14 +97,24 @@ impl LlmError {
             ])
     }
 
-    /// True when the user's account has nothing left to pay with.
+    /// True when the user's account cannot pay for the request. It may still have some credit.
     pub fn is_out_of_credit(&self) -> bool {
-        matches!(self, Self::HttpStatus { status: 402, .. })
-            || self.mentions(&[
-                "insufficient_quota",
-                "credit balance",
-                "insufficient balance",
-            ])
+        matches!(
+            self,
+            Self::HttpStatus { status: 402, .. } | Self::OutOfCredit(_)
+        ) || self.mentions(&[
+            "insufficient_quota",
+            "credit balance",
+            "insufficient balance",
+        ])
+    }
+
+    /// For the user: what a provider writes about credit is long, and says nothing more.
+    pub(crate) fn in_short(self, provider: ProviderKind) -> Self {
+        match self.is_out_of_credit() {
+            true => Self::OutOfCredit(provider),
+            false => self,
+        }
     }
 
     /// True when `curl` does not trust the certificate, for which it has the numbers 60 and 77.
@@ -108,6 +127,16 @@ impl LlmError {
         matches!(self, Self::HttpStatus { status: 404, .. })
             || matches!(self, Self::HttpStatus { status: 400, .. })
                 && self.mentions(&["model_not_found", "not a valid model", "model not exist"])
+    }
+
+    /// Says it shortly if ChatGPT does not offer this model to the account.
+    pub(crate) fn for_chatgpt(self, model: &str) -> Self {
+        let is_refused = matches!(self, Self::HttpStatus { status: 400, .. })
+            && self.mentions(&["with a chatgpt account"]);
+        match is_refused {
+            true => Self::NotInChatGpt(model.to_string()),
+            false => self,
+        }
     }
 
     /// True when the provider could not read a tool call that the model wrote. The request itself was
@@ -137,6 +166,7 @@ impl LlmError {
     pub fn is_unavailable(&self) -> bool {
         match self {
             Self::RateLimited { .. } | Self::Transport(_) => !self.is_context_overflow(),
+            Self::OutOfCredit(_) => true,
             Self::HttpStatus { status, .. } => {
                 matches!(*status, 408 | 429 | 500 | 502 | 503 | 504 | 529)
                     && !self.is_unreadable_tool_call()
@@ -535,9 +565,12 @@ fn stopped() -> LlmError {
 }
 
 /// The connection of a request that runs on a thread of its own. Whoever asked can end it.
+///
+/// It is shared, and no `try_clone`: on Windows, a copy that is made right after connecting may not
+/// know that it is connected. Then it cannot be shut down, and the model goes on.
 #[derive(Default)]
 struct Line {
-    stream: Option<TcpStream>,
+    stream: Option<Arc<TcpStream>>,
     is_given_up: bool,
 }
 
@@ -584,7 +617,7 @@ fn send_http_plain_inner(
             headers,
             body,
         };
-        let connected = |_: &TcpStream| Ok(());
+        let connected = |_: &Arc<TcpStream>| Ok(());
         return request.send(
             &parsed,
             known,
@@ -613,12 +646,12 @@ fn send_http_plain_inner(
             headers: &headers,
             body: body.as_deref(),
         };
-        let connected = |stream: &TcpStream| {
+        let connected = |stream: &Arc<TcpStream>| {
             let mut line = line.lock().unwrap();
             if line.is_given_up {
                 return Err(gone());
             }
-            line.stream = stream.try_clone().ok();
+            line.stream = Some(stream.clone());
             Ok(())
         };
         let mut pass_on = |chunk: &[u8]| {
@@ -670,7 +703,7 @@ impl PlainRequest<'_> {
         known: Option<Vec<SocketAddr>>,
         timeout: Duration,
         allow_error_status: bool,
-        connected: impl FnOnce(&TcpStream) -> Result<(), LlmError>,
+        connected: impl FnOnce(&Arc<TcpStream>) -> Result<(), LlmError>,
         on_chunk: &mut dyn FnMut(&[u8]) -> Result<(), LlmError>,
     ) -> Result<(u16, Vec<(String, String)>), LlmError> {
         let Self {
@@ -698,8 +731,9 @@ impl PlainRequest<'_> {
                 break;
             }
         }
-        let mut stream = found.map_err(LlmError::Transport)?;
+        let stream = Arc::new(found.map_err(LlmError::Transport)?);
         connected(&stream)?;
+        let mut stream = &*stream;
         let _ = stream.set_read_timeout(Some(timeout));
         let _ = stream.set_write_timeout(Some(timeout));
 
@@ -1106,7 +1140,9 @@ fn send_https_curl_inner(
     } else {
         &["--max-time", &timeout_secs]
     };
-    let mut curl = Command::new("curl")
+    let mut cmd = Command::new("curl");
+    crate::process::hide_console(&mut cmd);
+    let mut curl = cmd
         .args([
             "--silent",
             // Brackets in an address are a part of it.
@@ -1459,12 +1495,15 @@ mod tests {
 
     #[test]
     fn whoever_reads_can_give_up_in_a_turn() {
-        let (url, gone) = silent_server(b"HTTP/1.1 200 OK\r\n\r\nsome");
         let _turn = crate::turn::join(Some(crate::turn::StopSignal::default()));
-        let mut refuse = |_: &[u8]| Err(LlmError::Parse("enough".into()));
-        let sent = DefaultHttpTransport.send_stream("GET", &url, &[], None, 60, &mut refuse);
-        assert!(matches!(sent, Err(LlmError::Parse(_))));
-        gone.recv_timeout(SOON).unwrap();
+        // Often, as on Windows about one server in a hundred was not told.
+        for _ in 0..200 {
+            let (url, gone) = silent_server(b"HTTP/1.1 200 OK\r\n\r\nsome");
+            let mut refuse = |_: &[u8]| Err(LlmError::Parse("enough".into()));
+            let sent = DefaultHttpTransport.send_stream("GET", &url, &[], None, 60, &mut refuse);
+            assert!(matches!(sent, Err(LlmError::Parse(_))));
+            gone.recv_timeout(SOON).unwrap();
+        }
     }
 
     #[test]

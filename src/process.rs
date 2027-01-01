@@ -108,6 +108,7 @@ fn spawn_reader<R: Read + Send + 'static>(
 pub(crate) fn spawn_lasting(mut cmd: Command) -> io::Result<Child> {
     type Order = (Command, mpsc::Sender<io::Result<Child>>);
     static STARTER: Mutex<Option<mpsc::Sender<Order>>> = Mutex::new(None);
+    hide_console(&mut cmd);
     if !cfg!(target_os = "linux") {
         return cmd.spawn();
     }
@@ -133,6 +134,19 @@ pub(crate) fn spawn_lasting(mut cmd: Command) -> io::Result<Child> {
     started.recv().map_err(gone)?
 }
 
+/// Prevents Windows GUI hosts (such as Kestrel Desktop) from flashing a console window when
+/// spawning non-interactive child executables (`curl`, `git`, shells, MCP/LSP servers, etc.).
+pub fn hide_console(cmd: &mut Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(windows))]
+    let _ = cmd;
+}
+
 /// Puts the command in its own process group so the whole tree can be signalled together.
 pub fn isolate_process_group(cmd: &mut Command) {
     #[cfg(unix)]
@@ -140,8 +154,7 @@ pub fn isolate_process_group(cmd: &mut Command) {
         use std::os::unix::process::CommandExt;
         cmd.process_group(0);
     }
-    #[cfg(not(unix))]
-    let _ = cmd;
+    hide_console(cmd);
 }
 
 pub(crate) fn kill_tree(child: &mut Child) {
@@ -163,7 +176,9 @@ pub(crate) fn kill_descendants(pid: u32) {
         return;
     }
     // Misses programs whose parent has ended, as happens within the shell of Git.
-    let _ = Command::new("taskkill")
+    let mut cmd = Command::new("taskkill");
+    hide_console(&mut cmd);
+    let _ = cmd
         .args(["/T", "/F", "/PID", &pid.to_string()])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -273,9 +288,11 @@ pub fn shell() -> io::Result<Command> {
         static FOUND: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
         let found = FOUND.get_or_init(|| {
             let path = std::env::var_os("PATH").unwrap_or_default();
-            let on_path = std::env::split_paths(&path).map(|dir| dir.join("sh.exe"));
+            if let Some(on_path) = find_in(&path, "sh.exe", false) {
+                return Some(on_path);
+            }
             let programs = ["ProgramFiles", "ProgramFiles(x86)", "LocalAppData"];
-            let with_git = programs
+            programs
                 .iter()
                 .filter_map(std::env::var_os)
                 .map(PathBuf::from)
@@ -284,11 +301,15 @@ pub fn shell() -> io::Result<Command> {
                         dir.join("Git/bin/sh.exe"),
                         dir.join("Programs/Git/bin/sh.exe"),
                     ]
-                });
-            on_path.chain(with_git).find(|file| file.is_file())
+                })
+                .find(|file| file.is_file())
         });
         match found {
-            Some(program) => Ok(Command::new(program)),
+            Some(program) => {
+                let mut cmd = Command::new(program);
+                hide_console(&mut cmd);
+                Ok(cmd)
+            }
             None => Err(io::Error::new(
                 io::ErrorKind::NotFound,
                 "there is no shell to run commands with: install Git for Windows \
@@ -337,6 +358,37 @@ fn write_adopted_line(line: String, prefix: Option<&'static str>, adopted: &Adop
     }
 }
 
+/// How many bytes there are up to a character that is not complete yet.
+fn whole_characters(bytes: &[u8]) -> usize {
+    match std::str::from_utf8(&bytes[bytes.len().saturating_sub(4)..]) {
+        Ok(_) => bytes.len(),
+        Err(_) => {
+            // The last character starts at most three bytes before the end.
+            let start = (1..=bytes.len().min(3)).find(|n| bytes[bytes.len() - n] >= 0xC0);
+            let is_part = |n: &usize| {
+                std::str::from_utf8(&bytes[bytes.len() - n..])
+                    .is_err_and(|e| e.error_len().is_none())
+            };
+            bytes.len() - start.filter(is_part).unwrap_or(0)
+        }
+    }
+}
+
+/// Where the first line ends, where the next one starts, and what ended it. One that is too long is
+/// cut between two characters.
+fn end_of_line(bytes: &[u8]) -> Option<(usize, usize, u8)> {
+    let longest = crate::tasks::LONGEST_LINE;
+    let end = bytes.iter().position(|b| matches!(b, b'\n' | b'\r'));
+    match end {
+        Some(at) if at <= longest => Some((at, at + 1, bytes[at])),
+        _ if bytes.len() > longest => {
+            let at = whole_characters(&bytes[..longest]);
+            Some((at, at, b'\n'))
+        }
+        _ => None,
+    }
+}
+
 fn spawn_handoff_reader<R: Read + Send + 'static>(
     pipe: Option<R>,
     done: mpsc::Sender<()>,
@@ -348,39 +400,51 @@ fn spawn_handoff_reader<R: Read + Send + 'static>(
     std::thread::spawn(move || {
         if let Some(mut pipe) = pipe {
             let mut chunk = [0u8; 16 * 1024];
-            let mut pending = String::new();
+            // What is not shown yet: a part of a line, or before that of a character.
+            let mut pending: Vec<u8> = Vec::new();
+            let mut progress = None;
             loop {
                 match pipe.read(&mut chunk) {
                     Ok(0) => break,
                     Ok(n) => {
+                        pending.extend_from_slice(&chunk[..n]);
                         let adopted = {
                             let guard = sink.lock().unwrap_or_else(|e| e.into_inner());
-                            if let Some(adopted) = guard.as_ref() {
-                                Some(adopted.clone())
-                            } else {
+                            if guard.is_none() {
+                                let whole = whole_characters(&pending);
                                 buf_clone
                                     .lock()
                                     .unwrap_or_else(|e| e.into_inner())
-                                    .push(&chunk[..n]);
-                                None
+                                    .push(&pending[..whole]);
+                                pending.drain(..whole);
                             }
+                            guard.clone()
                         };
-                        if let Some(adopted) = adopted {
-                            pending.push_str(&String::from_utf8_lossy(&chunk[..n]));
-                            while let Some(pos) = pending.find('\n') {
-                                let line = pending[..pos].trim_end_matches('\r').to_string();
-                                pending.drain(..=pos);
-                                write_adopted_line(line, prefix, &adopted);
-                            }
+                        let Some((ring, log)) = adopted else {
+                            continue;
+                        };
+                        let mut start = 0;
+                        while let Some((end, next, by)) = end_of_line(&pending[start..]) {
+                            let line = &pending[start..start + end];
+                            crate::tasks::write_line(line, by, prefix, &ring, &log, &mut progress);
+                            start += next;
                         }
+                        pending.drain(..start);
                     }
                     Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
                     Err(_) => break,
                 }
             }
             if !pending.is_empty() {
-                if let Some(adopted) = sink.lock().unwrap_or_else(|e| e.into_inner()).clone() {
-                    write_adopted_line(pending, prefix, &adopted);
+                let guard = sink.lock().unwrap_or_else(|e| e.into_inner());
+                match guard.as_ref() {
+                    Some((ring, log)) => {
+                        crate::tasks::write_line(&pending, b'\n', prefix, ring, log, &mut progress)
+                    }
+                    None => buf_clone
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .push(&pending),
                 }
             }
         }
@@ -804,6 +868,16 @@ mod tests {
         assert_eq!(find("node3.1", true).unwrap(), "node3.1.exe");
         assert_eq!(find("server", false).unwrap(), "server");
         assert!(find("tool", false).is_none() && find("other", true).is_none());
+    }
+
+    /// An empty entry in `PATH` means the current folder, which can be anywhere.
+    #[test]
+    fn programs_are_only_found_in_folders_with_a_full_path() {
+        let here = std::env::current_dir().unwrap();
+        assert!(here.join("Cargo.toml").is_file());
+        assert!(find_in(OsStr::new(""), "Cargo.toml", false).is_none());
+        assert!(find_in(OsStr::new("."), "Cargo.toml", false).is_none());
+        assert!(find_in(here.as_os_str(), "Cargo.toml", false).is_some());
     }
 
     #[test]

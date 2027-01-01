@@ -30,6 +30,7 @@ const NEVER: [&str; 10] = [
 
 fn base(dir: &Path) -> Command {
     let mut cmd = Command::new("git");
+    crate::process::hide_console(&mut cmd);
     cmd.args(NEVER).current_dir(dir);
     quiet_env(&mut cmd);
     cmd
@@ -154,6 +155,7 @@ pub(crate) fn work(dir: &Path, args: &[&str], env: &[(&str, &Path)]) -> Result<O
             protect_git: false,
             network: false,
             localhost: false,
+            windows_programs: false,
             // It brings back what is there, and shows the model nothing.
             left_alone: Default::default(),
             // Git itself may need a key, as to sign a commit.

@@ -67,7 +67,7 @@ outputs:
     description: The answer
     value: ${{ steps.run.outputs.answer }}
   outcome:
-    description: finished, checks_failed, step_limit, spending_limit, stopped or failed
+    description: finished, checks_failed, step_limit, spending_limit, no_answer, stopped or failed
     value: ${{ steps.run.outputs.outcome }}
   cost-usd:
     description: What it cost, in US dollars, as estimated from list prices

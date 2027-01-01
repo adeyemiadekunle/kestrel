@@ -60,6 +60,23 @@ jobs:
       - name: VS Code Extension
         if: success() || failure()
         run: node --test editors/vscode/test/chat.test.js
+      # Pull requests test the SDKs on Linux; see ci.yml.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: (success() || failure()) && runner.os != 'Linux'
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        if: (success() || failure()) && runner.os != 'Linux'
+        with:
+          python-version: '3.12'
+      - name: Node SDK
+        if: (success() || failure()) && runner.os != 'Linux'
+        run: node --test sdks/node/test/sdk.test.mjs
+      - name: Python SDK
+        if: (success() || failure()) && runner.os != 'Linux'
+        env:
+          PYTHONPATH: ${{ github.workspace }}/sdks/python/src
+        run: python -m unittest discover -s sdks/python/tests -v
 
   advisories:
     name: Known Problems in Dependencies
@@ -69,7 +86,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
+      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2.91.12
         with:
           tool: cargo-audit
       - run: cargo audit

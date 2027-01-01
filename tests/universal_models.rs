@@ -1368,6 +1368,14 @@ fn coding_suitability_filter_excludes_non_coding_modalities() {
     ));
     assert!(is_coding_suitable_model("nvidia/qwen/qwen4-35b-a3b", None));
     assert!(is_coding_suitable_model("claude-sonnet-4-20250514", None));
+    for other in [
+        "gpt-audio-mini",
+        "gpt-5-search-api",
+        "gpt-4o-search-preview",
+        "openai/gpt-oss-safeguard-20b",
+    ] {
+        assert!(!is_coding_suitable_model(other, None), "{other}");
+    }
 
     assert!(!is_coding_suitable_model(
         "gemini-2.5-flash-preview-tts",
@@ -1432,7 +1440,7 @@ fn text_only_compatible_model_omits_image_parts_safely() {
 }
 
 #[test]
-fn gpt_6_uses_the_responses_api_on_openai_itself() {
+fn gpt_5_and_later_use_the_responses_api_on_openai_itself() {
     struct Urls(Mutex<Vec<String>>);
     impl HttpTransport for Urls {
         fn send_stream(
@@ -1455,7 +1463,14 @@ fn gpt_6_uses_the_responses_api_on_openai_itself() {
     }
     for (model, base_url, expected) in [
         ("gpt-6-luna", "https://api.openai.com/v1", "/responses"),
-        ("gpt-5.4", "https://api.openai.com/v1", "/chat/completions"),
+        ("gpt-5.6-sol", "https://api.openai.com/v1", "/responses"),
+        ("gpt-5.5-pro", "https://api.openai.com/v1", "/responses"),
+        ("gpt-5.4", "https://api.openai.com/v1", "/responses"),
+        (
+            "chat-latest",
+            "https://api.openai.com/v1",
+            "/chat/completions",
+        ),
         ("gpt-6-luna", "http://proxy.local/v1", "/chat/completions"),
     ] {
         let urls = Arc::new(Urls(Mutex::default()));

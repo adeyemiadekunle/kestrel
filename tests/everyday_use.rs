@@ -145,6 +145,7 @@ fn only_the_answer_of_the_model_that_took_over_is_shown() {
 fn the_selected_model_or_command_is_always_in_sight() {
     let dir = TempDir::new().unwrap();
     let mut app = TuiApp::from_harness(&harness(dir.path()), &HarnessConfig::default(), false);
+    app.catalog = HarnessConfig::default().all_models();
     app.show_model_picker = true;
     let last = app.filtered_models().len() - 1;
     assert!(last > 16, "the list has to be longer than the screen");

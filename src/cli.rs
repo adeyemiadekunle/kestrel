@@ -224,7 +224,7 @@ impl Cli {
             | Some(Commands::Repl { opts })
             | Some(Commands::Run { opts, .. })
             | Some(Commands::Serve { opts, .. })
-            | Some(Commands::Acp { opts }) => Some(std::mem::take(opts)),
+            | Some(Commands::Acp { opts, .. }) => Some(std::mem::take(opts)),
             _ => None,
         };
         if let Some(sub) = sub {
@@ -293,6 +293,10 @@ pub enum Commands {
         /// Print the OAuth sign-in URL without opening a browser
         #[arg(long)]
         no_browser: bool,
+
+        /// Use one of its models from now on. The first sign-in does so anyway
+        #[arg(long)]
+        default: bool,
     },
 
     /// Remove a saved API key or OAuth session (shortcut for `kestrel auth logout`)
@@ -317,7 +321,7 @@ pub enum Commands {
         #[arg(long)]
         live: bool,
 
-        /// Include models that do not suit coding (speech, image, music, embeddings, guards) when used with --live
+        /// List all models that Kestrel knows, also those of providers you have not signed in to. With --live, include models that do not suit coding (speech, image, music, embeddings, guards)
         #[arg(long)]
         all: bool,
     },
@@ -441,6 +445,9 @@ pub enum Commands {
 
     /// Work inside an editor that speaks the Agent Client Protocol, such as Zed or a JetBrains IDE
     Acp {
+        #[command(subcommand)]
+        action: Option<AcpAction>,
+
         #[command(flatten)]
         opts: AgentArgs,
     },
@@ -543,10 +550,23 @@ pub enum AuthAction {
         /// Print the OAuth sign-in URL without opening a browser
         #[arg(long)]
         no_browser: bool,
+
+        /// Use one of its models from now on. The first sign-in does so anyway
+        #[arg(long)]
+        default: bool,
     },
 
     /// Show which providers have a key and where it comes from, never the key itself
-    List,
+    List {
+        /// As JSON, with the name of each provider and where to get a key
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Use a provider that you have signed in to before, without its key
+    ///
+    /// For OpenAI, this also switches between ChatGPT (`chatgpt`) and an API key (`openai`).
+    Use { provider: String },
 
     /// Remove a provider's saved keys, or only the one for --base-url
     Logout { provider: String },
@@ -610,6 +630,39 @@ pub enum McpAction {
         /// Server name in kestrel.toml
         name: String,
     },
+}
+
+#[derive(Debug, Clone, Subcommand)]
+pub enum AcpAction {
+    /// Register Kestrel in Zed (`settings.json`) and/or JetBrains IDEs (`~/.jetbrains/acp.json`)
+    Install {
+        /// Target editor: zed, jetbrains, or all
+        #[arg(value_enum, default_value_t = AcpEditorArg::All)]
+        editor: AcpEditorArg,
+
+        /// Override the `kestrel` executable path written into editor settings
+        #[arg(long)]
+        command: Option<String>,
+
+        /// Enable JetBrains built-in IDE MCP tools (`use_idea_mcp: true`) in `acp.json`
+        #[arg(long)]
+        idea_mcp: bool,
+    },
+    /// Remove Kestrel from Zed and/or JetBrains IDE ACP settings
+    Uninstall {
+        /// Target editor: zed, jetbrains, or all
+        #[arg(value_enum, default_value_t = AcpEditorArg::All)]
+        editor: AcpEditorArg,
+    },
+    /// Show whether Kestrel is configured for Zed and JetBrains IDEs
+    Status,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum AcpEditorArg {
+    Zed,
+    Jetbrains,
+    All,
 }
 
 #[derive(Debug, Subcommand)]

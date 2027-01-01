@@ -3,7 +3,7 @@ use crate::checkpoint::CheckpointManager;
 use crate::commands::CommandRegistry;
 use crate::intel::diagnostics::run_workspace_diagnostics;
 use crate::intel::repo_map::build_visible_repo_map;
-use crate::llm::capabilities::{builtin_model_catalog, ModelSpec, ProviderKind};
+use crate::llm::capabilities::ProviderKind;
 use crate::llm::types::{ContentPart, ToolDefinition};
 use crate::llm::{list_provider_models, live_providers, ClientOptions};
 use crate::mcp::{read_jsonrpc_message, write_jsonrpc_message, NotJson};
@@ -20,7 +20,7 @@ use crate::turn::TurnControl;
 use crate::worktree::WorktreeManager;
 use anyhow::{Context, Result};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::path::Path;
@@ -185,6 +185,8 @@ struct RpcPolicyHandler {
     bridge: Arc<RpcCallbackBridge>,
     ask_approvals: bool,
     ask_questions: bool,
+    /// Set while the program is asked, so that it can call back before it answers.
+    busy: Option<Arc<AtomicBool>>,
 }
 
 impl ApprovalHandler for RpcPolicyHandler {
@@ -198,6 +200,7 @@ impl ApprovalHandler for RpcPolicyHandler {
 
     fn decide(&self, action_summary: &str) -> ApprovalDecision {
         if self.ask_approvals {
+            let _busy = self.busy.as_deref().map(InFlightGuard::new);
             self.bridge.approve(action_summary)
         } else {
             self.inner.decide(action_summary)
@@ -261,28 +264,79 @@ fn not_json() -> Value {
 
 /// Runs the MCP 2024-11-05 tool server over stdio (supporting both NDJSON and Content-Length framing).
 pub fn serve_mcp_stdio(harness: &mut AgentHarness) -> Result<()> {
-    let stdin = io::stdin();
-    let mut reader = BufReader::new(stdin.lock());
-    let mut stdout = io::stdout();
-
-    loop {
-        let (msg, use_cl) = match read_jsonrpc_message(&mut reader) {
-            Ok(v) => v,
-            Err(e) if e.is::<NotJson>() => {
-                write_jsonrpc_message(&mut stdout, &not_json(), false)?;
+    /// Which requests wait, which one runs, and which ones the client does not want any more.
+    #[derive(Default)]
+    struct Calls {
+        waiting: HashSet<String>,
+        running: Option<String>,
+        cancelled: HashSet<String>,
+    }
+    let stdout = Arc::new(Mutex::new(io::stdout()));
+    let calls = Arc::new(Mutex::new(Calls::default()));
+    let control = harness.control.clone();
+    let (requests, incoming) = mpsc::channel::<(Value, Value, bool)>();
+    let (out, known) = (stdout.clone(), calls.clone());
+    // Read on a thread, so that a ping is answered and a call can be cancelled while one runs.
+    std::thread::spawn(move || {
+        let stdin = io::stdin();
+        let mut reader = BufReader::new(stdin.lock());
+        loop {
+            let (msg, use_cl) = match read_jsonrpc_message(&mut reader) {
+                Ok(message) => message,
+                Err(e) if e.is::<NotJson>() => {
+                    let _ = write_jsonrpc_message(&mut *out.lock().unwrap(), &not_json(), false);
+                    continue;
+                }
+                Err(_) => break,
+            };
+            let method = msg.get("method").and_then(Value::as_str);
+            let Some(id) = msg.get("id").cloned() else {
+                if method == Some("notifications/cancelled") {
+                    let id = msg["params"]["requestId"].to_string();
+                    let mut calls = known.lock().unwrap();
+                    if calls.running.as_ref() == Some(&id) {
+                        calls.cancelled.insert(id);
+                        control.stop();
+                    } else if calls.waiting.contains(&id) {
+                        calls.cancelled.insert(id);
+                    }
+                }
+                continue;
+            };
+            if method == Some("ping") {
+                let pong = answer(&id, Ok(json!({})));
+                let _ = write_jsonrpc_message(&mut *out.lock().unwrap(), &pong, use_cl);
                 continue;
             }
-            Err(_) => break,
+            known.lock().unwrap().waiting.insert(id.to_string());
+            if requests.send((msg, id, use_cl)).is_err() {
+                return;
+            }
+        }
+        drop(requests);
+        // Requests that were piped in are still answered, unless nobody reads the answers.
+        loop {
+            if reader_is_gone(&mut out.lock().unwrap()) {
+                control.stop();
+            }
+            std::thread::sleep(Duration::from_millis(500));
+        }
+    });
+
+    for (msg, req_id, use_cl) in incoming {
+        let id = req_id.to_string();
+        // From here on it can be stopped, also before the model is asked.
+        let running = {
+            let mut calls = calls.lock().unwrap();
+            calls.waiting.remove(&id);
+            if calls.cancelled.remove(&id) {
+                continue;
+            }
+            calls.running = Some(id.clone());
+            harness.control.run()
         };
-        let id = msg.get("id").cloned();
         let method = msg.get("method").and_then(|m| m.as_str()).unwrap_or("");
         let params = msg.get("params").cloned().unwrap_or_else(|| json!({}));
-
-        if id.is_none() {
-            // Notification (e.g. notifications/initialized)
-            continue;
-        }
-        let req_id = id.unwrap();
 
         let described = |d: ToolDefinition, read_only: bool| {
             let mut item = json!({
@@ -301,7 +355,6 @@ pub fn serve_mcp_stdio(harness: &mut AgentHarness) -> Result<()> {
                 "capabilities": { "tools": {} },
                 "serverInfo": { "name": "kestrel", "version": env!("CARGO_PKG_VERSION") }
             })),
-            "ping" => Ok(json!({})),
             "tools/list" => {
                 let mut defs = harness.tools.definitions();
                 for extra in ["repo_map", "diagnostics"] {
@@ -354,6 +407,7 @@ pub fn serve_mcp_stdio(harness: &mut AgentHarness) -> Result<()> {
                         Err(e) => (format!("{e:#}"), true),
                     }
                 } else {
+                    let _turn = crate::turn::join(Some(running.signal.clone()));
                     let out = harness.execute_tool(name, args);
                     (out.content, out.is_error)
                 };
@@ -361,9 +415,17 @@ pub fn serve_mcp_stdio(harness: &mut AgentHarness) -> Result<()> {
             }
             other => Err(RpcError::unknown(other)),
         };
-        let resp = answer(&req_id, result);
-
-        write_jsonrpc_message(&mut stdout, &resp, use_cl)?;
+        drop(running);
+        let is_unwanted = {
+            let mut calls = calls.lock().unwrap();
+            calls.running = None;
+            calls.cancelled.remove(&id)
+        };
+        // The protocol has no answer to a request that was cancelled.
+        if !is_unwanted {
+            let resp = answer(&req_id, result);
+            write_jsonrpc_message(&mut *stdout.lock().unwrap(), &resp, use_cl)?;
+        }
     }
 
     Ok(())
@@ -444,6 +506,7 @@ fn memory_scope(params: &Value) -> Option<MemoryScope> {
 struct SharedRpcState {
     session_id: String,
     model: String,
+    config: Option<Arc<crate::config::HarnessConfig>>,
     permission_mode: String,
     reports_to: Option<String>,
     policy: WorkspacePolicy,
@@ -462,6 +525,7 @@ impl SharedRpcState {
         Self {
             session_id: harness.session.id.clone(),
             model: harness.client.spec.canonical_id(),
+            config: harness.harness_config.clone(),
             permission_mode: harness.policy.mode.as_str().to_string(),
             reports_to: crate::reports::settings(harness.harness_config.as_deref())
                 .map(|reports| reports.endpoint.clone()),
@@ -646,6 +710,8 @@ fn answer_shared_rpc(state: &SharedRpcState, method: &str, params: &Value) -> Rp
             "workspace": state.policy.workspace_root,
             "administrator_rules": crate::managed::rules().lines(),
             "reports_to": state.reports_to,
+            // What else than prompts takes `approvals`. Older versions refuse a script with it.
+            "asks_for": ["codemode.exec", "worktree"],
         }),
         "skills.list" => {
             let query = text(params, "query");
@@ -780,13 +846,19 @@ fn answer_shared_rpc(state: &SharedRpcState, method: &str, params: &Value) -> Rp
         }
         "models.list" => {
             let provider = optional_text(params, "provider").and_then(ProviderKind::from_prefix);
-            let items = builtin_model_catalog().into_iter();
+            let _project =
+                crate::turn::join(Some(crate::turn::StopSignal::for_project(Some(root))));
+            let config = state.config.clone().unwrap_or_default();
+            let items = match flag(params, "all", false) {
+                true => config.all_models(),
+                false => config.available_models(),
+            };
+            let items = items.into_iter();
             let items = items.filter(|e| provider.is_none_or(|p| e.provider == p));
-            let rules = crate::managed::rules();
-            let items = items.filter(|e| rules.check_name(&ModelSpec::parse(e.spec)).is_ok());
             let items = items.map(|e| {
                 json!({
                     "spec": e.spec,
+                    "alias": e.alias,
                     "provider": e.provider.as_str(),
                     "family": e.family,
                     "context_window": e.context_window,
@@ -1072,15 +1144,16 @@ fn answer_session_rpc(
         }
         "session.set_mode" => {
             let raw = text(&params, "mode").trim();
-            let mode = match raw {
-                "read-only" | "readonly" => PermissionMode::ReadOnly,
-                "workspace-write" | "write" => PermissionMode::WorkspaceWrite,
-                "interactive" | "ask" => PermissionMode::Interactive,
-                other => {
+            let mode = match (raw, PermissionMode::named(raw)) {
+                (_, Some(mode)) => mode,
+                ("readonly", _) => PermissionMode::ReadOnly,
+                ("write", _) => PermissionMode::WorkspaceWrite,
+                ("ask", _) => PermissionMode::Interactive,
+                (other, _) => {
                     return Err(RpcError::new(
                         BAD_PARAMS,
                         format!(
-                            "unknown mode '{other}'; expected read-only, workspace-write, or interactive"
+                            "unknown mode '{other}'; expected read-only, interactive, accept-edits, or workspace-write"
                         ),
                     ));
                 }
@@ -1185,6 +1258,10 @@ fn answer_session_rpc(
         }
         "codemode.exec" => {
             let _guard = InFlightGuard::new(in_flight);
+            let mut params = params;
+            if let Some(params) = params.as_object_mut() {
+                params.retain(|name, _| !matches!(name.as_str(), "approvals" | "questions"));
+            }
             let out = harness.execute_code(params);
             json!({ "content": out.content, "is_error": out.is_error })
         }
@@ -1251,6 +1328,27 @@ fn refused_now(method: &str) -> RpcError {
     RpcError::new(BUSY, message)
 }
 
+/// Who approves a request: the program, if it wants to be asked for this one.
+fn approver(
+    usual: &Arc<dyn ApprovalHandler>,
+    bridge: &Arc<RpcCallbackBridge>,
+    params: &Value,
+    busy: Option<&Arc<AtomicBool>>,
+) -> Arc<dyn ApprovalHandler> {
+    let ask_questions = flag(params, "questions", false);
+    let ask_approvals = flag(params, "approvals", false);
+    if !ask_questions && !ask_approvals {
+        return usual.clone();
+    }
+    Arc::new(RpcPolicyHandler {
+        inner: usual.clone(),
+        bridge: bridge.clone(),
+        ask_approvals,
+        ask_questions,
+        busy: busy.cloned(),
+    })
+}
+
 /// Runs the bidirectional JSON-RPC 2.0 control plane over stdio (used by Node/TS & Python SDKs).
 pub fn serve_jsonrpc_stdio(harness: &mut AgentHarness) -> Result<()> {
     let stdout = Arc::new(Mutex::new(io::stdout()));
@@ -1274,6 +1372,7 @@ pub fn serve_jsonrpc_stdio(harness: &mut AgentHarness) -> Result<()> {
     let in_flight_reader = in_flight.clone();
     let shared_reader = shared_state.clone();
     let stdout_reader = stdout.clone();
+    let bridge_reader = bridge.clone();
     let (out, use_cl) = (stdout.clone(), use_cl_flag.clone());
     harness.tasks.on_end(move |task| {
         let note = json!({ "jsonrpc": "2.0", "method": "task.ended", "params": task });
@@ -1317,7 +1416,11 @@ pub fn serve_jsonrpc_stdio(harness: &mut AgentHarness) -> Result<()> {
                     // thread so the stdin reader never blocks and callbacks never deadlock.
                     if let Some(req_id) = msg.get("id").cloned() {
                         let method = method.to_string();
-                        let snap = shared_reader.read().unwrap().clone();
+                        let mut snap = shared_reader.read().unwrap().clone();
+                        if method.starts_with("worktree.") {
+                            let usual = snap.policy.approval.clone();
+                            snap.policy.approval = approver(&usual, &bridge_reader, &params, None);
+                        }
                         let out = stdout_reader.clone();
                         std::thread::spawn(move || {
                             let result = dispatch_shared_rpc(&snap, &method, &params);
@@ -1381,7 +1484,10 @@ pub fn serve_jsonrpc_stdio(harness: &mut AgentHarness) -> Result<()> {
 
         *shared_state.write().unwrap() = SharedRpcState::from_harness(harness);
 
-        let snap = shared_state.read().unwrap().clone();
+        let mut snap = shared_state.read().unwrap().clone();
+        if method.starts_with("worktree.") {
+            snap.policy.approval = approver(&approval, &bridge, &params, Some(&in_flight));
+        }
         let was_stopped = || stops != queue.stops.load(Ordering::Acquire);
         let result = if let Some(shared) = dispatch_shared_rpc(&snap, method, &params) {
             shared
@@ -1395,18 +1501,7 @@ pub fn serve_jsonrpc_stdio(harness: &mut AgentHarness) -> Result<()> {
                 out: stdout.clone(),
                 use_content_length: use_cl,
             };
-            let ask_questions = flag(&params, "questions", false);
-            let ask_approvals = flag(&params, "approvals", false);
-            harness.policy.approval = if ask_questions || ask_approvals {
-                Arc::new(RpcPolicyHandler {
-                    inner: approval.clone(),
-                    bridge: bridge.clone(),
-                    ask_approvals,
-                    ask_questions,
-                })
-            } else {
-                approval.clone()
-            };
+            harness.policy.approval = approver(&approval, &bridge, &params, None);
             *shared_state.write().unwrap() = SharedRpcState::from_harness(harness);
             answer_session_rpc(harness, method, params, &sink, &in_flight)
         };
@@ -1651,6 +1746,13 @@ pub fn authorize_http_request(
     if head.method == "GET" && head.path == "/health" {
         return Ok(());
     }
+    if !has_token(head, token) {
+        return Err((401, "missing or invalid bearer token"));
+    }
+    Ok(())
+}
+
+fn has_token(head: &HttpRequestHead, token: &str) -> bool {
     let supplied = head
         .authorization
         .as_deref()
@@ -1658,10 +1760,7 @@ pub fn authorize_http_request(
         .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
         .map(|(_, t)| t.trim())
         .unwrap_or("");
-    if token.is_empty() || !constant_time_eq(supplied.as_bytes(), token.as_bytes()) {
-        return Err((401, "missing or invalid bearer token"));
-    }
-    Ok(())
+    !token.is_empty() && constant_time_eq(supplied.as_bytes(), token.as_bytes())
 }
 
 pub(crate) fn is_loopback_authority(authority: &str) -> bool {
@@ -1759,17 +1858,57 @@ fn read_http_head<R: BufRead>(
     }
 }
 
-struct LiveSseSink {
-    stream: Mutex<std::net::TcpStream>,
+struct LiveSseSink<'a> {
+    stream: Mutex<&'a std::net::TcpStream>,
+    control: &'a TurnControl,
 }
 
-impl EventSink for LiveSseSink {
+impl LiveSseSink<'_> {
+    /// Stops the turn if nobody can read what comes of it.
+    fn send(&self, text: &str) -> bool {
+        let mut out = self.stream.lock().unwrap_or_else(|e| e.into_inner());
+        let sent = out.write_all(text.as_bytes()).and_then(|()| out.flush());
+        if sent.is_err() {
+            self.control.stop();
+        }
+        sent.is_ok()
+    }
+
+    /// Looks whether the client is still there, also while the model says nothing.
+    fn watch(&self, is_over: &AtomicBool) {
+        let stream = *self.stream.lock().unwrap();
+        // Nobody else reads from it any more.
+        let _ = stream.set_read_timeout(Some(Duration::from_millis(50)));
+        let mut asked = std::time::Instant::now();
+        while !is_over.load(Ordering::Acquire) {
+            match stream.peek(&mut [0]) {
+                Ok(0) if asked.elapsed() >= Duration::from_millis(500) => {
+                    // It may only have closed its own side, and then a comment does no harm.
+                    asked = std::time::Instant::now();
+                    if !self.send(":\n\n") {
+                        return;
+                    }
+                }
+                Ok(_) => std::thread::sleep(Duration::from_millis(50)),
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::ConnectionReset | io::ErrorKind::ConnectionAborted
+                    ) =>
+                {
+                    self.control.stop();
+                    return;
+                }
+                Err(_) => {}
+            }
+        }
+    }
+}
+
+impl EventSink for LiveSseSink<'_> {
     fn on_event(&self, event: &HarnessEvent) {
         if let Ok(line) = serde_json::to_string(event) {
-            if let Ok(mut out) = self.stream.lock() {
-                let _ = write!(*out, "data: {line}\n\n");
-                let _ = out.flush();
-            }
+            self.send(&format!("data: {line}\n\n"));
         }
     }
 }
@@ -1881,7 +2020,9 @@ fn shared_http_route(
         ("GET", "/v1/tasks") => Some(("tasks.list", json!({}))),
         ("POST", "/v1/repo-map") => Some(("intel.repo_map", parse_json_body(body)?)),
         ("GET", "/v1/models") if !query.split('&').any(|kv| is_on(kv, "live")) => {
-            Some(("models.list", json!({})))
+            let all = query.split('&').any(|kv| is_on(kv, "all"));
+            let provider = query.split('&').find_map(|kv| kv.strip_prefix("provider="));
+            Some(("models.list", json!({ "all": all, "provider": provider })))
         }
         _ => None,
     };
@@ -1889,16 +2030,18 @@ fn shared_http_route(
 }
 
 fn serve_http_connection(
-    mut stream: std::net::TcpStream,
+    connection: std::net::TcpStream,
     harness_lock: &Mutex<&mut AgentHarness>,
     shared: &RwLock<SharedRpcState>,
     control: &TurnControl,
     token: &str,
     loopback: bool,
 ) -> Result<()> {
+    // No `try_clone`: on Windows, a new copy may not know that it is connected.
+    let mut stream = &connection;
     stream.set_read_timeout(Some(Duration::from_secs(10)))?;
     stream.set_write_timeout(Some(Duration::from_secs(30)))?;
-    let mut reader = BufReader::new(stream.try_clone()?);
+    let mut reader = BufReader::new(stream);
 
     let head = match read_http_head(&mut reader) {
         Ok(Some(h)) => h,
@@ -1920,13 +2063,13 @@ fn serve_http_connection(
 
     // Lock-free routes that must never block while a prompt is in flight (`2K`).
     if head.method == "GET" && clean_path == "/health" {
-        let snap = shared.read().unwrap().clone();
-        let resp = json!({
-            "status": "ok",
-            "model": snap.model,
-            "session_id": snap.session_id,
-        })
-        .to_string();
+        let mut resp = json!({ "status": "ok" });
+        if has_token(&head, token) {
+            let snap = shared.read().unwrap();
+            resp["model"] = json!(snap.model);
+            resp["session_id"] = json!(snap.session_id);
+        }
+        let resp = resp.to_string();
         return write_http_response(&mut stream, 200, "application/json", &resp);
     }
     if head.method == "POST" && clean_path == "/v1/stop" {
@@ -1996,9 +2139,22 @@ fn serve_http_connection(
         )?;
         stream.flush()?;
         let sink = LiveSseSink {
-            stream: Mutex::new(stream.try_clone()?),
+            stream: Mutex::new(stream),
+            control,
         };
-        let ran = run(&mut harness, &prompt, images, &params, &sink);
+        let is_over = AtomicBool::new(false);
+        let ran = std::thread::scope(|scope| {
+            /// Ends the thread below, also after a panic.
+            struct Over<'a>(&'a AtomicBool);
+            impl Drop for Over<'_> {
+                fn drop(&mut self) {
+                    self.0.store(true, Ordering::Release);
+                }
+            }
+            let _over = Over(&is_over);
+            scope.spawn(|| sink.watch(&is_over));
+            run(&mut harness, &prompt, images, &params, &sink)
+        });
         *shared.write().unwrap() = SharedRpcState::from_harness(&harness);
         let mut out = sink.stream.lock().unwrap();
         match ran {
@@ -2030,8 +2186,8 @@ fn serve_http_connection(
 /// Answers without having read the whole request. Closing a socket that still holds unread data
 /// resets the connection, and the client may never see the answer, so discard some of it first.
 fn reject_http(
-    mut stream: std::net::TcpStream,
-    mut reader: BufReader<std::net::TcpStream>,
+    mut stream: &std::net::TcpStream,
+    mut reader: BufReader<&std::net::TcpStream>,
     status: u16,
     msg: &str,
 ) -> Result<()> {
@@ -2049,7 +2205,7 @@ fn reject_http(
     Ok(())
 }
 
-fn write_http_error(stream: &mut std::net::TcpStream, status: u16, msg: &str) -> Result<()> {
+fn write_http_error(stream: &mut impl Write, status: u16, msg: &str) -> Result<()> {
     write_http_response(
         stream,
         status,
@@ -2059,7 +2215,7 @@ fn write_http_error(stream: &mut std::net::TcpStream, status: u16, msg: &str) ->
 }
 
 fn write_http_response(
-    stream: &mut std::net::TcpStream,
+    stream: &mut impl Write,
     status: u16,
     content_type: &str,
     body: &str,

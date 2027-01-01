@@ -361,6 +361,7 @@ impl AnthropicProvider {
             Some("tool_use") => StopReason::ToolUse,
             Some("max_tokens" | "model_context_window_exceeded") => StopReason::MaxTokens,
             Some("stop_sequence") => StopReason::StopSequence,
+            Some("refusal") => StopReason::Refused,
             _ => {
                 if parts.iter().any(|p| matches!(p, ContentPart::ToolCall(_))) {
                     StopReason::ToolUse
@@ -645,6 +646,7 @@ impl AnthropicProvider {
                         let u = parse_anthropic_usage(msg.get("usage"));
                         usage.input_tokens = u.input_tokens;
                         usage.cached_tokens = u.cached_tokens;
+                        usage.cache_write_tokens = u.cache_write_tokens;
                     }
                 }
                 "content_block_start" => {
@@ -847,6 +849,7 @@ impl AnthropicProvider {
             Some("tool_use") => StopReason::ToolUse,
             Some("max_tokens" | "model_context_window_exceeded") => StopReason::MaxTokens,
             Some("stop_sequence") => StopReason::StopSequence,
+            Some("refusal") => StopReason::Refused,
             _ => {
                 if parts.iter().any(|p| matches!(p, ContentPart::ToolCall(_))) {
                     StopReason::ToolUse

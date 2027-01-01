@@ -6,8 +6,8 @@ use crate::llm::transport::{
     provider_error, stream_reply, HttpTransport, LlmError, ReplyEnd, SseReader,
 };
 use crate::llm::types::{
-    parse_tool_arguments, CompletionResponse, ContentPart, Message, Role, StopReason, StreamEvent,
-    TokenUsage, ToolCall, ToolChoice,
+    parse_tool_arguments, CompletionRequest, CompletionResponse, ContentPart, Message, Role,
+    StopReason, StreamEvent, TokenUsage, ToolCall, ToolChoice,
 };
 use crate::llm::web_search::{self, WebAnswer};
 use crate::llm::LlmProvider;
@@ -25,6 +25,8 @@ pub struct OpenAiResponsesProvider {
     pub transport: Arc<dyn HttpTransport>,
     /// The name to send, if the user's cloud has another one for the model.
     pub deployment: Option<String>,
+    /// The requests go to ChatGPT, for a user who signed in there. It takes fewer settings.
+    pub(crate) on_chatgpt: bool,
     levels: LevelCap,
 }
 
@@ -39,6 +41,7 @@ impl OpenAiResponsesProvider {
             api_key,
             transport,
             deployment: None,
+            on_chatgpt: false,
             levels: LevelCap::default(),
         }
     }
@@ -120,9 +123,9 @@ impl OpenAiResponsesProvider {
         let model = self.deployment.as_ref().unwrap_or(&req.model);
         body.insert("model".into(), json!(model));
         body.insert("input".into(), Value::Array(input_items));
-        body.insert("stream".into(), json!(req.stream));
+        body.insert("stream".into(), json!(self.streams(req)));
         let is_at = |place: &str| self.base_url.contains(place);
-        let takes_cache_key = is_at("//api.openai.com") || is_at(".azure.com/");
+        let takes_cache_key = self.on_chatgpt || is_at("//api.openai.com") || is_at(".azure.com/");
         if takes_cache_key {
             body.insert(
                 "prompt_cache_key".into(),
@@ -134,13 +137,20 @@ impl OpenAiResponsesProvider {
             body.insert("store".into(), json!(false));
         }
 
+        if self.on_chatgpt {
+            body.insert("include".into(), json!(["reasoning.encrypted_content"]));
+        }
+
         if let Some(sys) = &prep.system_prompt {
             body.insert("instructions".into(), json!(sys));
+        } else if self.on_chatgpt {
+            // It refuses a request without them.
+            body.insert("instructions".into(), json!("Do what the user asks."));
         }
-        if let Some(max_tok) = req.max_tokens {
+        if let Some(max_tok) = req.max_tokens.filter(|_| !self.on_chatgpt) {
             body.insert("max_output_tokens".into(), json!(max_tok));
         }
-        if let Some(temp) = req.temperature {
+        if let Some(temp) = req.temperature.filter(|_| !self.on_chatgpt) {
             body.insert("temperature".into(), json!(temp));
         }
         if let Some(effort) = self.levels.effort(req) {
@@ -185,6 +195,7 @@ impl OpenAiResponsesProvider {
         if let Some(err) = provider_error(v) {
             return Err(err);
         }
+        let mut is_refused = false;
         let mut parts = Vec::new();
         if let Some(outputs) = v.get("output").and_then(|o| o.as_array()) {
             for item in outputs {
@@ -204,7 +215,11 @@ impl OpenAiResponsesProvider {
                     Some("message") => {
                         if let Some(content) = item.get("content").and_then(|c| c.as_array()) {
                             for c in content {
-                                if let Some(text) = c.get("text").and_then(|t| t.as_str()) {
+                                let refusal = c.get("refusal").filter(|r| r.is_string());
+                                is_refused |= refusal.is_some();
+                                if let Some(text) =
+                                    c.get("text").or(refusal).and_then(|t| t.as_str())
+                                {
                                     if !text.is_empty() {
                                         parts.push(ContentPart::text(text));
                                     }
@@ -244,13 +259,13 @@ impl OpenAiResponsesProvider {
         }
 
         let usage = parse_responses_usage(v.get("usage"));
-        let stop_reason = if parts.iter().any(|p| matches!(p, ContentPart::ToolCall(_))) {
+        let cut_by = v.pointer("/incomplete_details/reason");
+        let cut_by = cut_by.and_then(|r| r.as_str());
+        let stop_reason = if is_refused || cut_by == Some("content_filter") {
+            StopReason::Refused
+        } else if parts.iter().any(|p| matches!(p, ContentPart::ToolCall(_))) {
             StopReason::ToolUse
-        } else if v
-            .pointer("/incomplete_details/reason")
-            .and_then(|r| r.as_str())
-            == Some("max_output_tokens")
-        {
+        } else if cut_by == Some("max_output_tokens") {
             StopReason::MaxTokens
         } else {
             StopReason::EndTurn
@@ -307,6 +322,11 @@ fn parse_responses_usage(u_opt: Option<&Value>) -> TokenUsage {
 }
 
 impl OpenAiResponsesProvider {
+    /// ChatGPT only answers piece by piece.
+    fn streams(&self, req: &CompletionRequest) -> bool {
+        req.stream || self.on_chatgpt
+    }
+
     fn execute_once(
         &self,
         prep: &PreparedRequest,
@@ -335,7 +355,7 @@ impl OpenAiResponsesProvider {
             .map(|(k, v)| (k.as_str(), v.as_str()))
             .collect();
 
-        if !prep.request.stream {
+        if !self.streams(&prep.request) {
             let resp = self
                 .transport
                 .send("POST", &url, &header_refs, Some(&body_bytes), 300)?;
@@ -353,6 +373,7 @@ impl OpenAiResponsesProvider {
         let mut usage = TokenUsage::default();
         let mut cb = on_event.as_deref_mut();
 
+        let mut is_refused = false;
         let mut handle_event = |ev: Option<String>, data: &str| -> Result<(), LlmError> {
             let trimmed = data.trim();
             if trimmed.is_empty() || trimmed == "[DONE]" {
@@ -379,6 +400,15 @@ impl OpenAiResponsesProvider {
                         thinking_buf.push_str(d);
                         if let Some(ref mut f) = cb {
                             f(StreamEvent::ThinkingDelta(d.to_string()));
+                        }
+                    }
+                }
+                "response.refusal.delta" => {
+                    is_refused = true;
+                    if let Some(d) = v.get("delta").and_then(|s| s.as_str()) {
+                        text_buf.push_str(d);
+                        if let Some(ref mut f) = cb {
+                            f(StreamEvent::TextDelta(d.to_string()));
                         }
                     }
                 }
@@ -466,13 +496,13 @@ impl OpenAiResponsesProvider {
             },
         )?;
 
-        let mut stopped_early = false;
+        let mut stopped_early = None;
         if let Some(resp) = completed_resp {
             let parsed = self.parse_response_object(&resp, &prep.request.model)?;
             if !parsed.message.parts.is_empty() {
                 return Ok(parsed);
             }
-            stopped_early = parsed.stop_reason == StopReason::MaxTokens;
+            stopped_early = Some(parsed.stop_reason);
         }
 
         let mut parts = Vec::new();
@@ -496,12 +526,12 @@ impl OpenAiResponsesProvider {
                 }));
             }
         }
-        let stop_reason = if parts.iter().any(|p| matches!(p, ContentPart::ToolCall(_))) {
-            StopReason::ToolUse
-        } else if stopped_early {
-            StopReason::MaxTokens
-        } else {
-            StopReason::EndTurn
+        let stop_reason = match stopped_early {
+            _ if is_refused => StopReason::Refused,
+            Some(StopReason::Refused) => StopReason::Refused,
+            _ if parts.iter().any(|p| matches!(p, ContentPart::ToolCall(_))) => StopReason::ToolUse,
+            Some(StopReason::MaxTokens) => StopReason::MaxTokens,
+            _ => StopReason::EndTurn,
         };
 
         Ok(CompletionResponse {
@@ -532,6 +562,13 @@ impl LlmProvider for OpenAiResponsesProvider {
                 {
                     // At most twice: then none is left to refuse.
                     self.levels.refuse(level);
+                }
+                (Err(err), _) if self.on_chatgpt => {
+                    let err = err.for_chatgpt(&prep.request.model);
+                    if let LlmError::NotInChatGpt(model) = &err {
+                        crate::llm::offered::not_in_chatgpt(model);
+                    }
+                    return Err(err);
                 }
                 (result, _) => return result,
             }
@@ -575,5 +612,96 @@ impl LlmProvider for OpenAiResponsesProvider {
         let mut answer = web_search::read_openai(&reply);
         answer.usage = parse_responses_usage(reply.get("usage"));
         Ok(answer)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::llm::capabilities::ModelSpec;
+    use crate::llm::normalize::prepare_request;
+    use std::sync::Mutex;
+
+    /// Answers like ChatGPT, and keeps what it was sent.
+    struct ChatGpt(Mutex<Vec<Value>>, Result<&'static str, &'static str>);
+
+    impl HttpTransport for ChatGpt {
+        fn send_stream(
+            &self,
+            _method: &str,
+            url: &str,
+            _headers: &[(&str, &str)],
+            body: Option<&[u8]>,
+            _timeout_secs: u64,
+            on_chunk: &mut dyn FnMut(&[u8]) -> Result<(), LlmError>,
+        ) -> Result<(u16, Vec<(String, String)>), LlmError> {
+            assert_eq!(url, "https://chatgpt.com/backend-api/codex/responses");
+            let body = serde_json::from_slice(body.unwrap()).unwrap();
+            self.0.lock().unwrap().push(body);
+            match self.1 {
+                Ok(answer) => on_chunk(answer.as_bytes()).map(|()| (200, Vec::new())),
+                Err(why) => Err(LlmError::HttpStatus {
+                    status: 400,
+                    body: why.into(),
+                }),
+            }
+        }
+    }
+
+    fn ask(
+        answer: Result<&'static str, &'static str>,
+    ) -> (Result<CompletionResponse, LlmError>, Value) {
+        let chatgpt = Arc::new(ChatGpt(Mutex::default(), answer));
+        let place = "https://chatgpt.com/backend-api/codex";
+        let key = Some("k".to_string());
+        let mut provider = OpenAiResponsesProvider::new(place.into(), key, chatgpt.clone());
+        provider.on_chatgpt = true;
+        let request = CompletionRequest {
+            model: "gpt-6-luna".into(),
+            messages: vec![Message::user("Hi")],
+            tools: Vec::new(),
+            max_tokens: Some(100),
+            temperature: Some(0.2),
+            stream: false,
+            thinking_level: None,
+            thinking_budget_tokens: None,
+            tool_choice: ToolChoice::None,
+            stop_sequences: Vec::new(),
+            extra_headers: BTreeMap::new(),
+        };
+        let caps = ModelCapabilities::infer(&ModelSpec::parse("openai/gpt-6-luna"));
+        let prep = prepare_request(&request, &caps, false);
+        let reply = provider.execute_once(&prep, &mut None);
+        let sent = chatgpt.0.lock().unwrap().remove(0);
+        (
+            reply.map_err(|err| err.for_chatgpt(&prep.request.model)),
+            sent,
+        )
+    }
+
+    #[test]
+    fn chatgpt_gets_only_the_settings_it_takes() {
+        let (reply, sent) = ask(Ok(concat!(
+            "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Hello\"}\n\n",
+            "data: {\"type\":\"response.completed\",\"response\":{\"output\":[]}}\n\n",
+        )));
+        assert_eq!(reply.unwrap().message.text_content(), "Hello");
+        assert_eq!(sent["store"], false);
+        assert_eq!(sent["stream"], true);
+        assert!(!sent["instructions"].as_str().unwrap().is_empty());
+        for refused in ["max_output_tokens", "temperature"] {
+            assert!(sent.get(refused).is_none(), "{refused}");
+        }
+    }
+
+    #[test]
+    fn a_model_that_the_chatgpt_account_has_not_is_named_shortly() {
+        let why = r#"{"detail":"The 'gpt-6-luna' model is not supported when using Codex with a ChatGPT account."}"#;
+        assert_eq!(
+            ask(Err(why)).0.unwrap_err().to_string(),
+            "Your ChatGPT account does not offer gpt-6-luna. Choose another model."
+        );
+        let other = ask(Err(r#"{"detail":"Store must be set to false"}"#)).0;
+        assert!(other.unwrap_err().to_string().contains("Store must be"));
     }
 }

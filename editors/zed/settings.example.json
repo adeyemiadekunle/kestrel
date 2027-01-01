@@ -1,0 +1,9 @@
+{
+  "agent_servers": {
+    "Kestrel": {
+      "type": "custom",
+      "command": "kestrel",
+      "args": ["acp"]
+    }
+  }
+}

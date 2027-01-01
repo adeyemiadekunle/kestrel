@@ -14,6 +14,16 @@ sed -n 's/^__version__ = "\(.*\)"$/kestrel_sdk.__version__ \1/p' \
   sdks/python/src/kestrel_sdk/__init__.py >> "$found"
 sed -n 's/.*This page describes version \([0-9][0-9.]*\)\..*/site\/api.md \1/p' \
   examples/wasm-vite/site/api.md >> "$found"
+# Every version in these, also those in the addresses of downloads.
+for file in editors/zed/extension.toml editors/acp-registry/agent.json; do
+  grep -Eo '(^version = "|"version": "|/v|kestrel-v)[0-9]+\.[0-9]+\.[0-9]+' "$file" |
+    sed "s|^[^0-9]*|$file |" | sort -u >> "$found"
+done
+sed -n 's/^package kestrel:runtime@\(.*\);$/kestrel.wit \1/p' crates/kestrel-wasi/wit/kestrel.wit >> "$found"
+for file in edge mcp; do
+  sed -n "s/.*version.*\"\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)\".*/$file.js \1/p" \
+    "crates/kestrel-wasm/js/$file.js" >> "$found"
+done
 cat "$found"
 
 expected=${1:-$(sed -n '1s/.* //p' "$found")}
