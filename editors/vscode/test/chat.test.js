@@ -603,7 +603,7 @@ test("a chat works in the other folders of the window too", async (t) => {
 test("the end of a background command is told, also between messages", async (t) => {
   const { chat } = await chatWith(
     t,
-    (_, n) => (n === 0 ? call("task_start", { command: "sleep 1; exit 3" }) : { content: "It runs." }),
+    (_, n) => (n === 0 ? call("task_start", { command: "sleep 4; exit 3" }) : { content: "It runs." }),
     ["--mode", "workspace-write"],
   );
   await chat.start();
@@ -612,7 +612,7 @@ test("the end of a background command is told, also between messages", async (t)
   await told;
   const { kind, text } = chat.items.at(-1);
   assert.equal(kind, "note");
-  assert.match(text, /`sleep 1; exit 3` ended with exit code 3/);
+  assert.match(text, /`sleep 4; exit 3` ended with exit code 3/);
 });
 
 test("Chat.send does not strand a message if the active turn ends while steer is in flight", async () => {

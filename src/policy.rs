@@ -491,6 +491,23 @@ pub struct QuestionRequest {
 /// How the question about a command starts.
 pub(crate) const COMMAND: &str = "run command ";
 
+impl Need {
+    /// For the model, about a background command that ended or cannot work.
+    pub(crate) fn advice(self) -> &'static str {
+        match self {
+            Self::Network => {
+                "it had no network, which may be why it failed. If it needs one, start it again with \
+                 `network: true`; the user may be asked"
+            }
+            Self::Ports => {
+                "it could not open a port, for which it needs the network. Start it again with `network: \
+                 true`; the user may be asked. They can also allow ports of this computer for all commands, \
+                 with `sandbox_localhost = true` in the settings"
+            }
+        }
+    }
+}
+
 /// What a command gets when it runs again because it did not work without.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Need {
@@ -1112,6 +1129,11 @@ impl WorkspacePolicy {
             .is_some_and(|rule| rule.action == RuleAction::Allow)
     }
 
+    /// Whether the user did not want this command to run again with a network.
+    pub(crate) fn is_kept_offline(&self, command: &str) -> bool {
+        self.kept_offline.lock().unwrap().contains(command)
+    }
+
     /// Asks whether a command that failed for want of a network may run again with one. `None` if
     /// this was not asked, and otherwise what the user said.
     pub(crate) fn may_run_again(&self, command: &str, need: Need) -> Option<Result<()>> {
@@ -1120,7 +1142,7 @@ impl WorkspacePolicy {
         }
         let _asking = self.asking.lock().unwrap_or_else(|e| e.into_inner());
         let refused = "the user does not want this command to run again with a network";
-        if self.kept_offline.lock().unwrap().contains(command) {
+        if self.is_kept_offline(command) {
             return Some(Err(anyhow::anyhow!(refused)));
         }
         let managed = crate::managed::rules();

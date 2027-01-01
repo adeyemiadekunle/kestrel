@@ -1,5 +1,7 @@
 use crate::llm::types::ToolDefinition;
-use crate::policy::PermissionMode;
+use crate::policy::{Need, PermissionMode};
+use crate::tasks::TaskSummary;
+use crate::tools::bash_tool::can_repeat;
 use crate::tools::{truncate_output, Tool, ToolContext, ToolOutput};
 use serde_json::{json, Value};
 
@@ -33,20 +35,71 @@ impl Tool for TaskStartTool {
         let label = args.get("label").and_then(|v| v.as_str());
         let working_dir = args.get("working_dir").and_then(|v| v.as_str());
         let network = args["network"] == true || ctx.policy.has_network_rule(command);
-        match ctx.tasks.start_for(
-            &ctx.policy,
-            command,
-            label,
-            working_dir,
-            network,
-            ctx.gate.when_task_ends(&ctx.policy.canonical_root),
-        ) {
-            Ok(summary) => {
-                ToolOutput::ok(serde_json::to_string_pretty(&summary).unwrap_or(summary.id))
+        match start(ctx, command, label, working_dir, network) {
+            Ok((summary, note)) => {
+                let summary = serde_json::to_string_pretty(&summary).unwrap_or(summary.id);
+                ToolOutput::ok(format!("{summary}{note}"))
             }
             Err(e) => ToolOutput::err(format!("task_start failed: {e}")),
         }
     }
+}
+
+/// Starts a command, and again with a network or ports if it fails at once for want of them and the
+/// user allows it. With it comes what the model has to know about that.
+fn start(
+    ctx: &ToolContext,
+    command: &str,
+    label: Option<&str>,
+    working_dir: Option<&str>,
+    network: bool,
+) -> anyhow::Result<(TaskSummary, String)> {
+    let hook = || ctx.gate.when_task_ends(&ctx.policy.canonical_root);
+    let tasks = &ctx.tasks;
+    let mut policy = ctx.policy.clone();
+    let mut task = tasks.start_for(&policy, command, label, working_dir, network, hook())?;
+    let mut note = String::new();
+    // Why another one failed, the model hears once it has ended.
+    while let Some(need) = can_repeat(command)
+        .then(|| tasks.lacked_at_start(&task.id))
+        .flatten()
+    {
+        match ctx.policy.may_run_again(command, need) {
+            Some(Ok(())) => {
+                // One that goes on without its port makes room for the next.
+                tasks.stop(&task.id)?;
+                tasks.status(&task.id)?;
+                let cwd = match working_dir {
+                    Some(dir) => ctx.policy.resolve_workspace_path(dir)?,
+                    None => ctx.policy.canonical_root.clone(),
+                };
+                let with = match need {
+                    Need::Network => "a network",
+                    Need::Ports => "ports on this computer",
+                };
+                policy.sandbox_extra.localhost |= need == Need::Ports;
+                let network = need == Need::Network;
+                task = tasks.launch(&policy, command, label, &cwd, network, hook())?;
+                note = format!(
+                    "\n[It failed without {with}. The user allowed that, so it was started again.]"
+                );
+            }
+            Some(Err(why)) => {
+                note =
+                    format!("\n[It failed without a network, and {why}. Do not ask for it again.]");
+                break;
+            }
+            None => {
+                note = format!("\n[{}]", need.advice());
+                break;
+            }
+        }
+    }
+    if !note.is_empty() {
+        task = tasks.status(&task.id)?;
+    }
+    // Otherwise, if it has ended meanwhile, the model hears that with its next step.
+    Ok((task, note))
 }
 
 pub struct TaskListTool;
@@ -147,6 +200,7 @@ impl Tool for TaskOutputTool {
         }
         match ctx.tasks.output(id, tail) {
             Ok((summary, output)) => {
+                let is_kept_offline = ctx.policy.is_kept_offline(&summary.command);
                 let header = format!(
                     "Task {} (state={:?}, pid={}, exit={:?}, log={})\n---\n",
                     summary.id,
@@ -155,7 +209,12 @@ impl Tool for TaskOutputTool {
                     summary.exit_code,
                     summary.log_path.display()
                 );
-                ToolOutput::ok(truncate_output(&format!("{header}{output}"), 24_000, 400))
+                let mut text = truncate_output(&format!("{header}{output}"), 24_000, 400);
+                let lacked = ctx.tasks.lacked(id).filter(|_| !is_kept_offline);
+                if let Some(need) = lacked {
+                    text.push_str(&format!("\n[{}]", need.advice()));
+                }
+                ToolOutput::ok(text)
             }
             Err(e) => ToolOutput::err(e.to_string()),
         }

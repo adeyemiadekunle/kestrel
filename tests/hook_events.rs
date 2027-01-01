@@ -281,7 +281,8 @@ fn the_end_of_a_background_command_is_told_at_once() {
     // First written elsewhere, so that the test never reads half of it.
     let hook = "cat > part && mv part ended.json";
     let hooks = [(HookEvent::TaskFinished, None, hook)];
-    let command = "sleep 0.5; echo out; exit 3";
+    // Longer than `task_start` looks whether a command fails for want of a network.
+    let command = "sleep 4; echo out; exit 3";
     let tool = calls("task_start", json!({ "command": command }));
     let mode = PermissionMode::WorkspaceWrite;
     let mut harness = harness(dir.path(), mode, false, &hooks, tool);
