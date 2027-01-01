@@ -95,7 +95,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **VS Code**: the word “null” no longer stands beside each “Worked”. The time there includes the time in which the model was thinking, and not the time in which Kestrel waited for you. A change that failed or was denied no longer counts as a changed file.
 - **Edits in the terminal** are shown as “Edited” only once they are made. That was there while Kestrel still asked, and stayed when you denied the edit.
 - **The names of the modes** in the terminal are the same everywhere: Manual, Accept edits and Auto. Some messages still said `interactive` and `workspace-write`.
-- **Saved keys after an update on a Mac**: if macOS wants your permission first, Kestrel says so, and what to do. It said that your password is not correct.
+- **Saved keys after an update on a Mac**: if macOS wants your permission first, Kestrel says so, and what to do. It said that your password is not correct. Kestrel asks for one key at a time, and if you said no, your next message asks again. The model list does not.
+- **Programs with a window on a Mac**: after `kestrel::credentials::let_system_ask()`, macOS can ask for a saved key. Before, it only could by chance, when several keys were read at once. `kestrel::llm::key_problem` says why a saved key could not be read.
 
 ## [0.13.0] - 2026-12-29
 

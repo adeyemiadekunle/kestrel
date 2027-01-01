@@ -111,6 +111,11 @@ impl Home {
 
     /// Sends each request to `serve --stdio` once the one before it was answered.
     fn call(&self, args: &[&str], requests: &[Value]) -> String {
+        self.call_and(args, requests, |_| ())
+    }
+
+    /// Like `call`, and does something after each answer.
+    fn call_and(&self, args: &[&str], requests: &[Value], then: impl Fn(&Value)) -> String {
         let mut child = self.start(args);
         let mut stdin = child.stdin.take().unwrap();
         let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
@@ -126,6 +131,7 @@ impl Home {
                     break;
                 }
             }
+            then(request);
         }
         drop(stdin);
         child.wait().unwrap();
@@ -451,6 +457,44 @@ fn switching_models_over_rpc_keeps_keys_with_their_provider() {
     let said = home.call(&["--no-stream", "serve", "--stdio"], &requests);
     assert_eq!(openai.seen(), ["rpc-key-12345"], "{said}");
     assert_eq!(anthropic.seen(), ["claude-key-123"], "{said}");
+}
+
+#[test]
+fn a_key_that_could_not_be_read_is_tried_again_with_the_next_message() {
+    let provider = Provider::start(Some("good-key-12345"), 200);
+    let home = Home::new().env("ANTHROPIC_BASE_URL", &provider.url);
+    let out = home.run(&["auth", "login", "anthropic"], "good-key-12345\n");
+    assert!(out.status.success(), "{}", text(&out));
+    let readable = std::fs::read_to_string(home.key_file()).unwrap();
+    // The store of the system has no such key, as if the user had not let it hand the key over.
+    let mut index: Value = serde_json::from_str(&readable).unwrap();
+    for record in index["keys"].as_object_mut().unwrap().values_mut() {
+        record["location"] = "os".into();
+        record.as_object_mut().unwrap().remove("key");
+    }
+    std::fs::write(home.key_file(), index.to_string()).unwrap();
+
+    let prompt = |id: u64| {
+        let params = json!({ "prompt": "hi" });
+        json!({ "jsonrpc": "2.0", "id": id, "method": "session.prompt", "params": params })
+    };
+    let before = provider.seen().len();
+    let args = [
+        "-m",
+        "anthropic/claude-sonnet-5-6",
+        "--no-stream",
+        "serve",
+        "--stdio",
+    ];
+    let said = home.call_and(&args, &[prompt(1), prompt(2)], |request| {
+        if request["id"] == 1 {
+            assert_eq!(provider.seen().len(), before);
+            std::fs::write(home.key_file(), &readable).unwrap();
+        }
+    });
+    assert!(said.contains("could not read the saved key"), "{said}");
+    assert!(said.contains("HELLO"), "{said}");
+    assert_eq!(provider.seen().len(), before + 1, "{said}");
 }
 
 #[test]

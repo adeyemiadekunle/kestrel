@@ -3,7 +3,8 @@
 
 use super::capabilities::{ModelCapabilities, ModelSpec, ProviderKind};
 use super::{
-    effective_base_url, is_key_missing, key_source, list_provider_models, RemoteModelInfo,
+    effective_base_url, is_key_missing, key_problem, key_source, list_provider_models,
+    RemoteModelInfo,
 };
 use crate::config::{CatalogItem, HarnessConfig};
 use crate::turn::{self, StopSignal};
@@ -58,10 +59,14 @@ fn signed_in() -> Vec<(ProviderKind, Place)> {
 }
 
 /// Asks each provider that has not answered yet, without waiting for it. `then` runs after each
-/// answer.
+/// answer. One whose key could not be read is left out until a request could read it: the system
+/// would ask the user for it each time the list is shown.
 pub(crate) fn refresh(then: impl Fn() + Send + Sync + 'static) {
     let then: Then = Arc::new(then);
     for (provider, place) in signed_in() {
+        if key_problem(provider, &effective_base_url(provider, None)).is_some() {
+            continue;
+        }
         {
             let mut known = KNOWN.lock().unwrap();
             match known.get_mut(&place) {
