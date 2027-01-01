@@ -32,6 +32,8 @@ class Chat extends EventEmitter {
     /** How full the context is, and with what. An older Kestrel does not say. */
     this.context = undefined;
     this.isBusy = false;
+    /** Whether `/undo` takes back what the last turn did. It may have been undone before. */
+    this.canUndo = true;
     /** Messages that are sent when the turn ends. */
     this.queue = [];
     /** Active and finished background commands and subagents for the Backgrounds strip. */
@@ -39,6 +41,9 @@ class Chat extends EventEmitter {
     this._isLoading = false;
     this._calls = new Map();
     this._asks = new Map();
+    /** How long Kestrel has waited for the user, and since when it does now. That is no work. */
+    this._waited = 0;
+    this._waitsSince = undefined;
     /** What came before the id of a new chat was known. It can be for this chat. */
     this._early = [];
     this._onUpdate = (id, update) => {
@@ -83,11 +88,13 @@ class Chat extends EventEmitter {
       this._open(await this.connection.request("session/load", params));
     } finally {
       this._isLoading = false;
+      this._calls.clear();
     }
   }
 
   _open({ configOptions, _meta }) {
     this.suggestionModel = _meta?.kestrel?.suggestionModel;
+    this.canUndo = _meta?.kestrel?.canUndo !== false;
     this.untrustedSettings = Array.isArray(_meta?.kestrel?.untrustedSettings)
       ? _meta.kestrel.untrustedSettings
       : [];
@@ -139,6 +146,7 @@ class Chat extends EventEmitter {
           .request("_kestrel/steer", { sessionId: this.id, text })
           .catch(() => null);
         if (res?.steered) {
+          this._closeTurn();
           this._add({ kind: "user", text, attached: [] });
           this.emit("state");
           return;
@@ -155,6 +163,7 @@ class Chat extends EventEmitter {
     this._add({ kind: "user", text, attached: attached.map(nameOf) });
     if (!this.title) this.title = text.trim().split("\n")[0].slice(0, 80);
     this.isBusy = true;
+    this.canUndo = true;
     this.emit("state");
     let isStopped = false;
     try {
@@ -208,6 +217,10 @@ class Chat extends EventEmitter {
     await this.send(item.text, item.attached, { queue: false });
   }
 
+  get mode() {
+    return this.options.find(({ id }) => id === "mode")?.value;
+  }
+
   /** Changes the mode, the model or how much it thinks. */
   async setOption(configId, value) {
     try {
@@ -229,9 +242,10 @@ class Chat extends EventEmitter {
     const choices = options.map(({ optionId, name, kind }) => ({ id: optionId, name, kind }));
     const takesOwnWords = Boolean(_meta?.kestrel?.takesOwnWords);
     const step = _meta?.kestrel?.step ?? undefined;
-    this._change(number, {
-      question: { title, ...readQuestion(title, text, choices), choices, takesOwnWords, step },
-    });
+    const question = { title, ...readQuestion(title, text, choices), choices, takesOwnWords, step };
+    this._waitsSince ??= Date.now();
+    // The step is about the question, and not about asking it.
+    this._change(number, question.isPermission ? { question } : { question, title });
     this.emit("ask", title);
     return new Promise((resolve) => this._asks.set(number, resolve));
   }
@@ -241,6 +255,10 @@ class Chat extends EventEmitter {
     const resolve = this._asks.get(number);
     if (!resolve) return;
     this._asks.delete(number);
+    if (this._asks.size === 0) {
+      this._waited += Date.now() - this._waitsSince;
+      this._waitsSince = undefined;
+    }
     const { isPermission, choices, takesOwnWords } = this.items[number].question;
     // Every question has a choice for no answer, which stands for the words.
     if (words && takesOwnWords) optionId = choices.at(-1).id;
@@ -271,6 +289,19 @@ class Chat extends EventEmitter {
       if (!ENDED.has(this.items[number].status)) this._change(number, { status: "cancelled" });
     }
     this._calls.clear();
+    this._closeTurn();
+  }
+
+  /** The time, which stands still while Kestrel waits for the user. */
+  get _clock() {
+    return (this._waitsSince ?? Date.now()) - this._waited;
+  }
+
+  /** Notes when the work on the last message ended. How long it took in a saved chat is not known. */
+  _closeTurn() {
+    const number = this.items.findLastIndex(({ kind }) => kind === "user");
+    const { at, until } = this.items[number] ?? {};
+    if (at !== undefined && until === undefined) this._change(number, { until: this._clock });
   }
 
   _update(update) {
@@ -339,7 +370,7 @@ class Chat extends EventEmitter {
   }
 
   _add(item) {
-    this.items.push(item);
+    this.items.push(this._isLoading ? item : { ...item, at: this._clock });
     this.emit("item", this.items.length - 1);
     return this.items.length - 1;
   }
@@ -385,7 +416,6 @@ class Chat extends EventEmitter {
       };
       this.backgrounds.push(entry);
     }
-    if (title) entry.title = title;
     if (text) entry.output = text;
     // The answer of `task_start` is about the command, and begins with its id.
     if (entry.kind === "task") entry.taskId ??= /"id":\s*"([^"]+)"/.exec(text ?? "")?.[1];
@@ -413,7 +443,6 @@ class Chat extends EventEmitter {
         tool: "other",
         status: "pending",
         text: "",
-        startedAt: Date.now(),
       });
       this._calls.set(toolCallId, number);
     }
@@ -426,8 +455,8 @@ class Chat extends EventEmitter {
     if (typeof reportedMs === "number" && Number.isFinite(reportedMs)) {
       changes.durationMs = reportedMs;
     } else if (status && ENDED.has(status) && this.items[number]?.durationMs === undefined) {
-      const startedAt = this.items[number]?.startedAt;
-      if (typeof startedAt === "number") changes.durationMs = Math.max(0, Date.now() - startedAt);
+      const { at } = this.items[number];
+      if (at !== undefined) changes.durationMs = this._clock - at;
     }
     for (const part of content ?? []) {
       if (part.type === "diff") {
@@ -440,10 +469,12 @@ class Chat extends EventEmitter {
       }
     }
     this._change(number, changes);
+    // What a saved chat started is over.
+    if (this._isLoading) return;
     this._trackBackground(
       toolCallId,
       _meta?.kestrel?.tool,
-      changes.title ?? this.items[number]?.title,
+      title,
       changes.status,
       changes.text,
     );

@@ -19,7 +19,7 @@ export function make(name, attributes = {}, ...inside) {
     if (key.startsWith("on")) element.addEventListener(key.slice(2), value);
     else element.setAttribute(key, value === true ? "" : value);
   }
-  element.append(...inside.filter((part) => part !== undefined && part !== false));
+  element.append(...inside.filter((part) => part != null && part !== false));
   return element;
 }
 

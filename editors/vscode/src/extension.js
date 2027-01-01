@@ -6,7 +6,7 @@ const vscode = require("vscode");
 const { Chat } = require("./chat.js");
 const { chooseChat } = require("./chats.js");
 const { Connection } = require("./connection.js");
-const { placeIn, readLink } = require("./places.js");
+const { placeIn, readLink, toChoose } = require("./places.js");
 const { findProgram } = require("./program.js");
 const { Suggestions, linesAround } = require("./suggestions.js");
 
@@ -86,6 +86,7 @@ class ChatView {
         break;
       case "option":
         await this.chat?.setOption(id, value);
+        this.remember();
         break;
       case "drop":
         this.chat?.dropQueued(number);
@@ -162,6 +163,7 @@ class ChatView {
       queue = [],
       backgrounds = [],
       isBusy = false,
+      canUndo = true,
       context,
     } = this.chat ?? {};
     return {
@@ -172,6 +174,7 @@ class ChatView {
       commands,
       backgrounds,
       isBusy,
+      canUndo,
       context,
       queue: queue.map(({ text }) => text),
       attached: this.attached.map(({ image, lines, path: file }) => {
@@ -281,6 +284,10 @@ class ChatView {
       const chat = make();
       try {
         await chat.load(known.id, known.title);
+        // The file of a chat can come with the project, so Kestrel does not take a mode from it that
+        // asks less. This is what the user chose here.
+        const isOffered = chat.options.find(({ id }) => id === "mode")?.choices.some(({ value }) => value === known.mode);
+        if (isOffered && known.mode !== chat.mode) await chat.setOption("mode", known.mode);
         return chat;
       } catch (error) {
         // It can be deleted, or open in another window.
@@ -340,8 +347,8 @@ class ChatView {
   }
 
   remember() {
-    const { id, cwd, title } = this.chat ?? {};
-    if (id) this.context.workspaceState.update(LAST, { id, cwd, title });
+    const { id, cwd, title, mode } = this.chat ?? {};
+    if (id) this.context.workspaceState.update(LAST, { id, cwd, title, mode });
   }
 
   async restart() {
@@ -427,10 +434,8 @@ class ChatView {
     if (!chat) return;
     const inFolder = (folder) => vscode.workspace.findFiles(new vscode.RelativePattern(folder, "**/*"), undefined, 20000);
     const files = await Promise.all([chat.cwd, ...chat.folders].map(inFolder));
-    const picks = files
-      .flat()
-      .map(({ fsPath }) => ({ label: path.basename(fsPath), description: placeIn(chat, fsPath)?.name ?? fsPath, fsPath }))
-      .sort((a, b) => a.description.localeCompare(b.description));
+    const named = files.flat().map(({ fsPath }) => ({ name: placeIn(chat, fsPath)?.name ?? fsPath, fsPath }));
+    const picks = toChoose(named).map(({ name, fsPath }) => ({ label: path.basename(fsPath), description: name, fsPath }));
     const placeHolder = "Files that Kestrel should look at";
     const chosen = await vscode.window.showQuickPick(picks, { placeHolder, canPickMany: true, matchOnDescription: true });
     for (const { fsPath } of chosen ?? []) this.attach({ path: fsPath });

@@ -33,6 +33,9 @@ exports.run = async () => {
   assert.equal(view.problem, undefined, view.problem?.text);
   assert.ok(posted.some(({ type }) => type === "all"));
   await until("the commands", () => view.chat.commands.length);
+  // A chat asks before each change, until the user chooses something else.
+  assert.equal(view.chat.mode, "interactive");
+  await view.receive({ type: "option", id: "mode", value: "accept-edits" });
 
   // Changes that are not saved yet count too.
   const file = vscode.Uri.file(path.join(cwd, "a.txt"));
@@ -74,7 +77,6 @@ exports.run = async () => {
   await other.document.save();
 
   // An answer to a question.
-  await view.receive({ type: "option", id: "mode", value: "interactive" });
   const turn = view.receive({ type: "send", text: "Run it" });
   await until("the question", () => chat.isAsking);
   await until("the mark", () => view.view.badge?.value === 1);
@@ -88,6 +90,8 @@ exports.run = async () => {
   await vscode.commands.executeCommand("kestrel.restart");
   assert.equal(view.chat.id, chat.id);
   assert.equal(view.chat.items[0].text.startsWith("Change it"), true);
+  assert.equal(view.chat.items.filter(({ kind }) => kind === "tool").length, 2);
+  assert.equal(view.chat.mode, "accept-edits");
   await vscode.commands.executeCommand("kestrel.newChat");
   assert.notEqual(view.chat.id, chat.id);
   assert.equal(view.chat.items.length, 0);
