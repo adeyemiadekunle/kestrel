@@ -29,4 +29,6 @@ description: Write and check database migrations in this project. Use when a tab
 
 Optional settings between the `---` lines: `allowed-tools: [task_plan]` loads tools with the skill, `globs: ["**/*.sql"]` and `triggers: ["migration"]` load it by themselves, and `disable-model-invocation: true` leaves it to the user to start it with `/<name>`.
 
+To add skills that exist already, the user runs `kestrel skill install <folder, owner/repo or address>`, with `--global` for all projects.
+
 A skill with the same name as a built-in one replaces it. Never put passwords or keys in a skill.

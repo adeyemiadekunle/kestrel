@@ -109,6 +109,7 @@ mod session_commands;
 pub use session_commands::live_models;
 mod shared_files;
 pub mod skills;
+pub mod skills_install;
 pub mod status;
 pub mod suggest;
 pub mod tasks;

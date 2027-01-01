@@ -861,6 +861,30 @@ pub enum SkillAction {
         #[arg(long)]
         global: bool,
     },
+    /// Add skills from a folder or a Git repository
+    Install {
+        /// A folder, `owner/repo` on GitHub, or an address such as `https://github.com/org/repo/tree/main/skills/x`
+        source: String,
+        /// Which ones to add, if there are several
+        names: Vec<String>,
+        /// Add all of them
+        #[arg(long, conflicts_with = "names")]
+        all: bool,
+        /// Add to ~/.config/kestrel/skills/, for all projects, instead of workspace .kestrel/skills/
+        #[arg(long)]
+        global: bool,
+        /// Replace skills of yours with the same name
+        #[arg(long)]
+        replace: bool,
+    },
+    /// Delete a skill that you added
+    Remove {
+        /// Skill name
+        name: String,
+        /// Delete from ~/.config/kestrel/skills/ instead of workspace .kestrel/skills/
+        #[arg(long)]
+        global: bool,
+    },
     /// Turn a skill off in all projects
     Disable {
         /// Skill name
