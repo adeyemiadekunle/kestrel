@@ -256,6 +256,7 @@ fn http_server<'a>(
 
 /// `kestrel mcp login`.
 pub fn login(config: &HarnessConfig, name: &str, opts: LoginOptions) -> Result<()> {
+    credentials::ask_again();
     let (server, url) = http_server(config, name)?;
     if !is_private(url) {
         bail!("a key would be sent unencrypted to {url}: use an https:// address");
@@ -386,6 +387,7 @@ pub fn logout(config: &HarnessConfig, name: &str) -> Result<()> {
 
 /// What [`list`] says of a server that is new.
 pub fn try_out(config: &HarnessConfig, server: McpServerConfig) -> Vec<String> {
+    credentials::ask_again();
     let mut config = config.clone();
     config.ignored_workspace_settings.clear();
     config.mcp_servers = vec![server];

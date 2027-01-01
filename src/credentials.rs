@@ -126,6 +126,16 @@ static PROBLEMS: Mutex<BTreeMap<String, (Instant, String)>> = Mutex::new(BTreeMa
 /// Whether the program has a window, so that somebody can answer the system.
 static HAS_WINDOW: AtomicBool = AtomicBool::new(false);
 
+/// When the user last did something that needs a key. See [`ask_again`].
+static ASKED_FOR: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// Call this when the user does something that needs a key, such as sending a message. Until then, a
+/// key that could not be read counts as not readable, so that the system does not ask again and
+/// again after a no.
+pub(crate) fn ask_again() {
+    *ASKED_FOR.lock().unwrap() = Some(Instant::now());
+}
+
 /// Lets the system ask the user for permission to read a saved key. For a program with a window:
 /// without this, only one in a terminal lets it ask, as the question would wait for ever where
 /// nobody sees it.
@@ -298,7 +308,8 @@ pub(crate) fn load_for(account: &str, base_url: &str) -> Result<Option<String>> 
     if let Some(key) = cache().lock().unwrap().get(&cached) {
         return Ok(Some(key.clone()));
     }
-    open_once(&cached, || {
+    let asked_for = *ASKED_FOR.lock().unwrap();
+    open_once(&cached, asked_for, || {
         let found = os_store::get(&entry)
             .with_context(|| format!("could not read the saved key from {}", os_store::NAME));
         if os_store::ALL_IN_ONE {
@@ -347,15 +358,20 @@ fn note_others(others: Vec<(String, &str)>, found: &Result<Found>) {
 }
 
 /// Reads a key from the store. Whoever needs the same key meanwhile gets the same answer, also if
-/// the user said no, and the system does not ask again for each of them.
-fn open_once(name: &str, read: impl FnOnce() -> Result<String>) -> Result<String> {
+/// the user said no, and the system does not ask again for each of them. Neither does it later,
+/// unless the user has done something that needs a key since, which was at `asked_for`.
+fn open_once(
+    name: &str,
+    asked_for: Option<Instant>,
+    read: impl FnOnce() -> Result<String>,
+) -> Result<String> {
     let since = Instant::now();
     let _turn = OPENING.lock().unwrap();
     if let Some(key) = cache().lock().unwrap().get(name) {
         return Ok(key.clone());
     }
     if let Some((at, problem)) = PROBLEMS.lock().unwrap().get(name) {
-        if *at >= since {
+        if *at >= since || asked_for.is_none_or(|asked_for| *at >= asked_for) {
             bail!("{problem}");
         }
     }
@@ -749,12 +765,20 @@ mod together {
     }
 
     pub fn get(store: &dyn Store, entry: &str) -> Result<Found> {
+        // No other Kestrel changes the keys while an old one is moved, so that each entry has to be
+        // opened only once: the system can ask each time.
+        let lock = match store.changed(entry)? {
+            Some(_) => store.lock().ok(),
+            None => None,
+        };
         let mut all = read(store)?;
         if is_old(store, &all, entry)? {
             let old = store.get(entry)?.filter(|value| value != MOVED);
             if let Some(key) = old {
                 // If it cannot be moved, it works where it is.
-                let _ = move_old(store, entry, &key);
+                if lock.is_some() {
+                    let _ = put(store, all.clone(), entry, &key);
+                }
                 all.keys.insert(entry.into(), key);
             } else if !all.keys.contains_key(entry) {
                 // Another Kestrel has moved it meanwhile.
@@ -771,16 +795,6 @@ mod together {
             key,
             others: others.collect(),
         })
-    }
-
-    fn move_old(store: &dyn Store, entry: &str, key: &str) -> Result<()> {
-        let _lock = store.lock()?;
-        let all = read(store)?;
-        // Another Kestrel can have moved it, and renewed it since.
-        match is_old(store, &all, entry)? {
-            true => put(store, all, entry, key),
-            false => Ok(()),
-        }
     }
 
     pub fn delete(store: &dyn Store, entry: &str) -> Result<()> {
@@ -1384,6 +1398,23 @@ mod tests {
     }
 
     #[test]
+    fn a_key_is_moved_with_one_question_for_each_entry() {
+        let chain = Chain::default();
+        chain.run_as("new", Answer::Always);
+        together::set(&chain, "a@x", "1").unwrap();
+        saved_by_old(&chain, &[("b@x", "2")]);
+        // The user allows it this time only.
+        chain.run_as("newer", Answer::Once);
+        assert_eq!(chain.key("b@x"), "2");
+        assert_eq!(chain.asked.get(), 2);
+        chain.run_as("newer", Answer::Always);
+        assert_eq!(
+            (chain.key("a@x"), chain.key("b@x")),
+            ("1".into(), "2".into())
+        );
+    }
+
+    #[test]
     fn an_old_entry_that_cannot_be_removed_is_emptied_and_not_read_again() {
         let chain = Chain::default();
         saved_by_old(&chain, &[("a@x", "secret-1")]);
@@ -1502,7 +1533,7 @@ mod tests {
                 for _ in 0..4 {
                     scope.spawn(|| {
                         all_wait.wait();
-                        assert_eq!(open_once(&name, read).ok().as_deref(), answer);
+                        assert_eq!(open_once(&name, None, read).ok().as_deref(), answer);
                     });
                 }
             });
@@ -1511,8 +1542,15 @@ mod tests {
                 PROBLEMS.lock().unwrap().contains_key(&name),
                 answer.is_none()
             );
+            // Nobody asks again by themselves, also not after something that the user did before.
+            let before = Instant::now().checked_sub(Duration::from_secs(60));
+            for asked_for in [None, before] {
+                let again = open_once(&name, asked_for, || panic!("asked again"));
+                assert_eq!(again.ok().as_deref(), answer);
+            }
             // Later, the user can change their mind.
-            assert_eq!(open_once(&name, || Ok("key".into())).unwrap(), "key");
+            let now = Some(Instant::now());
+            assert_eq!(open_once(&name, now, || Ok("key".into())).unwrap(), "key");
             assert!(!PROBLEMS.lock().unwrap().contains_key(&name));
         }
     }
