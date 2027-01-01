@@ -2,6 +2,7 @@
 
 const { EventEmitter } = require("node:events");
 const { pathToFileURL } = require("node:url");
+const { numberOf } = require("./back.js");
 const { changedLines } = require("./changes.js");
 const { readQuestion } = require("./questions.js");
 
@@ -32,11 +33,20 @@ class Chat extends EventEmitter {
     /** How full the context is, and with what. An older Kestrel does not say. */
     this.context = undefined;
     this.isBusy = false;
+    /** Whether `/undo` takes back what the last turn did. It may have been undone before. */
+    this.canUndo = true;
     /** Messages that are sent when the turn ends. */
     this.queue = [];
+    /** Active and finished background commands and subagents for the Backgrounds strip. */
+    this.backgrounds = [];
     this._isLoading = false;
     this._calls = new Map();
     this._asks = new Map();
+    /** The messages as they were sent, by their item. A saved chat does not have them. */
+    this._sent = new WeakMap();
+    /** How long Kestrel has waited for the user, and since when it does now. That is no work. */
+    this._waited = 0;
+    this._waitsSince = undefined;
     /** What came before the id of a new chat was known. It can be for this chat. */
     this._early = [];
     this._onUpdate = (id, update) => {
@@ -44,12 +54,18 @@ class Chat extends EventEmitter {
       else if (id === this.id) this._update(update);
     };
     connection.on("update", this._onUpdate);
-    this._onTaskEnd = (id, text) => {
+    this._onTaskEnd = (id, text, how) => {
       if (id !== this.id) return;
+      this._recordTaskEnded(text, how);
       this._add({ kind: "note", text });
       if (!this.isBusy) this.emit("news");
     };
     connection.on("taskEnded", this._onTaskEnd);
+    this._unsent = [];
+    this._onUnsent = (id, messages) => {
+      if (id === this.id) this._unsent.push(...messages);
+    };
+    connection.on("unsent", this._onUnsent);
   }
 
   _place() {
@@ -75,11 +91,13 @@ class Chat extends EventEmitter {
       this._open(await this.connection.request("session/load", params));
     } finally {
       this._isLoading = false;
+      this._calls.clear();
     }
   }
 
   _open({ configOptions, _meta }) {
     this.suggestionModel = _meta?.kestrel?.suggestionModel;
+    this.canUndo = _meta?.kestrel?.canUndo !== false;
     this.untrustedSettings = Array.isArray(_meta?.kestrel?.untrustedSettings)
       ? _meta.kestrel.untrustedSettings
       : [];
@@ -94,14 +112,6 @@ class Chat extends EventEmitter {
       });
     }
     this._setOptions(configOptions);
-  }
-
-  /** Marks this workspace as trusted and reloads its workspace settings. */
-  async trustWorkspace() {
-    const res = await this.connection.request("_kestrel/trust_workspace", { sessionId: this.id });
-    this.untrustedSettings = res?.untrustedSettings ?? [];
-    this.emit("state");
-    return res;
   }
 
   /** Text for the cursor, as `{ path, before, after, others }`. It is no part of the chat. */
@@ -119,6 +129,7 @@ class Chat extends EventEmitter {
   close() {
     this.connection.off("update", this._onUpdate);
     this.connection.off("taskEnded", this._onTaskEnd);
+    this.connection.off("unsent", this._onUnsent);
     this._forgetAsks();
     if (this.id) this.connection.request("session/close", { sessionId: this.id }).catch(() => {});
   }
@@ -131,11 +142,14 @@ class Chat extends EventEmitter {
   async send(text, attached = [], { queue = false } = {}) {
     const message = { text, attached };
     if (this.isBusy) {
-      if (!queue && !this.isAsking && attached.length === 0 && text.trim()) {
+      // Kestrel takes a command only between two turns. The model would see it as mere text.
+      const isCommand = text.trimStart().startsWith("/");
+      if (!queue && !isCommand && !this.isAsking && attached.length === 0 && text.trim()) {
         const res = await this.connection
           .request("_kestrel/steer", { sessionId: this.id, text })
           .catch(() => null);
         if (res?.steered) {
+          this._closeTurn();
           this._add({ kind: "user", text, attached: [] });
           this.emit("state");
           return;
@@ -149,9 +163,11 @@ class Chat extends EventEmitter {
         return;
       }
     }
-    this._add({ kind: "user", text, attached: attached.map(nameOf) });
+    const number = this._add({ kind: "user", text, attached: attached.map(nameOf) });
+    this._sent.set(this.items[number].attached, attached);
     if (!this.title) this.title = text.trim().split("\n")[0].slice(0, 80);
     this.isBusy = true;
+    this.canUndo = true;
     this.emit("state");
     let isStopped = false;
     try {
@@ -167,10 +183,38 @@ class Chat extends EventEmitter {
       this._add({ kind: "error", text: error.message });
     }
     this._endTurn();
+    // The model never saw these, so they wait like the others.
+    const unsent = this._unsent.splice(0).map((text) => ({ text, attached: [] }));
+    for (const { text } of unsent) this._add({ kind: "note", text: `Not read before the end: ${text}` });
+    this.queue.unshift(...unsent);
     const next = isStopped ? undefined : this.queue.shift();
     this.emit("state");
     this.emit("done");
     if (next) await this.send(next.text, next.attached);
+  }
+
+  /** What `goBack` needs to know of a message, or undefined if Kestrel cannot go back to it. */
+  async findMessage(number) {
+    const { messages } = await this.connection.request("_kestrel/own_messages", { sessionId: this.id });
+    const place = numberOf(this.items, this.items[number], messages);
+    return place && { at: number, number: place, text: messages[place - 1].text };
+  }
+
+  /**
+   * Goes back to before a message, and returns it as `{ text, attached }` to change it and send it
+   * again. What Kestrel did to files since is taken back too, unless `keepFiles` is set.
+   */
+  async goBack({ at, number, text }, keepFiles) {
+    const params = { sessionId: this.id, number, text, keepFiles };
+    const { images, restored, notes, canUndo } = await this.connection.request("_kestrel/rewind", params);
+    const [item] = this.items.splice(at);
+    const attached = this._sent.get(item.attached);
+    this.plan = [];
+    this.canUndo = canUndo;
+    const said = restored.length ? [`Put back: ${restored.join(", ")}`, ...notes] : [...notes];
+    if (images && !attached) said.push("The images of the message have to be attached again");
+    if (said.length) this._add({ kind: "note", text: said.join("\n") });
+    return { text: item.text, attached: attached ?? [] };
   }
 
   /** Stops the turn, and returns the messages that waited for its end. */
@@ -184,6 +228,25 @@ class Chat extends EventEmitter {
   dropQueued(number) {
     this.queue.splice(number, 1);
     this.emit("state");
+  }
+
+  /** Removes a queued message and returns it so the UI can put it back in the composer. */
+  editQueued(number) {
+    const [removed] = this.queue.splice(number, 1);
+    this.emit("state");
+    return removed;
+  }
+
+  /** Pulls a queued message out of the queue and sends/steers it immediately. */
+  async steerQueued(number) {
+    const [item] = this.queue.splice(number, 1);
+    this.emit("state");
+    if (!item) return;
+    await this.send(item.text, item.attached, { queue: false });
+  }
+
+  get mode() {
+    return this.options.find(({ id }) => id === "mode")?.value;
   }
 
   /** Changes the mode, the model or how much it thinks. */
@@ -206,7 +269,11 @@ class Chat extends EventEmitter {
     const text = content?.[0]?.content?.text ?? "";
     const choices = options.map(({ optionId, name, kind }) => ({ id: optionId, name, kind }));
     const takesOwnWords = Boolean(_meta?.kestrel?.takesOwnWords);
-    this._change(number, { question: { title, ...readQuestion(title, text, choices), choices, takesOwnWords } });
+    const step = _meta?.kestrel?.step ?? undefined;
+    const question = { title, ...readQuestion(title, text, choices), choices, takesOwnWords, step };
+    this._waitsSince ??= Date.now();
+    // The step is about the question, and not about asking it.
+    this._change(number, question.isPermission ? { question } : { question, title });
     this.emit("ask", title);
     return new Promise((resolve) => this._asks.set(number, resolve));
   }
@@ -216,6 +283,10 @@ class Chat extends EventEmitter {
     const resolve = this._asks.get(number);
     if (!resolve) return;
     this._asks.delete(number);
+    if (this._asks.size === 0) {
+      this._waited += Date.now() - this._waitsSince;
+      this._waitsSince = undefined;
+    }
     const { isPermission, choices, takesOwnWords } = this.items[number].question;
     // Every question has a choice for no answer, which stands for the words.
     if (words && takesOwnWords) optionId = choices.at(-1).id;
@@ -246,6 +317,19 @@ class Chat extends EventEmitter {
       if (!ENDED.has(this.items[number].status)) this._change(number, { status: "cancelled" });
     }
     this._calls.clear();
+    this._closeTurn();
+  }
+
+  /** The time, which stands still while Kestrel waits for the user. */
+  get _clock() {
+    return (this._waitsSince ?? Date.now()) - this._waited;
+  }
+
+  /** Notes when the work on the last message ended. How long it took in a saved chat is not known. */
+  _closeTurn() {
+    const number = this.items.findLastIndex(({ kind }) => kind === "user");
+    const { at, until } = this.items[number] ?? {};
+    if (at !== undefined && until === undefined) this._change(number, { until: this._clock });
   }
 
   _update(update) {
@@ -255,7 +339,8 @@ class Chat extends EventEmitter {
         this._add({ kind: "user", text, attached: [] });
         break;
       case "agent_message_chunk":
-        this._say("agent", text);
+        if (update._meta?.kestrel?.isStopped) this._add({ kind: "note", text: "Stopped" });
+        else this._say("agent", text);
         break;
       case "agent_thought_chunk":
         this._say("thought", text);
@@ -314,7 +399,7 @@ class Chat extends EventEmitter {
   }
 
   _add(item) {
-    this.items.push(item);
+    this.items.push(this._isLoading ? item : { ...item, at: this._clock });
     this.emit("item", this.items.length - 1);
     return this.items.length - 1;
   }
@@ -324,10 +409,70 @@ class Chat extends EventEmitter {
     this.emit("item", number);
   }
 
-  _changeCall({ toolCallId, title, kind, status, locations, content }) {
+  /** `how` says which command it was and its exit code. An older Kestrel leaves it out. */
+  _recordTaskEnded(text, { taskId, exitCode } = {}) {
+    const failed = taskId ? exitCode !== 0 : !/exit code 0\b(?!.*exit code)/.test(text);
+    const all = this.backgrounds.filter((b) => b.kind === "task" && b.status === "running");
+    // Without an id, it is only sure which one it was if there is just one.
+    const running = taskId ? all.find((b) => b.taskId === taskId) : all.length === 1 ? all[0] : undefined;
+    if (running) {
+      running.status = failed ? "failed" : "completed";
+      running.output = text;
+    } else {
+      this.backgrounds.push({
+        id: `task-${Date.now()}-${this.backgrounds.length}`,
+        kind: "task",
+        title: text.slice(0, 80),
+        status: failed ? "failed" : "completed",
+        output: text,
+      });
+    }
+    this.emit("state");
+  }
+
+  _trackBackground(toolCallId, toolName, title, status, text) {
+    const isTask = toolName === "task_start";
+    const isSubagent = toolName === "subagent" || toolName === "subagents_parallel";
+    let entry = this.backgrounds.find((b) => b.id === toolCallId);
+    if (!entry && !isTask && !isSubagent) return;
+    if (!entry) {
+      entry = {
+        id: toolCallId,
+        kind: isTask ? "task" : "subagent",
+        title: title || (isTask ? "Background command" : "Sub-agent"),
+        status: "running",
+        output: "",
+      };
+      this.backgrounds.push(entry);
+    }
+    if (text) entry.output = text;
+    // The answer of `task_start` is about the command, and begins with its id.
+    if (entry.kind === "task") entry.taskId ??= /"id":\s*"([^"]+)"/.exec(text ?? "")?.[1];
+    if (status) {
+      if (entry.kind === "task" && status === "completed") {
+        // `task_start` returns immediately while the command continues running in the background.
+        entry.status = "running";
+      } else if (status === "failed" || status === "cancelled") {
+        entry.status = "failed";
+      } else if (status === "completed") {
+        entry.status = "completed";
+      } else {
+        entry.status = "running";
+      }
+    }
+    this.emit("state");
+  }
+
+  _changeCall({ toolCallId, title, kind, status, locations, content, _meta }) {
     let number = this._calls.get(toolCallId);
     if (number === undefined) {
-      number = this._add({ kind: "tool", title: "", tool: "other", status: "pending", text: "" });
+      number = this._add({
+        kind: "tool",
+        title: "",
+        tool: "other",
+        status: "pending",
+        text: "",
+      });
       this._calls.set(toolCallId, number);
     }
     const changes = {};
@@ -335,6 +480,13 @@ class Chat extends EventEmitter {
     if (kind) changes.tool = kind;
     if (status) changes.status = status;
     if (locations?.[0]) changes.path = locations[0].path;
+    const reportedMs = _meta?.kestrel?.durationMs;
+    if (typeof reportedMs === "number" && Number.isFinite(reportedMs)) {
+      changes.durationMs = reportedMs;
+    } else if (status && ENDED.has(status) && this.items[number]?.durationMs === undefined) {
+      const { at } = this.items[number];
+      if (at !== undefined) changes.durationMs = this._clock - at;
+    }
     for (const part of content ?? []) {
       if (part.type === "diff") {
         const { path, oldText, newText } = part;
@@ -346,6 +498,15 @@ class Chat extends EventEmitter {
       }
     }
     this._change(number, changes);
+    // What a saved chat started is over.
+    if (this._isLoading) return;
+    this._trackBackground(
+      toolCallId,
+      _meta?.kestrel?.tool,
+      title,
+      changes.status,
+      changes.text,
+    );
   }
 }
 

@@ -5,7 +5,7 @@ Kestrel can work inside your own programs: in a script, a service, an editor or 
 | [Node.js, TypeScript](#nodejs-and-typescript) | `npm install @kestrel-code/sdk` | Yes |
 | [Python](#python) | `pip install kestrel-code-sdk` | Yes |
 | [Rust](#rust) | `cargo add kestrel-sdk` | No |
-| [Browsers](#browsers-webassembly) | `npm install @kestrel-code/wasm` | No |
+| [WebAssembly (Browser / Edge / Node / Mobile)](#browsers-webassembly) | `npm install @kestrel-code/wasm` | No |
 | [GitHub Actions](#github-actions) | nothing | It gets it by itself |
 | [Anything else](#any-other-language) | nothing | Yes |
 
@@ -76,44 +76,107 @@ Across the Rust, Node.js, and Python SDKs (and `kestrel serve`), sessions also s
 
 ## Browsers (WebAssembly)
 
-This package is Kestrel's core: the model list, requests for each provider, tool calls, skills, and Code Mode, which runs the scripts that models write. You bring the tools and the connection to the model.
+`@kestrel-code/wasm` is Kestrel's portable WebAssembly runtime for browsers, browser extensions, Edge workers (Cloudflare Workers, Durable Objects, Deno Deploy, Vercel Edge), multi-tenant Node sandboxes, interactive playgrounds, and hybrid WebViews. It bundles the model catalog, universal request normalizer, XML stream filter, Okapi BM25 tool search, portable `SKILL.md` matching, JSON Schema validator, PDF/Jupyter notebook readers, and the sandboxed Code Mode VM with async host tools, streaming, cancellation, and permission policies.
 
 ```bash
 npm install @kestrel-code/wasm
 ```
 
-```js
-import init, { WasmHarness } from "@kestrel-code/wasm";
+```ts
+import { Kestrel } from "@kestrel-code/wasm";
 
-await init();
-const kestrel = new WasmHarness();
+const kestrel = await Kestrel.create();
 
-// Models can only reach what this function gives them.
-const files = { "notes.txt": "Buy milk" };
-const callTool = (name, args) => files[JSON.parse(args).path] ?? "No such file";
-
-const result = kestrel.execute_code(
-  `return tools.read_file({ path: "notes.txt" }).toUpperCase();`,
-  callTool,
+// Register external tools (sync or async handlers) and external SKILL.md skills.
+const files: Record<string, string> = { "notes.txt": "Buy milk" };
+kestrel.addTool(
+  {
+    name: "read_file",
+    description: "Read a file from the virtual workspace",
+    parameters: { type: "object", properties: { path: { type: "string" } }, required: ["path"] },
+  },
+  async ({ path }) => files[String(path)] ?? "No such file",
 );
-console.log(JSON.parse(result));
+
+const report = await kestrel.executeCode({
+  code: `return tools.read_file({ path: "notes.txt" }).content.toUpperCase();`,
+  limits: { maxSteps: 50_000, timeoutMs: 10_000, maxOutputBytes: 65_536, maxStateBytes: 131_072 },
+  policy: { allowTools: ["read_file"] },
+});
+console.log(report.return_value);
+kestrel.dispose();
 ```
 
-From version 0.10.0 on, `kestrel.estimate_cost(model, usage)` tells what a reply cost, so that your agent can stop at a limit, and `kestrel.export_markdown(title, messages)` gives a conversation as a document. `kestrel.check_json(schema, value)` takes two texts and tells what is wrong with an answer that has to fit a JSON Schema, or gives nothing if it fits. Questions to the user are a tool like any other that you give the model. Usage reports and the rules of an administrator need files on the computer, which a page cannot read, so keep what `estimate_cost` tells you yourself.
+Use `executeStream()` to observe `tool_call`, `tool_result`, `log`, `completed`, and `error` events live (with `AbortSignal` cancellation and concurrent `parallel([...])` tool batches).
 
-From version 0.11.0 on, it helps with suggestions in an editor on a page. `kestrel.suggestion_request(cursor)` takes `{"before", "after", "path", "others"}` as text, and says what to send: `prompt` and `suffix` for a model that fills gaps, or `instructions` and `question` for any other. `kestrel.read_suggestion(cursor, answer)` gives the text to insert, without what is there already.
+### External tools, skills & remote MCP (`@kestrel-code/wasm/mcp`)
 
-It can also read PDFs and Jupyter notebooks, so that your tools can show them to the model:
+Add external tools with bound async handlers (`addTool`, `removeTool`), external `SKILL.md` bundles (`registerSkill`, `loadSkillFromUrl`), or connect any Streamable HTTP MCP server so its tools are indexed for BM25 discovery and callable inside Code Mode:
 
-```js
-const { text, pictures } = JSON.parse(kestrel.read_pdf(bytes)); // a Uint8Array
-const cells = JSON.parse(kestrel.read_notebook(notebook)).text; // "# %% cell 1 [code]\nprice = 5\n…"
-const changed = kestrel.edit_notebook(notebook, cells.replace("price = 5", "price = 6"));
+```ts
+import { Kestrel } from "@kestrel-code/wasm";
+import { connectMcpHttp } from "@kestrel-code/wasm/mcp";
+
+const kestrel = await Kestrel.create();
+await kestrel.loadSkillFromUrl("https://example.com/skills/security.md");
+const mcp = await connectMcpHttp(kestrel, "https://mcp.example.com/mcp", { prefix: "remote_" });
+
+const hits = kestrel.searchTools("create issue", { limit: 3 });
+const report = await kestrel.executeCode(`return tools.remote_list_issues({ limit: 5 }).content;`);
+mcp.disconnect();
 ```
 
-`pictures` has each scanned page or plot as base64, with the line of `text` it belongs to.
+### Multi-tenant sandboxes, Edge MCP, offline local agents, WebViews & Browser IDEs
 
-The [demo on this site](../) is a whole coding agent made with it. [Its source](https://github.com/kunemi-group/kestrel/tree/main/examples/wasm-vite) is a good place to start.
+`@kestrel-code/wasm` ships zero-dependency subpath adapters for each target runtime:
+
+```ts
+// 1. Multi-tenant server-side sandboxing (Node / Edge)
+import { KestrelPool } from "@kestrel-code/wasm/sandbox";
+const pool = new KestrelPool({ maxSessions: 128, idleTtlMs: 300_000, limits: { maxSteps: 25_000 } });
+const out = await pool.executeForTenant("org_42", `return 6 * 7;`);
+
+// 2. Remote / Edge MCP server & BM25 router (Cloudflare Workers / Deno / Vercel Edge)
+import { createMcpEdgeHandler } from "@kestrel-code/wasm/edge";
+export default {
+  fetch: createMcpEdgeHandler({ exposeSearchTool: true, exposeCodeMode: true, cors: true, tools: [] }),
+};
+
+// 3. Privacy-first local Ollama / WebLLM + OPFS virtual workspace
+import { createLocalModelAdapter, registerLocalWorkspaceTools } from "@kestrel-code/wasm/local";
+await registerLocalWorkspaceTools(kestrel, { useOpfs: true });
+const ollama = createLocalModelAdapter({ provider: "ollama", model: "qwen2.5-coder:14b" });
+
+// 4. Mobile / hybrid WebView RPC bridge (React Native, Capacitor, Tauri)
+import { createWebViewHost, createWebViewClient } from "@kestrel-code/wasm/bridge";
+
+// 5. Browser IDEs (vscode.dev / github.dev / Monaco / CodeSandbox)
+import { createVsCodeWebFs, registerBrowserIdeAdapter } from "@kestrel-code/wasm/ide";
+```
+
+Built-in document, cost, validation, and suggestion helpers all return typed JavaScript objects:
+
+```ts
+const cost = kestrel.estimateCost("openai/gpt-6.2-sol", { input_tokens: 1_000, output_tokens: 500 });
+const check = kestrel.checkJson({ type: "object", required: ["title"] }, { title: "Hello" });
+const { text, pictures } = kestrel.readPdf(bytes); // Uint8Array
+const cells = kestrel.readNotebook(notebook).text; // "# %% cell 1 [code]\nprice = 5\n…"
+const changed = kestrel.editNotebook(cells.replace("price = 5", "price = 6"), notebook);
+```
+
+`pictures` has each scanned page or plot as base64, with the line of `text` it belongs to. The low-level `wasm-bindgen` exports (`init`, `initSync`, `WasmHarness`) remain exported from `@kestrel-code/wasm` and `@kestrel-code/wasm/raw` for backwards compatibility.
+
+Where `@kestrel-code/wasm` fits across environments:
+
+1. **Browser IDEs & extensions** (`@kestrel-code/wasm/ide` `registerBrowserIdeAdapter` / `createVsCodeWebFs`, and Zed WASM/Edge MCP workflows) without requiring a local native binary.
+2. **Multi-tenant server-side sandboxing** (`@kestrel-code/wasm/sandbox` `KestrelPool`) with ~1 ms isolation, fuel/time/state ceilings, and LRU eviction.
+3. **Offline / privacy-first local agents** (`@kestrel-code/wasm/local` `createLocalModelAdapter` + `registerLocalWorkspaceTools`) running over OPFS files, PDFs, notebooks, and Ollama / LM Studio / WebLLM so sensitive files stay on-device.
+4. **Single-artifact polyglot SDKs** ([`crates/kestrel-wasi`](https://github.com/kunemi-group/kestrel/tree/main/crates/kestrel-wasi) — `wasm32-wasip2` / `wasm32-wasip1`, JSON-RPC over stdin and stdout, with starters for Go `wazero`, Python `wasmtime`, Java `Chicory`, and C#/.NET `Wasmtime`).
+5. **Remote / Edge MCP servers & BM25 tool routers** (`@kestrel-code/wasm/edge` `createMcpEdgeHandler`) on Cloudflare Workers, Durable Objects, Deno Deploy, and Vercel Edge.
+6. **Interactive docs, prompt & eval playgrounds** running normalization, tool search, cost checks, and Code Mode scripts directly in the browser.
+7. **Mobile & hybrid WebView apps** (`@kestrel-code/wasm/bridge` `createWebViewHost` / `createWebViewClient`) for Capacitor, React Native WebView, Electron, and Tauri with bidirectional native tool RPC and streaming.
+
+The [demo on this site](../) is a whole coding agent made with it. [Its source](https://github.com/kunemi-group/kestrel/tree/main/examples/wasm-vite) and the [`@kestrel-code/wasm` README](https://github.com/kunemi-group/kestrel/blob/main/crates/kestrel-wasm/README.md) are good places to start.
 
 ## GitHub Actions
 
@@ -138,7 +201,7 @@ jobs:
           fetch-depth: 2
           persist-credentials: false
       - run: git diff HEAD^1 HEAD > "$RUNNER_TEMP/changes.diff"
-      - uses: kunemi-group/kestrel@v0.13.0
+      - uses: kunemi-group/kestrel@v0.14.0
         id: kestrel
         with:
           model: anthropic/claude-sonnet-5-6

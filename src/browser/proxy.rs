@@ -201,15 +201,17 @@ fn serve(mut client: TcpStream, reach: &Reach) -> io::Result<()> {
 /// Copies both ways until both sides are done.
 fn pass_on(client: TcpStream, mut server: TcpStream, start: &[u8]) -> io::Result<()> {
     server.write_all(start)?;
-    let (mut from_client, mut to_server) = (client.try_clone()?, server.try_clone()?);
-    let up = std::thread::spawn(move || {
-        let _ = io::copy(&mut from_client, &mut to_server);
-        let _ = to_server.shutdown(Shutdown::Write);
+    // No `try_clone`: on Windows, a new copy may not know that it is connected.
+    let (client, server) = (&client, &server);
+    std::thread::scope(|scope| {
+        scope.spawn(move || {
+            let _ = io::copy(&mut &*client, &mut &*server);
+            let _ = server.shutdown(Shutdown::Write);
+        });
+        let _ = io::copy(&mut &*server, &mut &*client);
+        let _ = client.shutdown(Shutdown::Both);
+        let _ = server.shutdown(Shutdown::Both);
     });
-    let _ = io::copy(&mut server, &mut &client);
-    let _ = client.shutdown(Shutdown::Both);
-    let _ = server.shutdown(Shutdown::Both);
-    let _ = up.join();
     Ok(())
 }
 

@@ -47,6 +47,8 @@ console.log(out.content);
 await client.close();
 ```
 
+Leaving the loop early stops the turn.
+
 ## Steer, stop and queue
 
 ```ts
@@ -82,7 +84,7 @@ if (outcome === "spending_limit") {
 
 MCP servers can ask too. The question then has the name of the `server`. With a `url`, it wants the user to open that page: open it only if they choose the first option, and return that option.
 
-`outcome` is `finished`, `step_limit`, `spending_limit`, `checks_failed` or `stopped`. Costs are estimated from list prices.
+`outcome` is `finished`, `step_limit`, `spending_limit`, `checks_failed`, `no_answer` (the model refused, or said nothing) or `stopped`. Costs are estimated from list prices.
 
 ## Answers as JSON
 
@@ -181,3 +183,33 @@ console.log((await client.prompt("Check diagnostics")).reply);
 ```
 
 Set a spending limit when you start it: `kestrel --max-cost 2 serve --http 127.0.0.1:7788`. The model cannot ask questions over HTTP.
+
+## Running without the `kestrel` binary (WebAssembly)
+
+If you need Kestrel's Code Mode VM, BM25 tool search, request normalizer, external MCP tools, portable skills, or multi-tenant script sandboxing in **Browsers, Cloudflare Workers, Deno, Vercel Edge, React Native WebViews, or serverless Node** without installing the native `kestrel` binary, use [`@kestrel-code/wasm`](https://github.com/kunemi-group/kestrel/blob/main/crates/kestrel-wasm/README.md):
+
+```ts
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { KestrelPool } from "@kestrel-code/wasm/sandbox";
+
+const require = createRequire(import.meta.url);
+const wasm = readFileSync(require.resolve("@kestrel-code/wasm/kestrel_wasm_bg.wasm"));
+
+const pool = new KestrelPool({
+  wasm,
+  maxSessions: 64,
+  limits: { maxSteps: 25_000, timeoutMs: 5_000, maxStateBytes: 65_536 },
+  policy: { allowTools: ["lookup_ticket"] },
+  onCreate: (kestrel, tenantId) => {
+    kestrel.addTool(
+      { name: "lookup_ticket", description: "Read ticket status", parameters: { type: "object", properties: { id: { type: "string" } } } },
+      async ({ id }) => ({ tenantId, id, status: "open" }),
+    );
+  },
+});
+
+const report = await pool.executeForTenant("org_42", `return tools.lookup_ticket({ id: "42" }).content;`);
+console.log(report.return_value);
+pool.disposeAll();
+```

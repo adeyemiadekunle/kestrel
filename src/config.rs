@@ -122,6 +122,10 @@ pub struct HarnessConfig {
     /// that start a server.
     #[serde(default)]
     pub sandbox_localhost: bool,
+    /// In WSL, lets commands that may use the network start programs of Windows, which run outside of
+    /// the sandbox.
+    #[serde(default)]
+    pub sandbox_windows_programs: bool,
     #[serde(default = "default_max_steps")]
     pub max_steps: usize,
     /// What one session may cost, in US dollars. A turn stops when that is reached.
@@ -232,6 +236,9 @@ pub struct HarnessConfig {
     pub file_problems: Vec<String>,
     #[serde(skip)]
     pub main_connection: MainConnection,
+    /// Whether the user chose the mode, and not the project or Kestrel.
+    #[serde(skip)]
+    pub mode_is_own: bool,
 }
 
 fn default_model_spec() -> String {
@@ -278,6 +285,7 @@ impl Default for HarnessConfig {
             sandbox_writable: Vec::new(),
             sandbox_readable: Vec::new(),
             sandbox_localhost: false,
+            sandbox_windows_programs: false,
             max_steps: default_max_steps(),
             max_cost_usd: None,
             max_cost_usd_per_day: None,
@@ -319,6 +327,7 @@ impl Default for HarnessConfig {
             unknown_settings: Vec::new(),
             file_problems: Vec::new(),
             main_connection: MainConnection::default(),
+            mode_is_own: false,
         }
     }
 }
@@ -339,6 +348,7 @@ struct PartialHarnessConfig {
     #[serde(default)]
     sandbox_readable: Vec<String>,
     sandbox_localhost: Option<bool>,
+    sandbox_windows_programs: Option<bool>,
     max_steps: Option<usize>,
     max_cost_usd: Option<f64>,
     max_cost_usd_per_day: Option<f64>,
@@ -490,6 +500,7 @@ impl PartialHarnessConfig {
             sandbox_writable: _,
             sandbox_readable: _,
             sandbox_localhost: _,
+            sandbox_windows_programs: _,
             verify_command: _,
             web: _,
             web_search: _,
@@ -621,6 +632,13 @@ impl PartialHarnessConfig {
             .is_some()
         {
             ignored.push("sandbox_localhost = true".into());
+        }
+        let windows = &mut self.sandbox_windows_programs;
+        if windows
+            .take_if(|on| *on && !current.sandbox_windows_programs)
+            .is_some()
+        {
+            ignored.push("sandbox_windows_programs = true".into());
         }
         if let Some(m) = self.router.fast_model.take_if(|m| is_refused(m)) {
             ignored.push(format!("router.fast_model = {m}"));
@@ -906,8 +924,10 @@ impl HarnessConfig {
         Ok(parsed)
     }
 
+    /// For the files of the user.
     fn merge_file(&mut self, path: &Path) -> Result<()> {
         let parsed = self.parse_file(path)?;
+        self.mode_is_own |= parsed.default_mode.is_some();
         self.merge(parsed);
         Ok(())
     }
@@ -1000,6 +1020,9 @@ impl HarnessConfig {
         self.sandbox_readable.extend(parsed.sandbox_readable);
         if let Some(localhost) = parsed.sandbox_localhost {
             self.sandbox_localhost = localhost;
+        }
+        if let Some(windows) = parsed.sandbox_windows_programs {
+            self.sandbox_windows_programs = windows;
         }
         if parsed.router.fast_model.is_some() {
             self.router.fast_model = parsed.router.fast_model;
@@ -1117,6 +1140,7 @@ impl HarnessConfig {
 
     /// Lets a website be opened without asking, in all projects.
     pub fn add_web_host(path: &Path, host: &str) -> Result<()> {
+        let _lock = crate::credentials::lock_settings();
         let mut doc = read_document(path)?;
         let list = doc
             .entry("web_hosts")
@@ -1480,6 +1504,7 @@ impl HarnessConfig {
     }
 
     fn set_text(path: &Path, name: &str, text: &str) -> Result<()> {
+        let _lock = crate::credentials::lock_settings();
         let mut doc = read_document(path)?;
         match doc.get_mut(name).and_then(|v| v.as_value_mut()) {
             // A comment after the value belongs to the setting.
@@ -1498,6 +1523,7 @@ impl HarnessConfig {
     /// Persists a user-added model profile into the given `harness.toml` file without
     /// overwriting unrelated settings in that file.
     pub fn add_custom_model(path: &Path, alias: &str, profile: ModelProfile) -> Result<()> {
+        let _lock = crate::credentials::lock_settings();
         let mut doc = read_document(path)?;
 
         let table = toml_edit::ser::to_document(&profile)
@@ -1518,6 +1544,7 @@ impl HarnessConfig {
 
     /// Removes a user-added model profile from `harness.toml`. Returns `true` if removed.
     pub fn remove_custom_model(path: &Path, alias: &str) -> Result<bool> {
+        let _lock = crate::credentials::lock_settings();
         let mut doc = read_document(path)?;
         let removed = doc
             .get_mut("profiles")
@@ -1578,6 +1605,7 @@ fn put_in_list(
     entry: &impl Serialize,
     same: impl Fn(&dyn toml_edit::TableLike) -> bool,
 ) -> Result<()> {
+    let _lock = crate::credentials::lock_settings();
     let mut doc = read_document(path)?;
     let table = toml_edit::ser::to_document(entry)
         .with_context(|| format!("failed writing an entry of {name}"))?
@@ -1606,6 +1634,7 @@ fn remove_from_list(
     name: &str,
     unwanted: impl Fn(&dyn toml_edit::TableLike) -> bool,
 ) -> Result<bool> {
+    let _lock = crate::credentials::lock_settings();
     let mut doc = read_document(path)?;
     let removed = match doc.get_mut(name) {
         Some(toml_edit::Item::ArrayOfTables(list)) => {
@@ -1719,6 +1748,7 @@ mod tests {
 
         let mut cfg = HarnessConfig::default();
         cfg.merge_file(&base_toml).unwrap();
+        assert!(cfg.mode_is_own);
         cfg.merge_file(&overlay_toml).unwrap();
 
         assert_eq!(cfg.default_model, "anthropic/claude-sonnet-4-20250514");

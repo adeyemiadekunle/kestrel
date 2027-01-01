@@ -47,11 +47,12 @@ export async function readyProviders(): Promise<string[]> {
 /** A model through the proxy in model-proxy.ts, which adds the key. */
 export function providerModel(provider: string, model: string, maxTokens: number): Model {
   const limit = provider === "openai" ? "max_completion_tokens" : "max_tokens";
-  return chatModel({ url: `/api/${provider}/chat/completions`, body: { model, [limit]: maxTokens } });
+  return chatModel({ provider, url: `/api/${provider}/chat/completions`, body: { model, [limit]: maxTokens } });
 }
 
 /** A model that speaks the OpenAI chat format. */
 export function chatModel(to: {
+  provider: string;
   url: string;
   headers?: Record<string, string>;
   body: object;
@@ -73,6 +74,7 @@ export function chatModel(to: {
       }),
       signal,
     });
+    if (answer.status === 402) throw new Error(`Not enough credit at ${to.provider} for this request.`);
     if (!answer.ok || !answer.body) throw new Error(await errorText(answer));
     yield* readEvents(answer.body);
   };

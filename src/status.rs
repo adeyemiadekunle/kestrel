@@ -2,8 +2,9 @@
 
 use crate::llm::types::ToolCall;
 use serde::Serialize;
+use std::cell::RefCell;
 use std::io::{IsTerminal, Write};
-use std::sync::{Condvar, Mutex, MutexGuard, OnceLock};
+use std::sync::{mpsc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 /// What the agent spends its time on.
@@ -17,6 +18,8 @@ pub enum Activity {
     Answering,
     /// The model is writing a tool call, which takes long for a large file.
     PreparingTool,
+    /// The sandbox gets the project ready before a command starts, which can take long once.
+    PreparingSandbox,
     RunningTool,
     Planning,
     Compacting,
@@ -31,7 +34,7 @@ impl Activity {
         Some(match self {
             Self::Waiting => format!("Waiting for {detail}"),
             Self::Thinking => "Thinking".into(),
-            Self::PreparingTool | Self::RunningTool => detail.to_string(),
+            Self::PreparingTool | Self::PreparingSandbox | Self::RunningTool => detail.to_string(),
             Self::Planning => format!("Planning with {detail}"),
             Self::Compacting => "Summarizing the conversation".into(),
             Self::CheckingEdits => "Checking the edited code".into(),
@@ -49,6 +52,64 @@ pub(crate) fn seconds(time: Duration) -> String {
     }
 }
 
+thread_local! {
+    /// Learns when the sandbox starts to prepare something for this thread, and when it is done.
+    static PREPARING: RefCell<Option<mpsc::Sender<bool>>> = const { RefCell::new(None) };
+}
+
+/// Runs a tool. If the sandbox has to prepare something for it and that takes a while, `tell` hears
+/// `true`, and `false` once that is done.
+pub(crate) fn told<R>(tell: impl Fn(bool) + Send, tool: impl FnOnce() -> R) -> R {
+    // Below that, words would only flicker.
+    const SOON: Duration = Duration::from_millis(700);
+    struct Before(Option<mpsc::Sender<bool>>);
+    impl Drop for Before {
+        fn drop(&mut self) {
+            PREPARING.set(self.0.take());
+        }
+    }
+    // Only the sandbox of Windows prepares the files themselves.
+    if !cfg!(any(windows, test)) {
+        return tool();
+    }
+    let (sender, news) = mpsc::channel();
+    std::thread::scope(|threads| {
+        threads.spawn(move || {
+            while let Ok(true) = news.recv() {
+                if news.recv_timeout(SOON) == Err(mpsc::RecvTimeoutError::Timeout) {
+                    tell(true);
+                    let _ = news.recv();
+                    tell(false);
+                }
+            }
+        });
+        let _before = Before(PREPARING.replace(Some(sender)));
+        tool()
+    })
+}
+
+/// The sandbox prepares something until the result is dropped.
+#[cfg(any(windows, test))]
+pub(crate) fn preparing_sandbox() -> Preparing {
+    let sender = PREPARING.with_borrow(Clone::clone);
+    if let Some(sender) = &sender {
+        let _ = sender.send(true);
+    }
+    Preparing(sender)
+}
+
+#[cfg(any(windows, test))]
+pub(crate) struct Preparing(Option<mpsc::Sender<bool>>);
+
+#[cfg(any(windows, test))]
+impl Drop for Preparing {
+    fn drop(&mut self) {
+        if let Some(sender) = &self.0 {
+            let _ = sender.send(false);
+        }
+    }
+}
+
 /// What the model is doing while it writes a call of this tool.
 pub(crate) fn preparing(tool: &str) -> &'static str {
     match tool {
@@ -63,35 +124,47 @@ pub(crate) fn preparing(tool: &str) -> &'static str {
 
 /// What a tool call does, such as `Reading src/main.rs`.
 pub(crate) fn running(calls: &[ToolCall]) -> String {
-    let [call] = calls else {
-        return format!("Running {} tools", calls.len());
-    };
-    let (verb, arg) = match call.name.as_str() {
-        "read_file" => ("Reading", "path"),
-        "edit_file" | "write_file" => ("Editing", "path"),
-        "apply_patch" => ("Editing files", ""),
-        "list_dir" => ("Looking through", "path"),
-        "glob_files" => ("Finding", "pattern"),
-        "grep_search" => ("Searching for", "pattern"),
-        "repo_map" => ("Mapping the project", ""),
-        "bash" | "task_start" => ("Running", "command"),
-        "code_execute" => ("Running a script", ""),
-        "diagnostics" | "lsp_diagnostics" => ("Checking the code", ""),
-        "web_fetch" => ("Reading", "url"),
+    match calls {
+        [call] => in_words(call, false),
+        _ => format!("Running {} tools", calls.len()),
+    }
+}
+
+/// What a tool call did, such as `Read src/main.rs`.
+pub(crate) fn done(call: &ToolCall) -> String {
+    in_words(call, true)
+}
+
+fn in_words(call: &ToolCall, is_done: bool) -> String {
+    let (now, then, arg) = match call.name.as_str() {
+        "read_file" => ("Reading", "Read", "path"),
+        "edit_file" | "write_file" => ("Editing", "Edited", "path"),
+        "apply_patch" => ("Editing files", "Edited files", ""),
+        "list_dir" => ("Looking through", "Looked through", "path"),
+        "glob_files" => ("Finding", "Looked for", "pattern"),
+        "grep_search" => ("Searching for", "Searched for", "pattern"),
+        "repo_map" => ("Mapping the project", "Mapped the project", ""),
+        "bash" => ("Running", "Ran", "command"),
+        "task_start" => ("Running", "Started", "command"),
+        "code_execute" => ("Running a script", "Ran a script", ""),
+        "diagnostics" | "lsp_diagnostics" => ("Checking the code", "Checked the code", ""),
+        "web_fetch" => ("Reading", "Read", "url"),
         "browser" => match call.arguments["action"].as_str() {
-            Some("open") => ("Opening", "url"),
-            _ => ("Using the browser", ""),
+            Some("open") => ("Opening", "Opened", "url"),
+            _ => ("Using the browser", "Used the browser", ""),
         },
-        "web_search" => ("Searching the web for", "query"),
-        "subagent" => ("A subagent is working", ""),
-        "subagents_parallel" => ("Subagents are working", ""),
-        "task_plan" => ("Planning", ""),
-        "ask_user" => ("Asking you", ""),
-        name => return format!("Using {name}"),
+        "web_search" => ("Searching the web for", "Searched the web for", "query"),
+        "subagent" => ("A subagent is working", "Asked a subagent", ""),
+        "subagents_parallel" => ("Subagents are working", "Asked several subagents", ""),
+        "task_plan" => ("Planning", "Planned the work", ""),
+        "ask_user" => ("Asking you", "Asked you", ""),
+        _ => ("", "", "-"),
     };
+    let verb = if is_done { then } else { now };
     match call.arguments[arg].as_str().and_then(|a| a.lines().next()) {
-        Some(value) if !arg.is_empty() => format!("{verb} {value}"),
         _ if arg.is_empty() => verb.to_string(),
+        Some(value) if !verb.is_empty() => format!("{verb} {value}"),
+        _ if is_done => format!("Used {}", call.name),
         _ => format!("Using {}", call.name),
     }
 }
@@ -299,20 +372,64 @@ mod tests {
     }
 
     #[test]
+    fn only_a_long_preparation_is_told() {
+        let run = |time: u64| {
+            let heard = Mutex::new(Vec::new());
+            let answer = told(
+                |news| heard.lock().unwrap().push(news),
+                || {
+                    let _preparing = preparing_sandbox();
+                    std::thread::sleep(Duration::from_millis(time));
+                    "done"
+                },
+            );
+            assert_eq!(answer, "done");
+            heard.into_inner().unwrap()
+        };
+        assert!(run(0).is_empty());
+        assert_eq!(run(1500), [true, false]);
+        // Nobody listens here.
+        drop(preparing_sandbox());
+    }
+
+    #[test]
     fn tool_calls_are_described_in_words() {
-        for (name, args, expected) in [
-            ("read_file", json!({"path": "a.rs"}), "Reading a.rs"),
+        for (name, args, now, then) in [
+            (
+                "read_file",
+                json!({"path": "a.rs"}),
+                "Reading a.rs",
+                "Read a.rs",
+            ),
             (
                 "bash",
                 json!({"command": "cargo test\nls"}),
                 "Running cargo test",
+                "Ran cargo test",
             ),
-            ("bash", json!({}), "Using bash"),
-            ("code_execute", json!({"code": "x"}), "Running a script"),
-            ("ask_user", json!({"question": "Why?"}), "Asking you"),
-            ("mcp__x__y", json!({"path": "a"}), "Using mcp__x__y"),
+            ("bash", json!({}), "Using bash", "Used bash"),
+            (
+                "code_execute",
+                json!({"code": "x"}),
+                "Running a script",
+                "Ran a script",
+            ),
+            (
+                "ask_user",
+                json!({"question": "Why?"}),
+                "Asking you",
+                "Asked you",
+            ),
+            (
+                "mcp__x__y",
+                json!({"path": "a", "-": "b"}),
+                "Using mcp__x__y",
+                "Used mcp__x__y",
+            ),
         ] {
-            assert_eq!(running(&[call(name, args)]), expected);
+            let call = call(name, args);
+            assert_eq!(running(std::slice::from_ref(&call)), now);
+            assert_eq!(done(&call), then);
         }
         let two = [call("bash", json!({})), call("bash", json!({}))];
         assert_eq!(running(&two), "Running 2 tools");

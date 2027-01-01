@@ -5,13 +5,14 @@ use crate::agent::{AgentHarness, EventSink, HarnessEvent};
 use crate::config::{HarnessConfig, NO_MODEL};
 use crate::llm::capabilities::ProviderKind;
 use crate::llm::has_provider_credentials;
-use crate::llm::types::{ContentPart, ToolCall};
+use crate::llm::thinking::ThinkingLevel;
+use crate::llm::types::{ContentPart, ToolCall, ToolResultData};
 use crate::mcp::McpServerConfig;
 use crate::paths::PathExt;
 use crate::policy::{
     ApprovalDecision, ApprovalHandler, ChannelApprovalHandler, PermissionMode, Question,
 };
-use crate::session::{PlanStep, Said, Session};
+use crate::session::{Earlier, PlanStep, Said, Session, STOPPED};
 use crate::session_commands::Usage;
 use crate::status;
 use crate::tools::ask_tool::ASK_USER;
@@ -54,6 +55,7 @@ pub fn serve(input: impl BufRead, out: impl Write + Send + 'static, open: Box<Op
             waiting: Mutex::default(),
             next_id: AtomicU64::new(1),
             takes_own_words: AtomicBool::new(false),
+            starts_in_manual: AtomicBool::new(false),
         }),
         open,
         opening: Mutex::new(()),
@@ -93,6 +95,8 @@ struct Wire {
     /// Whether the editor lets the user answer in their own words. The protocol only has choices, so
     /// this is for the extension of Kestrel.
     takes_own_words: AtomicBool,
+    /// Whether a session begins in a mode that asks first, unless the user chose another one.
+    starts_in_manual: AtomicBool,
 }
 
 impl Wire {
@@ -136,6 +140,8 @@ struct Opened {
     control: TurnControl,
     view: Arc<View>,
     suggestions: Arc<crate::suggest::Suggestions>,
+    /// What can be chosen, to answer while the harness is busy with a turn.
+    options: Mutex<Value>,
 }
 
 /// What the editor shows of a session.
@@ -150,13 +156,23 @@ struct View {
 
 #[derive(Default)]
 struct Shown {
-    /// The tool calls that run: Kestrel's id, the one the editor got, and the call. The ids of a
-    /// model may repeat.
-    running: Vec<(String, String, ToolCall)>,
+    running: Vec<Running>,
     calls: u64,
     plan: Vec<PlanStep>,
     text: bool,
     usage: Value,
+}
+
+/// A tool call that runs.
+#[derive(Clone)]
+struct Running {
+    /// Kestrel's id. The ids of a model may repeat.
+    key: String,
+    /// The id that the editor got.
+    id: String,
+    /// The role of the subagent that does it, or nothing.
+    by: String,
+    call: ToolCall,
 }
 
 impl Server {
@@ -226,10 +242,12 @@ impl Server {
         match method {
             "initialize" => {
                 let ours = &params["clientCapabilities"]["_meta"]["kestrel"];
-                let takes_own_words = ours["takesOwnWords"] == true;
-                self.wire
-                    .takes_own_words
-                    .store(takes_own_words, Ordering::Relaxed);
+                for (wish, name) in [
+                    (&self.wire.takes_own_words, "takesOwnWords"),
+                    (&self.wire.starts_in_manual, "startsInManual"),
+                ] {
+                    wish.store(ours[name] == true, Ordering::Relaxed);
+                }
                 Ok(json!({
                     "protocolVersion": VERSION,
                     "agentInfo": {
@@ -320,6 +338,43 @@ impl Server {
                 let root = &self.session(params)?.view.root;
                 Ok(json!({ "messages": Session::written_before(root, "") }))
             }
+            // The messages that `_kestrel/rewind` can go back to, the last one first.
+            "_kestrel/own_messages" => {
+                let session = self.session(params)?;
+                let slot = session.harness.lock().unwrap();
+                let harness = slot.as_ref().ok_or_else(busy)?;
+                let messages = harness.session.earlier_messages().into_iter();
+                let messages: Vec<_> = messages.map(|m| json!({ "text": m.text })).collect();
+                Ok(json!({ "messages": messages }))
+            }
+            // The editor shows the conversation, so unlike with the command, nothing is said in it.
+            "_kestrel/rewind" => {
+                let session = self.session(params)?;
+                let mut slot = session.harness.lock().unwrap();
+                let harness = slot.as_mut().ok_or_else(busy)?;
+                let number = params["number"].as_u64().unwrap_or_default() as usize;
+                let earlier = harness.session.earlier_messages();
+                let message = number.checked_sub(1).and_then(|n| earlier.get(n));
+                // The list of the editor could be an old one.
+                if message.is_none_or(|m| Some(m.text.as_str()) != params["text"].as_str()) {
+                    return Err((INVALID_PARAMS, "this message is not there any more".into()));
+                }
+                let keep_files = params["keepFiles"] == true;
+                let rewound = harness
+                    .rewind(number, keep_files)
+                    .map_err(|e| (INTERNAL, format!("{e:#}")))?;
+                let root = &harness.policy.canonical_root;
+                let name = |path: &PathBuf| path.strip_prefix(root).unwrap_or(path).slashed();
+                let restored: Vec<String> = rewound.restored.iter().map(name).collect();
+                let changed = harness.checkpoints.turns_with_changes();
+                session.view.show_usage(&harness.usage());
+                Ok(json!({
+                    "images": rewound.images,
+                    "restored": restored,
+                    "notes": rewound.notes,
+                    "canUndo": changed.contains(&harness.session.last_turn()),
+                }))
+            }
             "_kestrel/steer" => {
                 let session = self.session(params)?;
                 let message = params
@@ -366,9 +421,8 @@ impl Server {
             "session/set_config_option" => {
                 let session =
                     self.set(params, text(params, "configId")?, text(params, "value")?)?;
-                let harness = session.harness.lock().unwrap();
-                let harness = harness.as_ref().ok_or_else(busy)?;
-                Ok(json!({ "configOptions": config_options(harness, &session.config) }))
+                let options = session.options.lock().unwrap().clone();
+                Ok(json!({ "configOptions": options }))
             }
             _ => Err((NO_METHOD, format!("Kestrel does not know `{method}`"))),
         }
@@ -413,6 +467,15 @@ impl Server {
             let added = harness.policy.add_folder(folder);
             added.map_err(|e| (INVALID_PARAMS, format!("`additionalDirectories`: {e:#}")))?;
         }
+        let is_earlier = earlier.is_some();
+        // The settings of a project do not make it less careful.
+        let careful = PermissionMode::Interactive;
+        if self.wire.starts_in_manual.load(Ordering::Relaxed)
+            && !config.mode_is_own
+            && careful.is_stricter_than(harness.policy.mode)
+        {
+            harness.set_permission_mode(careful);
+        }
         if let Some(earlier) = earlier {
             let stricter = earlier
                 .mode
@@ -430,19 +493,44 @@ impl Server {
         let shown = Arc::downgrade(&view);
         harness.tasks.on_end(move |task| {
             if let Some(view) = shown.upgrade() {
-                let params = json!({ "sessionId": view.id(), "text": task.news() });
+                let params = json!({
+                    "sessionId": view.id(),
+                    "text": task.news(),
+                    "taskId": task.id,
+                    "exitCode": task.exit_code,
+                });
                 let note =
                     json!({ "jsonrpc": "2.0", "method": "_kestrel/task_ended", "params": params });
                 view.wire.send(&note);
             }
         });
         if replay {
-            for said in harness.session.transcript() {
-                let (kind, text) = match &said {
-                    Said::User(text) => ("user_message_chunk", text.as_str()),
-                    Said::Assistant(text) => ("agent_message_chunk", text.as_str()),
-                    Said::Summarized => {
+            let mut seen = HashSet::new();
+            for part in harness.session.earlier_parts() {
+                let (kind, text) = match &part {
+                    Earlier::Said(Said::User(text)) => ("user_message_chunk", text.as_str()),
+                    Earlier::Said(Said::Assistant(text)) => {
+                        // That it was stopped is not a part of the answer.
+                        let said = text.strip_suffix(STOPPED);
+                        self.wire
+                            .say(&id, "agent_message_chunk", said.unwrap_or(text).trim_end());
+                        if said.is_some() {
+                            let update = json!({
+                                "sessionUpdate": "agent_message_chunk",
+                                "content": { "type": "text", "text": "\n\n_(Stopped.)_" },
+                                "_meta": { "kestrel": { "isStopped": true } },
+                            });
+                            self.wire.update(&id, update);
+                        }
+                        continue;
+                    }
+                    Earlier::Said(Said::Summarized) => {
                         ("agent_message_chunk", "_(Earlier parts were summarized.)_")
+                    }
+                    Earlier::Thought(text) => ("agent_thought_chunk", text.as_str()),
+                    Earlier::Call(call, result) => {
+                        view.show_earlier_call(call, result.as_ref(), &mut seen);
+                        continue;
                     }
                 };
                 self.wire.say(&id, kind, text);
@@ -452,9 +540,9 @@ impl Server {
         let mut reply = json!({
             "modes": {
                 "currentModeId": harness.policy.mode.as_str(),
-                "availableModes": modes(harness.policy.sandbox_mode).map(|(id, name, description)| {
+                "availableModes": modes(&harness).iter().map(|(id, name, description)| {
                     json!({ "id": id, "name": name, "description": description })
-                }),
+                }).collect::<Vec<_>>(),
             },
             "configOptions": config_options(&harness, &config),
         });
@@ -466,6 +554,11 @@ impl Server {
         let mut kestrel_meta = serde_json::Map::new();
         if let Some(model) = &suggestions.model {
             kestrel_meta.insert("suggestionModel".into(), json!(model));
+        }
+        if is_earlier {
+            let changed = harness.checkpoints.turns_with_changes();
+            let can_undo = changed.contains(&harness.session.last_turn());
+            kestrel_meta.insert("canUndo".into(), json!(can_undo));
         }
         if !config.ignored_workspace_settings.is_empty() {
             kestrel_meta.insert(
@@ -484,6 +577,7 @@ impl Server {
         let session = Opened {
             control: harness.control.clone(),
             suggestions,
+            options: Mutex::new(reply["configOptions"].clone()),
             harness: Mutex::new(Some(harness)),
             config,
             view,
@@ -618,6 +712,7 @@ impl Server {
             let all = [
                 PermissionMode::ReadOnly,
                 PermissionMode::Interactive,
+                PermissionMode::AcceptEdits,
                 PermissionMode::WorkspaceWrite,
             ];
             let mode = all
@@ -629,6 +724,18 @@ impl Server {
                 return Err((INVALID_PARAMS, rules.refuse(&format!("the mode {value}"))));
             }
             session.control.set_mode(mode);
+            for option in session
+                .options
+                .lock()
+                .unwrap()
+                .as_array_mut()
+                .into_iter()
+                .flatten()
+            {
+                if option["id"] == "mode" {
+                    option["currentValue"] = json!(mode.as_str());
+                }
+            }
             let id = session.view.id();
             self.wire.update(
                 &id,
@@ -646,6 +753,7 @@ impl Server {
                 let all = [
                     PermissionMode::ReadOnly,
                     PermissionMode::Interactive,
+                    PermissionMode::AcceptEdits,
                     PermissionMode::WorkspaceWrite,
                 ];
                 let mode = all.into_iter().find(|mode| mode.as_str() == value);
@@ -656,6 +764,8 @@ impl Server {
                 if rules.mode(mode) != mode {
                     return Err((INVALID_PARAMS, rules.refuse(&format!("the mode {value}"))));
                 }
+                // One that a turn did not get to must not replace this one later.
+                session.control.take_mode();
                 harness.set_permission_mode(mode);
             }
             "model" => {
@@ -685,6 +795,7 @@ impl Server {
         let id = session.view.id();
         let mode = harness.policy.mode.as_str();
         let options = config_options(harness, &session.config);
+        *session.options.lock().unwrap() = options.clone();
         let usage = harness.usage();
         drop(slot);
         if option == "mode" {
@@ -711,6 +822,7 @@ impl Server {
         // Also after a panic, the session can go on.
         let mut harness = PutBack(Some(harness), &session.harness);
         let harness = harness.0.as_mut().expect("just put in");
+        use_waiting_mode(harness);
         let view = &session.view;
         let id = view.id();
         {
@@ -852,9 +964,16 @@ impl Server {
             _ => harness.run_prompt(&line, images, &sink),
         };
         let stopped = harness.was_stopped;
-        // Drop any late steering messages that arrived right as the turn ended/stopped so they
-        // never leak into a later unrelated turn.
-        let _ = harness.control.take_unsent();
+        // They must not get into a later turn, but the user should not lose them either. The protocol
+        // has nothing for that, so this is for the extension of Kestrel.
+        let unsent = harness.control.take_unsent();
+        if !unsent.is_empty() {
+            let params = json!({ "sessionId": id, "messages": unsent });
+            let note = json!({ "jsonrpc": "2.0", "method": "_kestrel/unsent", "params": params });
+            self.wire.send(&note);
+        }
+        use_waiting_mode(harness);
+        *session.options.lock().unwrap() = config_options(harness, &session.config);
         view.show_usage(&harness.usage());
         if let Err(e) = harness.session.save() {
             eprintln!("warning: this session could not be saved: {e:#}");
@@ -873,6 +992,13 @@ impl Server {
             _ => "end_turn",
         };
         Ok(json!({ "stopReason": reason }))
+    }
+}
+
+/// Uses a mode that the user chose during a turn that was over before it got to it.
+fn use_waiting_mode(harness: &mut AgentHarness) {
+    if let Some(mode) = harness.control.take_mode() {
+        harness.set_permission_mode(mode);
     }
 }
 
@@ -948,14 +1074,14 @@ impl View {
         let mut state = self.state.lock().unwrap();
         state.calls += 1;
         let id = format!("call-{}", state.calls);
-        state.running.push((key, id.clone(), call.clone()));
+        state.running.push(Running {
+            key,
+            id: id.clone(),
+            by: by.to_string(),
+            call: call.clone(),
+        });
         drop(state);
-        let title = status::running(std::slice::from_ref(&call));
-        let title = if by.is_empty() {
-            title
-        } else {
-            format!("{by}: {title}")
-        };
+        let title = said_by(by, status::running(std::slice::from_ref(&call)));
         let mut update = json!({
             "sessionUpdate": "tool_call",
             "toolCallId": id,
@@ -963,9 +1089,14 @@ impl View {
             "kind": kind(&call.name),
             "status": "in_progress",
             "rawInput": call.arguments,
+            "_meta": { "kestrel": { "tool": call.name } },
         });
         if let Some(path) = self.path(&call) {
-            update["locations"] = json!([{ "path": path }]);
+            let mut loc = json!({ "path": path });
+            if let Some(line) = self.line(&call, &path) {
+                loc["line"] = json!(line);
+            }
+            update["locations"] = json!([loc]);
         }
         if let Some(content) = self.change(&call) {
             update["content"] = json!([content]);
@@ -973,21 +1104,75 @@ impl View {
         self.update(update);
     }
 
-    fn call_ended(&self, key: &str, is_error: bool, preview: &str) {
+    fn call_ended(&self, key: &str, is_error: bool, preview: &str, duration_ms: u64) {
         let mut state = self.state.lock().unwrap();
-        let Some(at) = state.running.iter().position(|(k, _, _)| k == key) else {
+        let Some(at) = state.running.iter().position(|r| r.key == key) else {
             return;
         };
-        let (_, id, call) = state.running.remove(at);
+        let Running { id, by, call, .. } = state.running.remove(at);
         drop(state);
         let mut update = json!({
             "sessionUpdate": "tool_call_update",
             "toolCallId": id,
             "status": if is_error { "failed" } else { "completed" },
+            "_meta": { "kestrel": { "durationMs": duration_ms } },
         });
-        // A change stays in view.
-        if is_error || self.change(&call).is_none() {
+        // The title of a question is the question.
+        if !is_error && call.name != ASK_USER {
+            update["title"] = json!(said_by(&by, status::done(&call)));
+        }
+        // Keep edits showing their native diff, and hide bulky read/search dumps unless errored.
+        if is_error || (!hides_output(&call) && self.change(&call).is_none()) {
             update["content"] = json!([block(preview, "")]);
+        }
+        self.update(update);
+    }
+
+    /// Shows a call of a saved session as it ended. `seen` are the files of the calls before it.
+    fn show_earlier_call(
+        &self,
+        call: &ToolCall,
+        result: Option<&ToolResultData>,
+        seen: &mut HashSet<PathBuf>,
+    ) {
+        // The plan is shown by itself.
+        if call.name == "task_plan" {
+            return;
+        }
+        let path = self.path(call);
+        let was_seen = path.as_ref().is_some_and(|p| !seen.insert(p.clone()));
+        let is_error = result.is_none_or(|result| result.is_error);
+        let output = result.map_or("", |result| result.content.as_str());
+        // What a file held before it was written anew is not saved.
+        let is_known = call.name != "write_file" || !was_seen && output.starts_with("Wrote ");
+        let change = (!is_error && is_known)
+            .then(|| self.change_from(call, None))
+            .flatten();
+        let mut state = self.state.lock().unwrap();
+        state.calls += 1;
+        let id = format!("call-{}", state.calls);
+        drop(state);
+        let mut update = json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": id,
+            "title": if is_error {
+                status::running(std::slice::from_ref(call))
+            } else {
+                status::done(call)
+            },
+            "kind": kind(&call.name),
+            "status": if is_error { "failed" } else { "completed" },
+            "rawInput": call.arguments,
+            "_meta": { "kestrel": { "tool": call.name } },
+        });
+        if let Some(path) = path {
+            update["locations"] = json!([{ "path": path }]);
+        }
+        if let Some(change) = change {
+            update["content"] = json!([change]);
+        } else if is_error || !hides_output(call) {
+            let preview: String = output.chars().take(180).collect();
+            update["content"] = json!([block(&preview, "")]);
         }
         self.update(update);
     }
@@ -996,19 +1181,39 @@ impl View {
         Some(self.root.join(call.arguments["path"].as_str()?))
     }
 
+    fn line(&self, call: &ToolCall, path: &Path) -> Option<u64> {
+        if let Some(start) = call.arguments.get("start_line").and_then(Value::as_u64) {
+            return (start > 0).then_some(start);
+        }
+        if call.name == "edit_file" {
+            let needle = call.arguments.get("old_string").and_then(Value::as_str)?;
+            if needle.is_empty() {
+                return None;
+            }
+            let inside = path.canonical().is_ok_and(|p| p.starts_with(&self.root));
+            if !inside {
+                return None;
+            }
+            let text = std::fs::read_to_string(path).ok()?;
+            return line_of_match(&text, needle);
+        }
+        None
+    }
+
     /// The change that a call makes to a file, as far as the call says it.
     fn change(&self, call: &ToolCall) -> Option<Value> {
+        let path = self.path(call).filter(|_| call.name == "write_file");
+        let inside = |p: &PathBuf| p.canonical().is_ok_and(|p| p.starts_with(&self.root));
+        let before = path.filter(inside);
+        self.change_from(call, before.and_then(|p| std::fs::read_to_string(p).ok()))
+    }
+
+    /// The same, where `before` is what a file held that is written anew.
+    fn change_from(&self, call: &ToolCall, before: Option<String>) -> Option<Value> {
         let arg = |name: &str| call.arguments[name].as_str();
         let (old, new) = match call.name.as_str() {
             "edit_file" => (arg("old_string").map(str::to_string), arg("new_string")?),
-            "write_file" => {
-                let path = self.path(call)?;
-                let inside = path.canonical().is_ok_and(|p| p.starts_with(&self.root));
-                let old = inside
-                    .then(|| std::fs::read_to_string(&path).ok())
-                    .flatten();
-                (old, arg("content")?)
-            }
+            "write_file" => (before, arg("content")?),
             "apply_patch" => return Some(block(arg("patch")?, "diff")),
             _ => return None,
         };
@@ -1056,6 +1261,10 @@ impl EventSink for Sink<'_> {
             } => {
                 let usage = self.usage.lock().unwrap().clone();
                 view.show_usage(&usage);
+                // `task_plan` emits a native ACP `plan` update on completion; skip duplicate card.
+                if name == "task_plan" {
+                    return;
+                }
                 let call = ToolCall {
                     id: id.clone(),
                     name: name.clone(),
@@ -1068,9 +1277,10 @@ impl EventSink for Sink<'_> {
                 id,
                 is_error,
                 preview,
+                duration_ms,
                 ..
             } => {
-                view.call_ended(id, *is_error, preview);
+                view.call_ended(id, *is_error, preview, *duration_ms);
                 let plan = self.plan.lock().unwrap().clone();
                 let mut state = view.state.lock().unwrap();
                 if state.plan != plan {
@@ -1079,12 +1289,17 @@ impl EventSink for Sink<'_> {
                     view.update(plan_update(&plan));
                 }
             }
-            HarnessEvent::Subagent { id, role, event } => match event.as_ref() {
+            HarnessEvent::Subagent {
+                id, role, event, ..
+            } => match event.as_ref() {
                 HarnessEvent::ToolCallRequested {
                     id: call_id,
                     name,
                     arguments,
                 } => {
+                    if name == "task_plan" {
+                        return;
+                    }
                     let call = ToolCall {
                         id: call_id.clone(),
                         name: name.clone(),
@@ -1097,8 +1312,9 @@ impl EventSink for Sink<'_> {
                     id: call_id,
                     is_error,
                     preview,
+                    duration_ms,
                     ..
-                } => view.call_ended(&format!("{id}/{call_id}"), *is_error, preview),
+                } => view.call_ended(&format!("{id}/{call_id}"), *is_error, preview, *duration_ms),
                 _ => {}
             },
             _ => {}
@@ -1141,12 +1357,14 @@ impl ApprovalHandler for Approval {
             let script = |call: &ToolCall| call.name == "code_execute";
             running
                 .clone()
-                .find(|(_, _, call)| named(call))
-                .or_else(|| running.find(|(_, _, call)| script(call)))
+                .find(|running| named(&running.call))
+                .or_else(|| running.find(|running| script(&running.call)))
                 .cloned()
         };
         match &known {
-            Some((_, id, known)) => {
+            Some(Running {
+                id, call: known, ..
+            }) => {
                 call["toolCallId"] = json!(id);
                 call["kind"] = json!(kind(&known.name));
             }
@@ -1160,7 +1378,7 @@ impl ApprovalHandler for Approval {
         // The title may be shortened. The user has to see all of it, unless there is a comparison.
         if known
             .as_ref()
-            .is_none_or(|(_, _, call)| view.change(call).is_none())
+            .is_none_or(|known| view.change(&known.call).is_none())
         {
             call["content"] = json!([block(&shown, "")]);
         }
@@ -1223,22 +1441,34 @@ impl ApprovalHandler for Approval {
 
     fn ask(&self, question: &Question) -> Option<String> {
         let view = self.0.upgrade()?;
+        let step_info = parse_step_prefix(&question.text);
+        let title_text = match step_info {
+            Some((current, total, body)) => {
+                let first = body.lines().next().unwrap_or_default();
+                format!("Question {current}/{total}: {}", status::fit(first, 140))
+            }
+            None => status::fit(question.text.lines().next().unwrap_or_default(), 160),
+        };
         let mut call = json!({
-            "title": status::fit(question.text.lines().next().unwrap_or_default(), 160),
+            "title": title_text,
             "status": "pending",
             "kind": "other",
             "content": [block(&question.text, "")],
         });
         let mut state = view.state.lock().unwrap();
-        let known = state.running.iter().rev();
-        let known = known
-            .filter(|(_, _, call)| call.name == ASK_USER)
-            .find(|(_, _, call)| call.arguments["question"] == json!(question.text))
-            .map(|(_, id, _)| id.clone());
-        call["toolCallId"] = json!(known.unwrap_or_else(|| {
+        let known = state
+            .running
+            .iter()
+            .rev()
+            .filter(|running| running.call.name == ASK_USER)
+            .find(|running| running.call.arguments["question"] == json!(question.text))
+            .map(|running| running.id.clone());
+        let is_own_card = known.is_none();
+        let tool_call_id = known.unwrap_or_else(|| {
             state.calls += 1;
             format!("call-{}", state.calls)
-        }));
+        });
+        call["toolCallId"] = json!(tool_call_id);
         drop(state);
         let options = question.options.iter().enumerate();
         let options = options.map(|(n, option)| {
@@ -1248,17 +1478,40 @@ impl ApprovalHandler for Approval {
         options.push(json!({ "optionId": "none", "name": "No answer", "kind": "reject_once" }));
         let mut params = json!({ "toolCall": call, "options": options });
         let takes_own_words = self.takes_own_words();
+        let mut kestrel_meta = serde_json::Map::new();
         if takes_own_words {
-            params["_meta"] = json!({ "kestrel": { "takesOwnWords": true } });
+            kestrel_meta.insert("takesOwnWords".into(), json!(true));
         }
-        let (chosen, words) = view.ask(params)?;
-        if takes_own_words && words.is_some() {
-            return words;
+        if let Some((current, total, _)) = step_info {
+            kestrel_meta.insert("step".into(), json!({ "current": current, "total": total }));
         }
-        question
-            .options
-            .get(chosen?.parse::<usize>().ok()?)
-            .cloned()
+        if !kestrel_meta.is_empty() {
+            params["_meta"] = json!({ "kestrel": kestrel_meta });
+        }
+        let answered = view.ask(params);
+        let reply = answered.and_then(|(chosen, words)| {
+            if takes_own_words && words.is_some() {
+                return words;
+            }
+            question
+                .options
+                .get(chosen?.parse::<usize>().ok()?)
+                .map(|opt| strip_recommended(opt).to_string())
+        });
+        // Multi-question steps and MCP questions own their own ACP card; close it with the Q&A.
+        if is_own_card {
+            let summary = match &reply {
+                Some(answer) => format!("Question: {}\nThe user answered: {answer}", question.text),
+                None => format!("Question: {}\nThe user gave no answer.", question.text),
+            };
+            view.update(json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": tool_call_id,
+                "status": "completed",
+                "content": [block(&summary, "")],
+            }));
+        }
+        reply
     }
 }
 
@@ -1272,13 +1525,15 @@ fn busy() -> (i64, String) {
     (INVALID_REQUEST, message.into())
 }
 
-fn modes(sandbox: crate::sandbox::SandboxMode) -> [(&'static str, &'static str, &'static str); 3] {
-    let work_description = if crate::sandbox::is_enforced(sandbox) {
+/// The value, name and description of each mode to choose from. Read-only is not one of them, but an
+/// editor has to know it while a session is, as while it plans.
+fn modes(harness: &AgentHarness) -> Vec<(&'static str, &'static str, &'static str)> {
+    let work_description = if crate::sandbox::is_enforced(harness.policy.sandbox_mode) {
         "Edits files and runs commands in a sandbox"
     } else {
         "Edits files and runs commands without an OS sandbox"
     };
-    [
+    let all = [
         (
             PermissionMode::ReadOnly.as_str(),
             PermissionMode::ReadOnly.label(),
@@ -1290,11 +1545,20 @@ fn modes(sandbox: crate::sandbox::SandboxMode) -> [(&'static str, &'static str, 
             "Asks before editing files or running commands",
         ),
         (
+            PermissionMode::AcceptEdits.as_str(),
+            PermissionMode::AcceptEdits.label(),
+            "Edits files, and asks before running commands",
+        ),
+        (
             PermissionMode::WorkspaceWrite.as_str(),
             PermissionMode::WorkspaceWrite.label(),
             work_description,
         ),
-    ]
+    ];
+    let is_shown = |id: &str| {
+        id != PermissionMode::ReadOnly.as_str() || harness.policy.mode == PermissionMode::ReadOnly
+    };
+    all.into_iter().filter(|(id, ..)| is_shown(id)).collect()
 }
 
 fn config_options(harness: &AgentHarness, config: &HarnessConfig) -> Value {
@@ -1307,9 +1571,11 @@ fn config_options(harness: &AgentHarness, config: &HarnessConfig) -> Value {
             models.push(json!({ "value": value, "name": value, "description": item.notes }));
         }
     }
-    let modes = modes(harness.policy.sandbox_mode).map(|(value, name, description)| {
+    let modes = modes(harness);
+    let modes = modes.iter().map(|(value, name, description)| {
         json!({ "value": value, "name": name, "description": description })
     });
+    let modes: Vec<Value> = modes.collect();
     let mut options = vec![
         json!({
             "id": "mode", "name": "Mode", "category": "mode", "type": "select",
@@ -1330,7 +1596,7 @@ fn config_options(harness: &AgentHarness, config: &HarnessConfig) -> Value {
         all.extend(
             levels
                 .iter()
-                .map(|level| json!({ "value": level, "name": level })),
+                .map(|level| json!({ "value": level, "name": level_name(*level) })),
         );
         options.push(json!({
             "id": "thinking", "name": "Thinking", "category": "thought_level", "type": "select",
@@ -1338,6 +1604,14 @@ fn config_options(harness: &AgentHarness, config: &HarnessConfig) -> Value {
         }));
     }
     json!(options)
+}
+
+fn level_name(level: ThinkingLevel) -> String {
+    let name = match level {
+        ThinkingLevel::Xhigh => "very high",
+        level => level.as_str(),
+    };
+    name[..1].to_uppercase() + &name[1..]
 }
 
 fn is_command(harness: &AgentHarness, line: &str) -> bool {
@@ -1459,6 +1733,52 @@ fn kind(tool: &str) -> &'static str {
     }
 }
 
+/// Whether the output of a call is long and for the model only.
+fn hides_output(call: &ToolCall) -> bool {
+    matches!(
+        call.name.as_str(),
+        "read_file" | "list_dir" | "glob_files" | "grep_search" | "repo_map"
+    )
+}
+
+fn said_by(role: &str, title: String) -> String {
+    match role {
+        "" => title,
+        role => format!("{role}: {title}"),
+    }
+}
+
+fn line_of_match(haystack: &str, needle: &str) -> Option<u64> {
+    let byte_idx = haystack.find(needle)?;
+    let line = haystack[..byte_idx].bytes().filter(|&b| b == b'\n').count() + 1;
+    Some(line as u64)
+}
+
+fn parse_step_prefix(text: &str) -> Option<(usize, usize, &str)> {
+    let rest = text.strip_prefix('[')?;
+    let (counts, after) = rest.split_once("] ")?;
+    let (cur, total) = counts.split_once('/')?;
+    let current = cur.parse::<usize>().ok()?;
+    let total = total.parse::<usize>().ok()?;
+    if current == 0 || total <= 1 || current > total {
+        return None;
+    }
+    Some((current, total, after))
+}
+
+fn strip_recommended(option: &str) -> &str {
+    const PREFIX: &str = "(recommended)";
+    let trimmed = option.trim_start();
+    if trimmed
+        .get(..PREFIX.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(PREFIX))
+    {
+        trimmed[PREFIX.len()..].trim_start()
+    } else {
+        option
+    }
+}
+
 /// Text as it is, in an editor that shows Markdown.
 fn fenced(text: &str, language: &str) -> String {
     let runs = text.split(|c| c != '`').map(str::len);
@@ -1513,5 +1833,34 @@ mod tests {
     fn text_cannot_leave_its_block() {
         assert_eq!(fenced("a", ""), "```\na\n```");
         assert!(fenced("x ````\nrm", "").starts_with("`````\n"));
+    }
+
+    #[test]
+    fn strips_recommended_prefix_case_insensitively() {
+        assert_eq!(strip_recommended("(Recommended) Use SQLite"), "Use SQLite");
+        assert_eq!(
+            strip_recommended("(recommended)  Use Postgres"),
+            "Use Postgres"
+        );
+        assert_eq!(strip_recommended("Keep existing"), "Keep existing");
+    }
+
+    #[test]
+    fn parses_multi_question_step_prefix() {
+        assert_eq!(
+            parse_step_prefix("[1/3] Which database?"),
+            Some((1, 3, "Which database?"))
+        );
+        assert_eq!(parse_step_prefix("Which database?"), None);
+        assert_eq!(parse_step_prefix("[1/1] Single"), None);
+        assert_eq!(parse_step_prefix("[4/3] Out of range"), None);
+    }
+
+    #[test]
+    fn finds_one_based_line_for_acp_locations() {
+        let src = "fn a() {}\nfn b() {}\nfn c() {}\n";
+        assert_eq!(line_of_match(src, "fn a()"), Some(1));
+        assert_eq!(line_of_match(src, "fn c()"), Some(3));
+        assert_eq!(line_of_match(src, "missing"), None);
     }
 }

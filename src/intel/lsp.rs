@@ -46,6 +46,8 @@ pub fn builtin_lsp_servers() -> Vec<LspServerConfig> {
             extensions: vec![
                 "ts".into(),
                 "tsx".into(),
+                "mts".into(),
+                "cts".into(),
                 "js".into(),
                 "jsx".into(),
                 "mjs".into(),
@@ -56,7 +58,7 @@ pub fn builtin_lsp_servers() -> Vec<LspServerConfig> {
             language: "python".into(),
             command: "pyright-langserver".into(),
             args: vec!["--stdio".into()],
-            extensions: vec!["py".into()],
+            extensions: vec!["py".into(), "pyi".into()],
         },
         LspServerConfig {
             language: "go".into(),
@@ -75,7 +77,80 @@ pub fn builtin_lsp_servers() -> Vec<LspServerConfig> {
                 "hpp".into(),
                 "cc".into(),
                 "cxx".into(),
+                "hh".into(),
             ],
+        },
+        LspServerConfig {
+            language: "java".into(),
+            command: "jdtls".into(),
+            args: vec![],
+            extensions: vec!["java".into()],
+        },
+        LspServerConfig {
+            language: "kotlin".into(),
+            command: "kotlin-language-server".into(),
+            args: vec![],
+            extensions: vec!["kt".into(), "kts".into()],
+        },
+        LspServerConfig {
+            language: "csharp".into(),
+            command: "csharp-ls".into(),
+            args: vec![],
+            extensions: vec!["cs".into()],
+        },
+        LspServerConfig {
+            language: "php".into(),
+            command: "intelephense".into(),
+            args: vec!["--stdio".into()],
+            extensions: vec!["php".into()],
+        },
+        LspServerConfig {
+            language: "ruby".into(),
+            command: "ruby-lsp".into(),
+            args: vec![],
+            extensions: vec!["rb".into(), "rake".into()],
+        },
+        LspServerConfig {
+            language: "swift".into(),
+            command: "sourcekit-lsp".into(),
+            args: vec![],
+            extensions: vec!["swift".into()],
+        },
+        LspServerConfig {
+            language: "dart".into(),
+            command: "dart".into(),
+            args: vec!["language-server".into(), "--protocol=lsp".into()],
+            extensions: vec!["dart".into()],
+        },
+        LspServerConfig {
+            language: "elixir".into(),
+            command: "elixir-ls".into(),
+            args: vec![],
+            extensions: vec!["ex".into(), "exs".into()],
+        },
+        LspServerConfig {
+            language: "zig".into(),
+            command: "zls".into(),
+            args: vec![],
+            extensions: vec!["zig".into()],
+        },
+        LspServerConfig {
+            language: "lua".into(),
+            command: "lua-language-server".into(),
+            args: vec![],
+            extensions: vec!["lua".into()],
+        },
+        LspServerConfig {
+            language: "svelte".into(),
+            command: "svelteserver".into(),
+            args: vec!["--stdio".into()],
+            extensions: vec!["svelte".into()],
+        },
+        LspServerConfig {
+            language: "vue".into(),
+            command: "vue-language-server".into(),
+            args: vec!["--stdio".into()],
+            extensions: vec!["vue".into()],
         },
     ]
 }
@@ -231,6 +306,20 @@ fn read_lsp_message<R: BufRead>(reader: &mut R) -> Result<Option<Value>> {
     Ok(Some(parsed))
 }
 
+/// The name of a file's language, for servers that know more than one.
+fn language_of<'a>(path: &Path, configured: &'a str) -> &'a str {
+    if !matches!(configured, "typescript" | "javascript") {
+        return configured;
+    }
+    match path.extension().and_then(|ending| ending.to_str()) {
+        Some("ts" | "mts" | "cts") => "typescript",
+        Some("tsx") => "typescriptreact",
+        Some("js" | "mjs" | "cjs") => "javascript",
+        Some("jsx") => "javascriptreact",
+        _ => configured,
+    }
+}
+
 const MAX_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
 
 struct LspSession {
@@ -280,6 +369,7 @@ impl LspSession {
                 protect_git: true,
                 network: false,
                 localhost: false,
+                windows_programs: false,
                 left_alone,
                 private: sandbox::Private::for_command("", false, &Default::default()),
             };
@@ -499,7 +589,7 @@ impl LspSession {
                 json!({
                     "textDocument": {
                         "uri": uri,
-                        "languageId": self.language_id,
+                        "languageId": language_of(path, &self.language_id),
                         "version": 1,
                         "text": text
                     }

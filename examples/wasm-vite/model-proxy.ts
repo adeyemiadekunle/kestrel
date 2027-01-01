@@ -28,7 +28,8 @@ export function modelProxy(envDir: string): Plugin {
   const install = (middlewares: { use(handler: Handler): unknown }) => {
     const env = { ...loadEnv("development", envDir, ""), ...process.env };
     middlewares.use((req, res, next) => {
-      if (!req.url?.startsWith("/api/")) return next();
+      const url = req.url ?? "";
+      if (!url.startsWith("/api/") || /^\/api\/(?:\?|$)/.test(url)) return next();
       handle(req, res, env).catch((error: unknown) => {
         if (res.headersSent) res.destroy();
         else reply(res, 502, String(error instanceof Error ? (error.cause ?? error.message) : error));

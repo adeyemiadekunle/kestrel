@@ -16,7 +16,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
-const START_LIMIT: Duration = Duration::from_secs(30);
+/// The first start after the computer was turned on can take long, as nothing is in memory yet.
+const START_LIMIT: Duration = Duration::from_secs(60);
 const CALL_LIMIT: Duration = Duration::from_secs(30);
 /// How long to wait for a page that keeps loading.
 const LOAD_LIMIT: Duration = Duration::from_secs(20);

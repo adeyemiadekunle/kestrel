@@ -2,7 +2,7 @@
   "name": "kestrel",
   "displayName": "Kestrel",
   "description": "Kestrel, a coding agent for any model, in a view beside your code",
-  "version": "0.13.0",
+  "version": "0.14.0",
   "publisher": "kestrel-code",
   "license": "MIT",
   "icon": "media/icon.png",
@@ -30,7 +30,7 @@
     }
   },
   "scripts": {
-    "test": "node --test test/chat.test.js"
+    "test": "node --test test/*.test.js"
   },
   "contributes": {
     "viewsContainers": {
@@ -88,7 +88,7 @@
           "items": { "type": "string" },
           "default": [],
           "scope": "machine",
-          "markdownDescription": "Options for `kestrel`, such as `[\"--mode\", \"interactive\", \"--max-cost\", \"5\"]`."
+          "markdownDescription": "Options for `kestrel`, such as `[\"--mode\", \"accept-edits\", \"--max-cost\", \"5\"]`."
         },
         "kestrel.saveFiles": {
           "type": "boolean",

@@ -1,0 +1,81 @@
+// A draft: `kestrel-wasi.wasm` does not import or export these yet. It speaks the same operations as
+// JSON-RPC over stdin and stdout; see the README.
+package kestrel:runtime@0.14.0;
+
+/// Host-provided tool execution callback imported by the Kestrel WASI component.
+interface host-tools {
+    record tool-output {
+        is-error: bool,
+        content: string,
+    }
+
+    call-tool: func(name: string, args-json: string) -> result<tool-output, string>;
+}
+
+/// Core Kestrel runtime capabilities exported for polyglot hosts (Go, Python, Java, .NET, Rust).
+interface session {
+    record vm-limits {
+        max-steps: option<u64>,
+        max-tool-calls: option<u64>,
+        max-output-bytes: option<u64>,
+        timeout-ms: option<u64>,
+        max-state-bytes: option<u64>,
+    }
+
+    record tool-policy {
+        allow-tools: option<list<string>>,
+        deny-tools: list<string>,
+    }
+
+    /// JSON-RPC 2.0 single-call entrypoint (mirrors every typed operation below).
+    dispatch-rpc: func(request-json: string) -> string;
+
+    list-models: func(provider: option<string>) -> string;
+    inspect-model: func(spec: string) -> string;
+    estimate-cost: func(spec: string, usage-json: string) -> result<f64, string>;
+
+    register-tools: func(tools-json: string) -> result<u32, string>;
+    upsert-tool: func(tool-json: string) -> result<u32, string>;
+    remove-tool: func(name: string) -> bool;
+    list-tools: func() -> string;
+    search-tools: func(query: string, limit: u32) -> string;
+
+    register-skill: func(markdown: string, fallback-name: string) -> string;
+    list-skills: func() -> string;
+    remove-skill: func(name: string) -> bool;
+    render-skills-prompt-index: func() -> string;
+    match-skill-triggers: func(prompt: string, paths-json: string) -> string;
+    search-skills: func(query: string, limit: u32) -> string;
+
+    normalize-request: func(
+        spec: string,
+        request-json: string,
+        force-xml-tools: bool,
+    ) -> result<string, string>;
+    extract-xml: func(
+        raw-text: string,
+        known-tools-json: option<string>,
+        parse-tool-calls: bool,
+    ) -> string;
+
+    check-json: func(schema-json: string, value-json: string) -> result<string, string>;
+    export-markdown: func(title: string, messages-json: string) -> result<string, string>;
+    suggestion-request: func(cursor-json: string) -> result<string, string>;
+    read-suggestion: func(cursor-json: string, answer: string) -> result<option<string>, string>;
+    read-pdf: func(bytes: list<u8>) -> result<string, string>;
+    read-notebook: func(notebook-json: string) -> result<string, string>;
+    edit-notebook: func(notebook-json: option<string>, cells: string) -> result<string, string>;
+
+    execute-code: func(
+        script: string,
+        limits: vm-limits,
+        policy: tool-policy,
+    ) -> result<string, string>;
+    get-state: func() -> string;
+    reset-state: func();
+}
+
+world kestrel-runtime {
+    import host-tools;
+    export session;
+}

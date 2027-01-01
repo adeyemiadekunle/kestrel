@@ -49,7 +49,41 @@ fn is_supported_ext(path: &Path) -> bool {
             .and_then(|e| e.to_str())
             .map(|s| s.to_ascii_lowercase())
             .as_deref(),
-        Some("rs" | "ts" | "tsx" | "js" | "jsx" | "py" | "go" | "c" | "h" | "cpp" | "hpp" | "java")
+        Some(
+            "rs" | "ts"
+                | "tsx"
+                | "mts"
+                | "cts"
+                | "js"
+                | "jsx"
+                | "mjs"
+                | "cjs"
+                | "py"
+                | "pyi"
+                | "go"
+                | "c"
+                | "h"
+                | "cpp"
+                | "cc"
+                | "cxx"
+                | "hpp"
+                | "hh"
+                | "java"
+                | "kt"
+                | "kts"
+                | "cs"
+                | "php"
+                | "rb"
+                | "rake"
+                | "swift"
+                | "dart"
+                | "ex"
+                | "exs"
+                | "scala"
+                | "sc"
+                | "zig"
+                | "lua"
+        )
     )
 }
 
@@ -81,6 +115,73 @@ fn go_re() -> &'static Regex {
     })
 }
 
+fn jvm_dotnet_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"^\s*(?:(?:public|private|protected|internal|static|final|abstract|sealed|partial|readonly|async|override|virtual|extern|late)\s+)*(class|interface|struct|record|enum|namespace|mixin|extension|typedef)\s+([A-Za-z_][A-Za-z0-9_]*)").unwrap()
+    })
+}
+
+fn kotlin_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"^\s*(?:(?:public|private|protected|internal|open|abstract|sealed|data|inline|suspend|override|final|enum|annotation|inner|value)\s+)*(fun|class|interface|object|typealias)\s+([A-Za-z_][A-Za-z0-9_]*)").unwrap()
+    })
+}
+
+fn php_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"^\s*(?:(?:public|private|protected|static|final|abstract|readonly)\s+)*(function|class|interface|trait|enum)\s+([A-Za-z_][A-Za-z0-9_]*)").unwrap()
+    })
+}
+
+fn ruby_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"^\s*(def|class|module)\s+(?:self\.)?([A-Za-z_][A-Za-z0-9_?!]*)").unwrap()
+    })
+}
+
+fn swift_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"^\s*(?:(?:public|private|fileprivate|internal|open|final|static|override|mutating|nonmutating|async|indirect)\s+)*(func|class|struct|enum|protocol|actor|typealias)\s+([A-Za-z_][A-Za-z0-9_]*)").unwrap()
+    })
+}
+
+fn elixir_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"^\s*(defmodule|defprotocol|defmacro|defp|def)\s+([A-Za-z_][A-Za-z0-9_.]*)")
+            .unwrap()
+    })
+}
+
+fn scala_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"^\s*(?:(?:private|protected|final|sealed|abstract|case|implicit|lazy|override|inline|open)\s+)*(def|class|trait|object|enum|type)\s+([A-Za-z_][A-Za-z0-9_]*)").unwrap()
+    })
+}
+
+fn zig_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(
+            r"^\s*(?:pub\s+)?(?:(?:export|extern|inline)\s+)?(fn|const)\s+([A-Za-z_][A-Za-z0-9_]*)",
+        )
+        .unwrap()
+    })
+}
+
+fn lua_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"^\s*(?:local\s+)?(function)\s+([A-Za-z_][A-Za-z0-9_.:]*)").unwrap()
+    })
+}
+
 fn extract_symbols(path: &Path, text: &str) -> Vec<(usize, SymbolKind, String)> {
     let ext = path
         .extension()
@@ -89,9 +190,18 @@ fn extract_symbols(path: &Path, text: &str) -> Vec<(usize, SymbolKind, String)> 
         .to_ascii_lowercase();
     let re = match ext.as_str() {
         "rs" => rust_re(),
-        "ts" | "tsx" | "js" | "jsx" | "java" => ts_re(),
-        "py" => py_re(),
+        "ts" | "tsx" | "mts" | "cts" | "js" | "jsx" | "mjs" | "cjs" => ts_re(),
+        "py" | "pyi" => py_re(),
         "go" => go_re(),
+        "java" | "cs" | "dart" => jvm_dotnet_re(),
+        "kt" | "kts" => kotlin_re(),
+        "php" => php_re(),
+        "rb" | "rake" => ruby_re(),
+        "swift" => swift_re(),
+        "ex" | "exs" => elixir_re(),
+        "scala" | "sc" => scala_re(),
+        "zig" => zig_re(),
+        "lua" => lua_re(),
         _ => ts_re(),
     };
 
@@ -104,9 +214,11 @@ fn extract_symbols(path: &Path, text: &str) -> Vec<(usize, SymbolKind, String)> 
                 continue;
             }
             let kind = match kw {
-                "fn" | "function" | "def" | "func" => SymbolKind::Function,
-                "trait" | "interface" => SymbolKind::Trait,
-                "mod" => SymbolKind::Module,
+                "fn" | "function" | "def" | "defp" | "defmacro" | "fun" | "func" => {
+                    SymbolKind::Function
+                }
+                "trait" | "interface" | "protocol" | "defprotocol" | "mixin" => SymbolKind::Trait,
+                "mod" | "module" | "namespace" | "defmodule" => SymbolKind::Module,
                 "const" => SymbolKind::Const,
                 _ => SymbolKind::Type,
             };

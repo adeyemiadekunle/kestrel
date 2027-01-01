@@ -55,6 +55,17 @@ fn advice(command: &str, output: &str, network: bool, success: bool, ctx: &ToolC
              gets it. Run `gh` by itself, without variables or `$(…)`. For a long text, use `--body-file - <<'EOF'`.]",
         );
     }
+    let is_allowed = network && policy.sandbox_extra.windows_programs;
+    if !is_allowed && crate::sandbox::lacked_windows_programs(output) {
+        advice.push_str(if policy.sandbox_extra.windows_programs {
+            "\n[Only commands with a network can start programs of Windows. Call the tool again with \
+             `network: true`; the user may be asked.]"
+        } else {
+            "\n[Commands cannot start programs of Windows, as those run outside of the sandbox. If this one has \
+             to, tell the user, who can run it with `!` before it, or allow it for commands with a network, with \
+             `sandbox_windows_programs = true` in their own settings.]"
+        });
+    }
     let root = &policy.canonical_root;
     let refusals: &[&str] = if cfg!(windows) {
         &["Permission denied", "Access is denied", "EPERM", "EACCES"]

@@ -44,7 +44,9 @@ fn run(program: &str, args: &[&str], text: &str) -> bool {
         true => STANDARD.encode(text).into_bytes(),
         false => text.as_bytes().to_vec(),
     };
-    let child = Command::new(program)
+    let mut cmd = Command::new(program);
+    crate::process::hide_console(&mut cmd);
+    let child = cmd
         .args(args)
         // Without it, `pbcopy` takes the text for another encoding.
         .env("LC_CTYPE", "UTF-8")

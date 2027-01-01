@@ -45,6 +45,13 @@ function realPathOrParent(target, path) {
   }
 }
 
+/** Whether a file holds keys, as in Kestrel's `is_env_file`. Examples are meant to be shared. */
+function isEnvFile(file) {
+  const name = file.split(/[\\/]/).pop().toLowerCase();
+  const isExample = name.split(/[._-]/).some((part) => /^(example|sample|template|dist|defaults)$/.test(part));
+  return !isExample && (/\.env$/.test(name) || /^\.env(rc$|\.)/.test(name));
+}
+
 /** The same for a chat, which can work in more than one folder. */
 function placeIn({ cwd, folders = [] }, target, path = nodePath) {
   const place = placeOf(cwd, target, path);
@@ -60,6 +67,21 @@ function placeIn({ cwd, folders = [] }, target, path = nodePath) {
     }
   }
   return undefined;
+}
+
+/** What people write for Kestrel. The rest of its folder is its own, such as the saved chats. */
+const WRITTEN = new Set(["agents", "commands", "instructions.md", "local.toml", "skills"]);
+
+/** The files of a project to choose from, as `{ name }`: without Kestrel's own, hidden ones last. */
+function toChoose(files) {
+  const parts = ({ name }) => name.split(/[\\/]/);
+  const isOwn = (file) => {
+    const [folder, inside] = parts(file).slice(parts(file).indexOf(".kestrel"));
+    return folder === ".kestrel" && !WRITTEN.has(inside);
+  };
+  const isHidden = (file) => Number(parts(file).some((part) => part.startsWith(".")));
+  const sorted = files.filter((file) => !isOwn(file));
+  return sorted.sort((a, b) => isHidden(a) - isHidden(b) || a.name.localeCompare(b.name));
 }
 
 function realFolder(cwd) {
@@ -82,4 +104,4 @@ function readLink(target) {
   return { path, line: line ? Number(line) : undefined };
 }
 
-module.exports = { placeIn, placeOf, readLink };
+module.exports = { isEnvFile, placeIn, placeOf, readLink, toChoose };

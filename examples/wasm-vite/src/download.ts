@@ -60,7 +60,13 @@ export async function showDownload(place: HTMLElement, others: HTMLElement) {
   const files = filesFor({ userAgent, touchPoints: maxTouchPoints, chip: await chip() });
   if (files.length === 0) return;
   place.replaceChildren(
-    ...files.map(({ text, href }) => Object.assign(document.createElement("a"), { className: "action", textContent: text, href })),
+    ...files.map(({ text, href }, index) =>
+      Object.assign(document.createElement("a"), {
+        className: index === 0 ? "action primary" : "action secondary",
+        textContent: text,
+        href,
+      }),
+    ),
   );
   others.hidden = false;
 }
@@ -68,6 +74,14 @@ export async function showDownload(place: HTMLElement, others: HTMLElement) {
 /** On Windows, swaps the hero `curl | sh` block for the Windows Desktop installer + PowerShell CLI snippet (`6m`). */
 export function adaptHeroForPlatform(commandBox: HTMLElement | null, aside: HTMLElement | null) {
   if (!commandBox || !aside || !isWindows(navigator.userAgent)) return;
+  const switcher = commandBox.parentElement?.querySelector(".install-switcher");
+  if (switcher) {
+    const tabs = [...switcher.querySelectorAll<HTMLButtonElement>("[role='tab']")];
+    const winTab = tabs.find((tab) => /winget|windows/i.test(`${tab.textContent ?? ""} ${tab.dataset.installCmd ?? ""}`));
+    if (winTab) {
+      for (const tab of tabs) tab.setAttribute("aria-selected", String(tab === winTab));
+    }
+  }
   const code = commandBox.querySelector("code");
   if (code) {
     code.textContent = "winget install Git.Git; cargo install kestrel-code --locked";

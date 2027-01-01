@@ -39,6 +39,8 @@ macro_rules! write_err {
 
 #[doc(hidden)]
 pub mod acp;
+#[doc(hidden)]
+pub mod acp_setup;
 pub mod agent;
 #[doc(hidden)]
 pub mod auth;
@@ -69,6 +71,7 @@ mod git_dirs;
 pub mod hooks;
 #[doc(hidden)]
 pub mod images;
+mod input;
 mod instructions;
 pub mod intel;
 pub mod llm;

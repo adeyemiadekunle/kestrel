@@ -3,7 +3,7 @@
 use kestrel::agent::{AgentConfig, AgentHarness, CollectingEventSink, HarnessEvent, TurnOutcome};
 use kestrel::config::{HarnessConfig, ModelProfile};
 use kestrel::llm::transport::{HttpTransport, LlmError};
-use kestrel::llm::types::{ContentPart, Message, Role};
+use kestrel::llm::types::{CompletionRequest, ContentPart, Message, Role};
 use kestrel::llm::{ClientOptions, LlmClient};
 use kestrel::policy::{PermissionMode, WorkspacePolicy};
 use kestrel::session::Session;
@@ -149,6 +149,54 @@ fn a_subagent_without_steps_left_is_not_merged() {
     let kept = std::fs::read_to_string(dir.path().join("a.txt")).unwrap();
     assert_eq!(kept, "old\n");
     ask(&mut agent, "Go on");
+}
+
+#[test]
+fn events_say_which_subagent_started_another() {
+    let dir = TempDir::new().unwrap();
+    let (mut agent, _) = agent(
+        dir.path(),
+        |_, body| {
+            let messages = body["messages"].as_array().unwrap();
+            let asked = |text: &str| messages[1].to_string().contains(text);
+            if messages.last().unwrap()["role"] == "tool" {
+                return says("Done.");
+            }
+            let task = |prompt: &str, role: &str| {
+                calls(
+                    "subagent",
+                    json!({ "prompt": prompt, "role": role, "mode": "worker" }),
+                )
+            };
+            match (asked("Start"), asked("Look into it")) {
+                (true, _) => task("Look into it", "lead"),
+                (_, true) => task("Count the files", "counter"),
+                _ => calls("glob_files", json!({ "pattern": "*" })),
+            }
+        },
+        9,
+    );
+    let sink = CollectingEventSink::default();
+    agent.run_prompt("Start", Vec::new(), &sink).unwrap();
+    let events = sink.events.lock().unwrap();
+    let mut seen: Vec<(u64, Option<u64>, String)> = Vec::new();
+    for event in events.iter() {
+        let json = serde_json::to_value(event).unwrap();
+        if let HarnessEvent::Subagent {
+            id, parent, role, ..
+        } = event
+        {
+            assert_eq!(json["parent"].as_u64(), *parent, "{json}");
+            if !seen.iter().any(|(known, ..)| known == id) {
+                seen.push((*id, *parent, role.clone()));
+            }
+        }
+    }
+    let [(lead, None, first), (_, Some(parent), second)] = seen.as_slice() else {
+        panic!("{seen:?}");
+    };
+    assert_eq!((first.as_str(), second.as_str()), ("lead", "counter"));
+    assert_eq!(parent, lead);
 }
 
 #[test]
@@ -391,7 +439,7 @@ fn the_cache_can_last_an_hour() {
         );
         options.transport = Some(model.clone());
         let client = LlmClient::from_spec(&spec, options);
-        let mut request = kestrel::llm::types::CompletionRequest::new(
+        let mut request = CompletionRequest::new(
             &client.spec.model,
             vec![Message::system("s"), Message::user("Hi")],
         );
@@ -406,4 +454,66 @@ fn the_cache_can_last_an_hour() {
         (long_cost / cost - 2.0 / 1.25).abs() < 1e-9,
         "{cost} {long_cost}"
     );
+}
+
+/// Sends the parts of a reply one after the other.
+struct Streams(Vec<Value>);
+
+impl HttpTransport for Streams {
+    fn send_stream(
+        &self,
+        _method: &str,
+        _url: &str,
+        _headers: &[(&str, &str)],
+        _body: Option<&[u8]>,
+        _timeout_secs: u64,
+        on_chunk: &mut dyn FnMut(&[u8]) -> Result<(), LlmError>,
+    ) -> Result<(u16, Vec<(String, String)>), LlmError> {
+        for event in &self.0 {
+            let kind = event["type"].as_str().unwrap();
+            on_chunk(format!("event: {kind}\ndata: {event}\n\n").as_bytes())?;
+        }
+        let kind = ("content-type".into(), "text/event-stream".into());
+        Ok((200, vec![kind]))
+    }
+}
+
+#[test]
+fn streamed_and_whole_claude_replies_cost_the_same() {
+    let usage = json!({ "input_tokens": 1000, "cache_creation_input_tokens": 400_000,
+                        "cache_read_input_tokens": 50_000, "output_tokens": 1 });
+    let text = json!({ "type": "text", "text": "Hi" });
+    let mut whole = usage.clone();
+    whole["output_tokens"] = json!(5);
+    let whole = json!({ "content": [text], "stop_reason": "end_turn", "usage": whole });
+    let parts = vec![
+        json!({ "type": "message_start", "message": { "usage": usage } }),
+        json!({ "type": "content_block_start", "index": 0,
+                "content_block": { "type": "text", "text": "" } }),
+        json!({ "type": "content_block_delta", "index": 0,
+                "delta": { "type": "text_delta", "text": "Hi" } }),
+        json!({ "type": "content_block_stop", "index": 0 }),
+        json!({ "type": "message_delta", "delta": { "stop_reason": "end_turn" },
+                "usage": { "output_tokens": 5 } }),
+        json!({ "type": "message_stop" }),
+    ];
+    let run = |transport: Arc<dyn HttpTransport>, stream: bool| {
+        let options = ClientOptions {
+            api_key: Some("k".into()),
+            transport: Some(transport),
+            ..Default::default()
+        };
+        let client = LlmClient::from_spec("anthropic/claude-sonnet-5-6", options);
+        let mut request = CompletionRequest::new(&client.spec.model, vec![Message::user("Hi")]);
+        request.stream = stream;
+        let (reply, _) = client.complete(&request, None).unwrap();
+        assert_eq!(reply.message.text_content(), "Hi");
+        (reply.usage, client.estimate_cost_usd(&reply.usage))
+    };
+    let model = Model(move |_, _: &Value| whole.clone(), Mutex::default());
+    let (whole, cost) = run(Arc::new(model), false);
+    let (streamed, streamed_cost) = run(Arc::new(Streams(parts)), true);
+    assert_eq!(streamed.cache_write_tokens, 400_000);
+    assert_eq!(format!("{streamed:?}"), format!("{whole:?}"));
+    assert_eq!(streamed_cost, cost);
 }

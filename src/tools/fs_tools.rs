@@ -322,7 +322,8 @@ impl Tool for WriteFileTool {
         };
         let content = cells.as_deref().unwrap_or(content);
         // Not an edit, so nothing is recorded; a model that repeats itself has to notice.
-        if std::fs::read(&path).is_ok_and(|now| now == content.as_bytes()) {
+        let before = std::fs::read(&path).ok();
+        if before.as_deref() == Some(content.as_bytes()) {
             ctx.checkpoints.mark_unchanged(&path, content.as_bytes());
             return ToolOutput::ok(format!(
                 "Nothing changed: {raw_path} already has exactly this content."
@@ -330,6 +331,14 @@ impl Tool for WriteFileTool {
         }
         if let Err(e) = ctx.policy.ask_to_write(&path, Some(content)) {
             return ToolOutput::err(e.to_string());
+        }
+        // The answer may have taken a while.
+        if ctx.policy.mode == crate::policy::PermissionMode::Interactive
+            && std::fs::read(&path).ok() != before
+        {
+            return ToolOutput::err(format!(
+                "{raw_path} changed while the user was asked. Read it again."
+            ));
         }
         if let Err(e) = ctx.checkpoints.record_before_write(&path) {
             return ToolOutput::err(e.to_string());

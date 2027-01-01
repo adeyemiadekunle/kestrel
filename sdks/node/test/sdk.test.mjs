@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { KestrelClient, KestrelHttpClient } from "../src/index.mjs";
 
 const require = createRequire(import.meta.url);
@@ -14,9 +14,16 @@ const cjs = require("../src/index.cjs");
 
 // What the tests use must not get into the log of the person who runs them.
 process.env.HOME = fs.mkdtempSync(path.join(os.tmpdir(), "kestrel-node-home-"));
+process.env.USERPROFILE = process.env.HOME;
+process.env.APPDATA = path.join(process.env.HOME, "AppData");
 delete process.env.XDG_DATA_HOME;
 process.env.KESTREL_TEST_USAGE_DIR = path.join(process.env.HOME, "usage");
-test.after(() => fs.rmSync(process.env.HOME, { recursive: true, force: true }));
+/** Windows lets go of the files of a program only a moment after its end. */
+function remove(folder) {
+  fs.rmSync(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+}
+
+test.after(() => remove(process.env.HOME));
 
 function resolveKestrelBinary() {
   if (process.env.KESTREL_BIN) return process.env.KESTREL_BIN;
@@ -132,7 +139,7 @@ test("Node/TS SDK end-to-end: stdio RPC, streaming, bidirectional JS tool callba
     assert.equal(await client.memory.delete("ts_pref", "workspace"), true);
   } finally {
     await client.close();
-    fs.rmSync(ws, { recursive: true, force: true });
+    remove(ws);
   }
 });
 
@@ -156,7 +163,7 @@ test("changes can be shown, undone and done again, and the project explored", as
     assert.deepEqual(await client.worktrees.list(), []);
   } finally {
     await client.close();
-    fs.rmSync(ws, { recursive: true, force: true });
+    remove(ws);
   }
 });
 
@@ -179,6 +186,9 @@ test("HTTP client authenticates with the daemon's token", async () => {
     });
     const client = new KestrelHttpClient(url, { token: "test-token" });
     assert.match((await client.execCode("return 42;")).content, /42/);
+    const failed = await client.execCode("throw new Error('no luck');");
+    assert.equal(failed.is_error, true);
+    assert.match(failed.content, /no luck/);
     assert.match((await client.prompt("hé")).reply, /hé/);
     assert.equal((await client.usageReport({ days: 7 })).days, 7);
     await assert.rejects(client.suggest({ before: "x = " }), /suggestion_model/);
@@ -186,7 +196,7 @@ test("HTTP client authenticates with the daemon's token", async () => {
     await assert.rejects(denied, { code: 401 });
   } finally {
     daemon.kill("SIGKILL");
-    fs.rmSync(ws, { recursive: true, force: true });
+    remove(ws);
   }
 });
 
@@ -208,7 +218,7 @@ test("tools need approval unless marked read-only, and exits reject cleanly", as
     assert.equal(calls, 0);
   } finally {
     await client.close();
-    fs.rmSync(ws, { recursive: true, force: true });
+    remove(ws);
   }
   await assert.rejects(client.info(), /not connected/);
   await assert.rejects(KestrelClient.connect({ binaryPath: "/nonexistent/kestrel" }));
@@ -262,7 +272,9 @@ test("a running turn can be steered and stopped, and requests can wait for it", 
 
 test("closing during a turn also ends the command that it runs", async () => {
   const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "kestrel-close-"));
-  const args = JSON.stringify({ command: "echo $$ > pid.tmp; mv pid.tmp pid; sleep 300; true" });
+  // On Windows, the shell of Git has numbers of its own.
+  const own = process.platform === "win32" ? "cat /proc/$$/winpid" : "echo $$";
+  const args = JSON.stringify({ command: `${own} > pid.tmp; mv pid.tmp pid; sleep 300; true` });
   const call = { id: "c", type: "function", function: { name: "bash", arguments: args } };
   const message = { role: "assistant", content: "", tool_calls: [call] };
   const delta = { ...message, tool_calls: [{ index: 0, ...call }] };
@@ -408,7 +420,7 @@ test("other folders can be read, and the end of background commands is told", as
   } finally {
     await client.close();
     model.close();
-    fs.rmSync(other, { recursive: true, force: true });
+    remove(other);
   }
 });
 
@@ -424,7 +436,7 @@ test("files can be kept from Kestrel", async () => {
   } finally {
     await client.close();
     model.close();
-    fs.rmSync(ws, { recursive: true, force: true });
+    remove(ws);
   }
 });
 
@@ -583,7 +595,7 @@ test("sessions can go back, be copied, saved, found and exported", async () => {
     assert.deepEqual(await client.removeFolder(other), []);
     const moved = await client.moveSession(copy, other);
     assert.ok(fs.existsSync(path.join(other, ".kestrel", "sessions", `${moved}.json`)));
-    fs.rmSync(other, { recursive: true });
+    remove(other);
     await assert.rejects(client.deleteSession(session), /is open/);
   } finally {
     await client.close();
@@ -625,9 +637,82 @@ test("approvals, mode switching, tasks, and image prompts work over stdio RPC", 
     assert.ok(model.asked[0].includes("iVBORw0KGgo="));
     const modeRes = await client.setMode("read-only");
     assert.equal(modeRes.permission_mode, "read-only");
+    for (const [name, permission_mode, label] of [
+      ["manual", "interactive", "Manual"],
+      ["accept-edits", "accept-edits", "Accept edits"],
+      ["auto", "workspace-write", "Auto"],
+    ]) {
+      assert.deepEqual(await client.setMode(name), { permission_mode, label });
+    }
     assert.deepEqual(await client.listTasks(), []);
   } finally {
     await client.close();
     model.close();
+  }
+});
+
+const callsBash = (command) => ({
+  tool_calls: [
+    { index: 0, id: "c1", type: "function", function: { name: "bash", arguments: JSON.stringify({ command }) } },
+  ],
+});
+
+test("breaking out of a stream frees the session", async () => {
+  const model = await scriptedModel((n) => (n === 0 ? callsBash("sleep 30") : { content: "Free." }));
+  const client = await KestrelClient.connect({ ...model.options, mode: "workspace-write" });
+  try {
+    const start = Date.now();
+    for await (const event of client.streamPrompt("Wait")) {
+      if (event.type === "tool_call_requested") break;
+    }
+    assert.equal((await client.prompt("And now?")).reply, "Free.");
+    assert.ok(Date.now() - start < 20_000);
+  } finally {
+    await client.close();
+    model.close();
+  }
+});
+
+test("scripts and worktrees ask onApproval", async () => {
+  const ws = fs.mkdtempSync(path.join(os.tmpdir(), "kestrel-node-asks-"));
+  const git = (...args) => execFileSync("git", ["-c", "user.name=a", "-c", "user.email=a@b.test", ...args], { cwd: ws });
+  git("init", "-q");
+  fs.writeFileSync(path.join(ws, "a.txt"), "a\n");
+  git("add", ".");
+  git("commit", "-qm", "first");
+  const asked = [];
+  let decision = "allow_once";
+  const options = { workspace: ws, model: "mock://echo", mode: "interactive", binaryPath: resolveKestrelBinary() };
+  const onApproval = async (request) => {
+    asked.push(request.action);
+    // It can call back while it decides.
+    assert.ok((await client.info()).version);
+    return decision;
+  };
+  const client = await KestrelClient.connect({ ...options, onApproval });
+  try {
+    const script = `return tools.write_file({ path: "b.txt", content: "b" });`;
+    const run = await client.execCode(script);
+    assert.equal(run.is_error, false, run.content);
+    assert.equal(fs.readFileSync(path.join(ws, "b.txt"), "utf8"), "b");
+    assert.ok(asked.length > 0);
+
+    const before = asked.length;
+    const made = await client.worktrees.create({ label: "mine" });
+    assert.ok(asked.length > before, "creating a worktree asks");
+    await client.worktrees.remove(made.id);
+    decision = "deny";
+    await assert.rejects(client.worktrees.create({ label: "other" }));
+    assert.equal((await client.worktrees.list()).length, 0);
+
+    // An older Kestrel refuses what it does not know, so nothing is sent to it.
+    const sent = [];
+    const older = new KestrelClient({ onApproval });
+    older.rpc = async (method, params) => (sent.push([method, params]), { version: "0.13.0" });
+    await older.execCode("return 1;");
+    assert.deepEqual(Object.keys(sent.at(-1)[1]), ["code", "dry_run", "atomic"]);
+  } finally {
+    await client.close();
+    remove(ws);
   }
 });

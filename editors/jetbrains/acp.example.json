@@ -1,0 +1,9 @@
+{
+  "agent_servers": {
+    "Kestrel": {
+      "command": "/full/path/to/kestrel",
+      "args": ["acp"],
+      "use_idea_mcp": false
+    }
+  }
+}

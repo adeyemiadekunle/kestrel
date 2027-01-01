@@ -28,6 +28,8 @@ with KestrelClient(workspace=".", model="gemini/gemini-4-neon") as client:
     print(out.content)
 ```
 
+Leaving the loop early stops the turn.
+
 Prompts and Code Mode runs have no time limit unless you pass `timeout=<seconds>`; other calls use the client's `timeout` (120 s).
 
 ## Steer, stop and queue
@@ -78,7 +80,7 @@ print(result.answer["risk"] if result.answer else "no answer")
 
 `answer` is None if there is none, for example because the turn was stopped. `stream_prompt`, `AsyncKestrelClient` and the HTTP client take `schema` as well.
 
-`outcome` is `finished`, `step_limit`, `spending_limit`, `checks_failed` or `stopped`. Costs are estimated from list prices.
+`outcome` is `finished`, `step_limit`, `spending_limit`, `checks_failed`, `no_answer` (the model refused, or said nothing) or `stopped`. Costs are estimated from list prices.
 
 ## How much the model thinks
 
@@ -159,3 +161,7 @@ print(client.prompt("Check diagnostics").reply)
 ```
 
 Set a spending limit when you start it: `kestrel --max-cost 2 serve --http 127.0.0.1:7788`. The model cannot ask questions over HTTP.
+
+## Pairing with WebAssembly frontends & remote Edge MCP
+
+If your Python backend serves a web UI, browser IDE, mobile WebView, or Edge worker that needs client-side Code Mode execution, BM25 tool search, PDF/notebook extraction, or remote MCP routing without running the native `kestrel` binary on the client, pair `kestrel-code-sdk` with [`@kestrel-code/wasm`](https://github.com/kunemi-group/kestrel/blob/main/crates/kestrel-wasm/README.md). To embed Kestrel's portable core directly inside Python via `wasmtime` with zero native CLI binary, see the single-artifact WASI runtime in [`crates/kestrel-wasi`](https://github.com/kunemi-group/kestrel/tree/main/crates/kestrel-wasi). Remote MCP servers hosted with `@kestrel-code/wasm/edge` can also be added directly to Kestrel's `.mcp.json` and invoked from Python sessions.

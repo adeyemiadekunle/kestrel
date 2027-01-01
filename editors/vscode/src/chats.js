@@ -1,5 +1,7 @@
 "use strict";
 
+const when = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
+
 /** Lists the chats of a project, where they can also be renamed, archived and deleted. */
 function chooseChat(vscode, connection, cwd, openId) {
   const { archive: canArchive, delete: canDelete, title: canRename } = connection.can;
@@ -22,7 +24,7 @@ function chooseChat(vscode, connection, cwd, openId) {
       const isOpen = sessionId === openId;
       return {
         label: title || "Without a name",
-        description: `${new Date(updatedAt).toLocaleString()}${isOpen ? ", open now" : ""}`,
+        description: `${when.format(new Date(updatedAt))}${isOpen ? ", open now" : ""}`,
         sessionId,
         // An older Kestrel can do none of this, and the open one is in use.
         buttons: [
