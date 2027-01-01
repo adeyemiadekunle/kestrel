@@ -524,6 +524,9 @@ pub struct TuiApp {
     pub model_filter: String,
     pub model_picker_idx: usize,
     pub catalog: Vec<CatalogItem>,
+    /// The list was opened, so the providers are asked for their models.
+    wants_models: bool,
+    models_seen: usize,
     /// Interactive searchable session picker opened by bare `/resume` (`6i`).
     pub show_session_picker: bool,
     pub session_filter: String,
@@ -1109,7 +1112,9 @@ impl TuiApp {
             show_model_picker: false,
             model_filter: String::new(),
             model_picker_idx: 0,
-            catalog: config.all_models(),
+            catalog: crate::llm::offered::models(config),
+            wants_models: false,
+            models_seen: 0,
             show_session_picker: false,
             session_filter: String::new(),
             session_picker_idx: 0,
@@ -1338,13 +1343,8 @@ impl TuiApp {
     /// Opens the model picker sorted with usable/configured models first, clearing stale filter
     /// text and pre-selecting the currently active model (`6j`).
     pub fn open_model_picker(&mut self, config: &HarnessConfig) {
-        let mut models = config.all_models();
-        models.sort_by_key(|m| {
-            let ready = !is_key_missing(&m.spec, &Default::default());
-            let active = m.spec == self.active_model;
-            (!active, !ready)
-        });
-        self.catalog = models;
+        self.list_models(config);
+        self.wants_models = true;
         self.model_filter.clear();
         self.model_picker_idx = self
             .catalog
@@ -1353,6 +1353,36 @@ impl TuiApp {
             .unwrap_or(0);
         self.list_offset.set(0);
         self.show_model_picker = true;
+    }
+
+    /// Lists what the user can choose now, with the model in use first.
+    fn list_models(&mut self, config: &HarnessConfig) {
+        self.models_seen = crate::llm::offered::changes();
+        self.catalog = crate::llm::offered::models(config);
+        self.catalog.sort_by_key(|m| m.spec != self.active_model);
+    }
+
+    /// Asks the providers for their models, and shows the answers in the open list. Returns whether
+    /// it changed.
+    fn update_models(&mut self, config: &HarnessConfig) -> bool {
+        if !self.show_model_picker {
+            return false;
+        }
+        if std::mem::take(&mut self.wants_models) {
+            crate::llm::offered::refresh(|| ());
+        }
+        if self.models_seen == crate::llm::offered::changes() {
+            return false;
+        }
+        let chosen = self.filtered_models().get(self.model_picker_idx).cloned();
+        let chosen = chosen.map(|m| m.spec.clone());
+        self.list_models(config);
+        let place = self.filtered_models().into_iter();
+        let place = place
+            .map(|m| &m.spec)
+            .position(|s| Some(s) == chosen.as_ref());
+        self.model_picker_idx = place.unwrap_or(0);
+        true
     }
 
     pub fn open_session_picker(&mut self, workspace: &Path) {
@@ -1884,24 +1914,15 @@ impl TuiApp {
             .max_cost_usd
             .map(|limit| format!(" of {}", crate::config::usd(limit)));
         let limit = limit.unwrap_or_default();
-        let used = if is_narrow {
-            format!("  ${:.4}{limit}", self.total_cost_usd)
-        } else {
-            let cached = match cached {
-                0 => String::new(),
-                share => format!(", {share}% cached"),
-            };
-            format!(
-                "  |  tok:{}in/{}out (${:.4}{limit}{cached})",
-                self.total_in_tokens, self.total_out_tokens, self.total_cost_usd
-            )
+        let used = format!("${:.4}{limit}", self.total_cost_usd);
+        let cached = match cached {
+            0 => String::new(),
+            share => format!(", {share}% cached"),
         };
-        let model_display = if is_narrow {
-            let max_w = usize::from(f.area().width / 3).clamp(10, 26);
-            status::fit(&self.active_model, max_w)
-        } else {
-            self.active_model.clone()
-        };
+        let all_used = format!(
+            "tok:{}in/{}out ({used}{cached})",
+            self.total_in_tokens, self.total_out_tokens
+        );
         let mut header_spans = vec![
             Span::styled(
                 if is_narrow {
@@ -1927,20 +1948,36 @@ impl TuiApp {
         if let Some(ctx) = ctx_span {
             header_spans.push(ctx);
         }
+        // What does not fit would be cut off at the end, so less is said in less room.
+        let mode = self.permission_mode.label();
+        let taken: usize = header_spans.iter().map(Span::width).sum();
+        let room = usize::from(f.area().width.saturating_sub(2)).saturating_sub(taken);
+        let model = self.active_model.as_str();
+        let short = model.rsplit('/').next().unwrap_or(model);
+        let gaps = |gap: &str| 2 + mode.len() + 2 * gap.len();
+        let (model, gap, used) = [
+            (model, "  |  ", &all_used),
+            (model, "  |  ", &used),
+            (short, "  |  ", &used),
+        ]
+        .into_iter()
+        .find(|(model, gap, used)| model.len() + gaps(gap) + used.len() <= room)
+        .unwrap_or((short, "  ", &used));
+        let model_room = room.saturating_sub(gaps(gap) + used.len()).max(10);
         header_spans.extend([
             Span::raw("  "),
             Span::styled(
-                model_display,
+                match model.len() <= model_room {
+                    true => model.to_string(),
+                    false => status::fit(model, model_room),
+                },
                 Style::default()
                     .fg(Color::Yellow)
                     .add_modifier(Modifier::BOLD),
             ),
-            Span::raw(if is_narrow { " " } else { "  |  " }),
-            Span::styled(
-                self.permission_mode.label(),
-                Style::default().fg(Color::Magenta),
-            ),
-            Span::raw(used),
+            Span::raw(gap),
+            Span::styled(mode, Style::default().fg(Color::Magenta)),
+            Span::raw(format!("{gap}{used}")),
         ]);
         let header_line = Line::from(header_spans);
         let header = Paragraph::new(header_line).block(
@@ -2127,14 +2164,13 @@ impl TuiApp {
 
             let filtered = self.filtered_models();
             let modal_inner_w = usize::from(modal_chunks[1].width.saturating_sub(2)).max(24);
-            let label_w = (modal_inner_w * 42 / 100).clamp(16, 40);
+            let label_w = (modal_inner_w * 55 / 100).clamp(16, 46);
             let family_w = (modal_inner_w * 16 / 100).clamp(8, 14);
             let list_items: Vec<ListItem> = filtered
                 .iter()
                 .enumerate()
                 .map(|(i, item)| {
                     let is_active = item.spec == self.active_model;
-                    let ready = !is_key_missing(&item.spec, &Default::default());
                     let label = match &item.alias {
                         Some(a) => format!("{a} -> {}", item.spec),
                         None => item.spec.clone(),
@@ -2146,7 +2182,6 @@ impl TuiApp {
                         (false, true) => " ★",
                         (false, false) => "  ",
                     };
-                    let tag = if ready { "[ready]" } else { "[no key]" };
                     let style = if selected {
                         Style::default()
                             .fg(Color::Black)
@@ -2156,16 +2191,13 @@ impl TuiApp {
                         Style::default()
                             .fg(Color::Yellow)
                             .add_modifier(Modifier::BOLD)
-                    } else if !ready {
-                        Style::default().fg(Color::DarkGray)
                     } else {
                         Style::default()
                     };
                     ListItem::new(Line::from(Span::styled(
                         format!(
-                            "{prefix} {:<label_w$} {:<8} {:<family_w$} {}",
+                            "{prefix} {:<label_w$} {:<family_w$} {}",
                             status::fit(&label, label_w),
-                            tag,
                             status::fit(&item.family, family_w),
                             item.notes
                         ),
@@ -2176,7 +2208,8 @@ impl TuiApp {
             let list_title = if filtered.is_empty() && self.model_filter.contains('/') {
                 format!(" Press Enter to use custom `{}` ", self.model_filter.trim())
             } else {
-                format!(" {} model(s) — ★ active ", filtered.len())
+                let count = filtered.len();
+                format!(" {count} models you can use. For others: /login <provider> ")
             };
             let list_widget = List::new(list_items)
                 .block(Block::default().borders(Borders::ALL).title(list_title));
@@ -2757,6 +2790,7 @@ fn run_tui_loop(
         poll_key_check(&mut app, &mut harness_slot);
         changed |= is_checking || app.poll_files() || app.poll_tasks();
         changed |= app.poll_older();
+        changed |= app.update_models(config);
         // A running turn shows how long it takes. Otherwise the screen stays as it is.
         if changed || app.busy && drawn.elapsed() > Duration::from_millis(200) {
             if app.busy {
@@ -2792,7 +2826,8 @@ fn run_tui_loop(
             continue;
         }
 
-        let is_waiting = app.busy || is_checking || app.files.reading.is_some();
+        let is_waiting =
+            app.busy || app.show_model_picker || is_checking || app.files.reading.is_some();
         let wait = if is_waiting { 33 } else { 1000 };
         if input::poll(Duration::from_millis(wait))? {
             changed = true;
@@ -3621,7 +3656,7 @@ fn handle_tui_slash(
         if let Some(said) = crate::session_commands::run(cmd, arg, h, config) {
             app.permission_mode = h.policy.mode;
             app.max_cost_usd = h.config.max_cost_usd;
-            app.catalog = config.all_models();
+            app.catalog = crate::llm::offered::models(config);
             app.chat.push(match said {
                 Ok(said) => ChatEntry::System(said),
                 Err(e) => ChatEntry::Error(format!("{e:#}")),
@@ -3922,6 +3957,7 @@ mod tests {
         assert!(!rendered.contains("Reading a.rs"));
 
         // Open model picker and filter to Gemini
+        app.catalog = HarnessConfig::default().all_models();
         app.show_model_picker = true;
         app.model_filter = "gemini".into();
         let filtered = app.filtered_models();

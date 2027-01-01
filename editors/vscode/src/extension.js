@@ -8,6 +8,7 @@ const { chooseChat } = require("./chats.js");
 const { Connection } = require("./connection.js");
 const { placeIn, readLink, toChoose } = require("./places.js");
 const { findProgram } = require("./program.js");
+const { signIn } = require("./signin.js");
 const { Selected, selectionIn } = require("./selected.js");
 const { Suggestions, linesAround } = require("./suggestions.js");
 
@@ -17,6 +18,8 @@ const COMPARED = "kestrel-change";
 const INSTALL = "https://github.com/kunemi-group/kestrel#install";
 const SUGGESTIONS = "https://github.com/kunemi-group/kestrel/blob/main/editors/vscode/README.md#suggestions";
 const LAST = "lastSession";
+const NO_MODEL = "No model is chosen yet";
+const SIGN_IN = { name: "Sign in", does: "signIn" };
 /** Text of a model comes in many small pieces, which are shown together. */
 const PAUSE_MS = 40;
 
@@ -139,6 +142,9 @@ class ChatView {
         break;
       case "restart":
         await this.restart();
+        break;
+      case "signIn":
+        await this.signIn();
         break;
       case "terminal":
         this.openTerminal();
@@ -284,7 +290,9 @@ class ChatView {
       this.remember();
       this.showEarlier();
     } catch (error) {
-      this.problem = { kind: "error", text: error.message, actions: error.actions ?? this.helpActions() };
+      // What Kestrel says more is for a terminal.
+      const text = error.message.startsWith(NO_MODEL) ? `${NO_MODEL}. Sign in, and Kestrel starts with a good one.` : error.message;
+      this.problem = { kind: "error", text, actions: error.actions ?? this.helpActions() };
     }
     this.showAll();
   }
@@ -312,8 +320,10 @@ class ChatView {
         await chat.load(known.id, known.title);
         // The file of a chat can come with the project, so Kestrel does not take a mode from it that
         // asks less. This is what the user chose here.
-        const isOffered = chat.options.find(({ id }) => id === "mode")?.choices.some(({ value }) => value === known.mode);
-        if (isOffered && known.mode !== chat.mode) await chat.setOption("mode", known.mode);
+        for (const name of ["mode", "model"]) {
+          const isOffered = chat.options.find(({ id }) => id === name)?.choices.some(({ value }) => value === known[name]);
+          if (isOffered && known[name] !== chat[name]) await chat.setOption(name, known[name]);
+        }
         return chat;
       } catch (error) {
         // It can be deleted, or open in another window.
@@ -359,7 +369,7 @@ class ChatView {
 
   helpActions() {
     return [
-      // This is where a model is chosen, and its key is saved.
+      SIGN_IN,
       { name: "Open Kestrel in a terminal", does: "terminal" },
       { name: "Try again", does: "restart" },
     ];
@@ -373,8 +383,8 @@ class ChatView {
   }
 
   remember() {
-    const { id, cwd, title, mode } = this.chat ?? {};
-    if (id) this.context.workspaceState.update(LAST, { id, cwd, title, mode });
+    const { id, cwd, title, mode, model } = this.chat ?? {};
+    if (id) this.context.workspaceState.update(LAST, { id, cwd, title, mode, model });
   }
 
   async restart() {
@@ -441,9 +451,11 @@ class ChatView {
     this.remember();
     // After an error, they would wait for ever.
     if (!chat.isBusy && chat.queue.length) this.stop();
-    if (!this.connection) {
-      const last = chat.items.length - 1;
-      chat.items[last] = { ...chat.items[last], actions: [{ name: "Start it again", does: "restart" }] };
+    const last = chat.items.length - 1;
+    const needsKey = chat.items[last].kind === "error" && chat.items[last].text.includes("kestrel auth login");
+    if (!this.connection || needsKey) {
+      const action = this.connection ? SIGN_IN : { name: "Start it again", does: "restart" };
+      chat.items[last] = { ...chat.items[last], actions: [action] };
       this.changed.add(last);
       this.showSoon();
     }
@@ -565,6 +577,42 @@ class ChatView {
     const line = asItIs ? undefined : link.line;
     const selection = line ? new vscode.Range(line - 1, 0, line - 1, 0) : undefined;
     await vscode.commands.executeCommand("vscode.open", vscode.Uri.file(file), { selection, preview: true });
+  }
+
+  async signIn() {
+    const program = findProgram(settings().get("path", "").trim());
+    if (!program) {
+      // It says what to do.
+      await this.restart();
+      await this.focus();
+      return;
+    }
+    let to;
+    try {
+      to = await signIn(vscode, program);
+    } catch (error) {
+      vscode.window.showErrorMessage(`Not signed in. ${error.message}`);
+      return;
+    }
+    if (!to) return;
+    const isBusy = Boolean(this.chat?.isBusy);
+    // So that it offers the models.
+    if (!isBusy) await this.restart();
+    const provider = to.id === "chatgpt" ? "openai" : to.id;
+    const now = this.chat?.options.find(({ id }) => id === "model")?.value ?? "";
+    // A model that the user chose stays if it is of this provider.
+    const isOther = to.model && (to.isNew || !now.startsWith(`${provider}/`));
+    if (!isBusy && this.chat && isOther) {
+      await this.chat.setOption("model", to.model);
+      this.remember();
+    }
+    const pays = { chatgpt: "OpenAI models run on your ChatGPT account. ", openai: "OpenAI bills this key. " }[to.id] ?? "";
+    const uses = `${isOther ? `Kestrel now uses ${to.model}. ` : ""}${pays}`;
+    const next = isBusy
+      ? "For this chat, choose Restart Kestrel when it is done."
+      : `${uses}You can choose another model below the message box.`;
+    const note = to.usedFirst ? ` Another key is used first: ${to.usedFirst}.` : "";
+    vscode.window.showInformationMessage(`${to.name} is ready. ${next}${note}`);
   }
 
   openTerminal() {
@@ -791,6 +839,7 @@ function activate(context) {
     command("addSelection", () => chat.addSelection()),
     command("addFile", (uri, all) => chat.addFiles(uri, all)),
     command("stop", () => chat.stop()),
+    command("signIn", () => chat.signIn()),
     command("terminal", () => chat.openTerminal()),
     command("restart", async () => {
       if (await chat.mayLeave()) await chat.restart();

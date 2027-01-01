@@ -28,6 +28,9 @@ struct Record {
     base_url: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     key: Option<String>,
+    /// The user has chosen another sign-in to the same provider since.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    is_put_aside: bool,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -139,6 +142,7 @@ pub(crate) fn save_for(account: &str, base_url: &str, key: &str) -> Result<Saved
         provider: account.to_string(),
         base_url: base_url.trim_end_matches('/').to_string(),
         key: (location == Location::File).then(|| key.to_string()),
+        is_put_aside: false,
     };
     let saved = describe(&record, &path);
     let previous = index.keys.insert(entry.clone(), record);
@@ -151,6 +155,31 @@ pub(crate) fn save_for(account: &str, base_url: &str, key: &str) -> Result<Saved
         .unwrap()
         .insert(cache_name(&path, &entry), key.to_string());
     Ok(saved)
+}
+
+/// Keeps a saved key without using it, or uses it again. Returns whether there is one.
+pub(crate) fn put_aside(provider: ProviderKind, base_url: &str, aside: bool) -> Result<bool> {
+    let path = index_path().context("no user config directory on this system")?;
+    let _lock = lock_file(INDEX_LOCK)?;
+    let mut index = read_index(&path)?;
+    let entry = entry_name(needs_account(provider)?, base_url);
+    let Some(record) = index.keys.get_mut(&entry) else {
+        return Ok(false);
+    };
+    if record.is_put_aside != aside {
+        record.is_put_aside = aside;
+        write_index(&path, &index)?;
+    }
+    Ok(true)
+}
+
+pub(crate) fn is_put_aside(provider: ProviderKind, base_url: &str) -> bool {
+    let index = index_path().and_then(|path| read_index(&path).ok());
+    let entry = account(provider).map(|account| entry_name(account, base_url));
+    index
+        .zip(entry)
+        .and_then(|(index, entry)| Some(index.keys.get(&entry)?.is_put_aside))
+        .unwrap_or(false)
 }
 
 /// Removes every key saved for a provider, or only the one for `base_url`.

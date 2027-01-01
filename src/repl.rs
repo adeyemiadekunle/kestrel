@@ -1,7 +1,7 @@
 use crate::agent::{AgentHarness, TerminalEventSink};
 use crate::config::HarnessConfig;
 use crate::llm::capabilities::ModelSpec;
-use crate::llm::{is_key_missing, list_provider_models, live_providers, ClientOptions};
+use crate::llm::{is_key_missing, live_providers, ClientOptions};
 use crate::session::{Said, Session};
 use crate::session_commands::Watch;
 use crate::turn::TurnControl;
@@ -499,28 +499,15 @@ fn handle_slash_command(
                     }
                     for provider in live_providers(prov_arg) {
                         println!("Live models for `{provider}`:");
-                        match list_provider_models(provider, &ClientOptions::default()) {
-                            Ok(models) => {
-                                let mut hidden = 0usize;
-                                for m in models {
-                                    if show_all || m.coding_suitable {
-                                        println!("  {}", m.spec);
-                                    } else {
-                                        hidden += 1;
-                                    }
-                                }
-                                if hidden > 0 {
-                                    println!(
-                                        "  ({hidden} model(s) that do not suit coding hidden; pass --all to show)"
-                                    );
-                                }
-                            }
-                            Err(e) => println!("  [error] {e}"),
-                        }
+                        let opts = ClientOptions::default();
+                        println!(
+                            "{}",
+                            crate::session_commands::live_models(provider, &opts, show_all)
+                        );
                     }
                 }
                 _ => {
-                    for entry in config.all_models() {
+                    for entry in config.available_models() {
                         let label = match &entry.alias {
                             Some(a) => format!("{a} -> {}", entry.spec),
                             None => entry.spec.clone(),

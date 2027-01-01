@@ -89,11 +89,15 @@ exports.run = async () => {
   await until("no mark", () => !view.view.badge?.value);
 
   // It goes on with the same chat after a restart, and a new one is empty.
+  const model = () => view.chat.options.find(({ id }) => id === "model").value;
+  const usual = model();
+  await view.receive({ type: "option", id: "model", value: "small" });
   await vscode.commands.executeCommand("kestrel.restart");
   assert.equal(view.chat.id, chat.id);
   assert.equal(view.chat.items[0].text.startsWith("Change it"), true);
   assert.equal(view.chat.items.filter(({ kind }) => kind === "tool").length, 2);
   assert.equal(view.chat.mode, "accept-edits");
+  assert.match(model(), /small/);
 
   // Going back asks first, and can undo the changes.
   const { showWarningMessage } = vscode.window;
@@ -111,6 +115,7 @@ exports.run = async () => {
   await vscode.commands.executeCommand("kestrel.newChat");
   assert.notEqual(view.chat.id, chat.id);
   assert.equal(view.chat.items.length, 0);
+  assert.equal(model(), usual);
   // Selected code goes with the message by itself, unless it is removed, and comes back with it.
   await vscode.window.showTextDocument(file);
   const select = async () => {

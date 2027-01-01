@@ -432,7 +432,7 @@ for line in sys.stdin:
             ) as client:
                 info = client.info()
                 self.assertEqual(info["model"], "mock://echo")
-                self.assertTrue(len(client.models.list("gemini")) > 0)
+                self.assertTrue(len(client.models.list("gemini", all=True)) > 0)
 
                 # Register bidirectional Python host tool via @client.tool decorator
                 # (including a nested client RPC call back into Kestrel while tool.invoke is in flight!)

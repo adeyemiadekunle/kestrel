@@ -9,9 +9,7 @@ use kestrel::config::{HarnessConfig, ModelProfile, NO_MODEL};
 use kestrel::file_rules::{FileAccess, FileRule};
 use kestrel::llm::capabilities::{compaction_threshold, ModelSpec, ProviderKind};
 use kestrel::llm::types::ContentPart;
-use kestrel::llm::{
-    is_key_missing, list_provider_models, live_providers, ClientOptions, LlmClient,
-};
+use kestrel::llm::{is_key_missing, live_providers, ClientOptions, LlmClient};
 use kestrel::mcp::McpServerConfig;
 use kestrel::memory::{MemoryScope, MemoryStore};
 use kestrel::policy::{ApprovalHandler, PermissionMode, WorkspacePolicy};
@@ -127,18 +125,20 @@ fn main() -> Result<()> {
             oauth,
             device_code,
             no_browser,
+            default,
         }) => {
             if cli.api_key.is_some() {
                 anyhow::bail!("don't pass the key as an argument, where other programs can see it; type it at the prompt or pipe it in");
             }
-            return kestrel::auth::login_with_options(
+            let signed_in = kestrel::auth::sign_in(
                 provider,
                 cli.base_url.as_deref(),
                 *no_verify,
                 *oauth,
                 *device_code,
                 *no_browser,
-            );
+            )?;
+            return choose_model_after(&cli, &workspace, signed_in, *default);
         }
         Some(Commands::Logout { provider }) => {
             return kestrel::auth::logout(provider, cli.base_url.as_deref());
@@ -155,15 +155,27 @@ fn main() -> Result<()> {
                     oauth,
                     device_code,
                     no_browser,
-                } => kestrel::auth::login_with_options(
-                    provider,
-                    base_url,
-                    *no_verify,
-                    *oauth,
-                    *device_code,
-                    *no_browser,
-                ),
-                AuthAction::List => {
+                    default,
+                } => {
+                    let signed_in = kestrel::auth::sign_in(
+                        provider,
+                        base_url,
+                        *no_verify,
+                        *oauth,
+                        *device_code,
+                        *no_browser,
+                    )?;
+                    choose_model_after(&cli, &workspace, signed_in, *default)
+                }
+                AuthAction::Use { provider } => {
+                    let signed_in = kestrel::auth::use_saved(provider, base_url)?;
+                    choose_model_after(&cli, &workspace, Some(signed_in), true)
+                }
+                AuthAction::List { json: true } => {
+                    println!("{}", kestrel::auth::sign_ins());
+                    Ok(())
+                }
+                AuthAction::List { json: false } => {
                     kestrel::auth::print_sources();
                     Ok(())
                 }
@@ -1049,39 +1061,7 @@ fn cmd_models(
             if provider == ProviderKind::Azure {
                 println!("  (These can be deployed. If you gave a deployment another name, write azure/<model>@<deployment>.)");
             }
-            match list_provider_models(provider, &opts) {
-                Ok(models) if models.is_empty() => {
-                    println!("  (0 models returned)");
-                }
-                Ok(models) => {
-                    let total = models.len();
-                    let filtered: Vec<_> = if show_all {
-                        models
-                    } else {
-                        models.into_iter().filter(|m| m.coding_suitable).collect()
-                    };
-                    let hidden = total.saturating_sub(filtered.len());
-                    for m in filtered {
-                        let ctx = m
-                            .context_window
-                            .map(|c| format!(" ctx={c}"))
-                            .unwrap_or_default();
-                        let name = m
-                            .display_name
-                            .map(|d| format!(" ({d})"))
-                            .unwrap_or_default();
-                        println!("  {:<52}{}{}", m.spec, ctx, name);
-                    }
-                    if hidden > 0 {
-                        println!(
-                            "  ({hidden} model(s) that do not suit coding hidden, such as speech and image models; pass --all to list them)"
-                        );
-                    }
-                }
-                Err(e) => {
-                    println!("  [error] {e}");
-                }
-            }
+            println!("{}", kestrel::live_models(provider, &opts, show_all));
             println!();
         }
         return;
@@ -1119,18 +1099,29 @@ fn cmd_models(
     }
 
     let filter_kind = provider_filter.and_then(ProviderKind::from_prefix);
-    println!("Supported Model Catalog (add custom models with `kestrel models add <alias> --spec <provider/model>`):\n");
+    let models = match show_all {
+        true => config.all_models(),
+        false => config.available_models(),
+    };
+    let models = models.into_iter();
+    let models = models.filter(|m| filter_kind.is_none_or(|kind| m.provider == kind));
+    let models: Vec<_> = models.collect();
+    if models.is_empty() {
+        println!("There is no model that you can use. Sign in with `kestrel login <provider>`, or see what Kestrel knows with `kestrel models --all`.");
+        return;
+    }
+    match show_all {
+        true => println!("Models that Kestrel knows:\n"),
+        false => println!(
+            "Models that you can use. For others, sign in with `kestrel login <provider>`:\n"
+        ),
+    }
     println!(
         "{:<46} {:<18} {:>9}  NOTES",
         "MODEL SPEC / ALIAS", "FAMILY", "CONTEXT"
     );
     println!("{}", "-".repeat(108));
-    for item in config.all_models() {
-        if let Some(fk) = filter_kind {
-            if item.provider != fk {
-                continue;
-            }
-        }
+    for item in models {
         let label = match &item.alias {
             Some(a) => format!("{a} -> {}", item.spec),
             None => item.spec.clone(),
@@ -2023,7 +2014,7 @@ fn complete_if_asked() -> bool {
         let config = HarnessConfig::load(None, &workspace).unwrap_or_default();
         match which {
             Names::Models => {
-                let models = config.all_models().into_iter();
+                let models = kestrel::llm::offered_now(&config).into_iter();
                 let named = models.map(|model| (model.alias.unwrap_or(model.spec), model.notes));
                 named.collect()
             }
@@ -2040,6 +2031,34 @@ fn complete_if_asked() -> bool {
     use std::io::Write;
     let _ = std::io::stdout().write_all(answer.as_bytes());
     true
+}
+
+/// After the first sign-in, Kestrel can be used without choosing a model. After others, only if the
+/// user asked for it and uses another provider until now.
+fn choose_model_after(
+    cli: &Cli,
+    workspace: &Path,
+    signed_in: Option<kestrel::auth::SignedIn>,
+    is_asked: bool,
+) -> Result<()> {
+    let Some(signed_in) = signed_in.filter(|_| cli.base_url.is_none()) else {
+        return Ok(());
+    };
+    let config = HarnessConfig::load(cli.config.as_deref(), workspace)?;
+    let now = &config.default_model;
+    let is_used = || {
+        let (spec, _) = config.resolve_model_and_options(now, None, None, None);
+        let provider = ModelSpec::parse(&spec).provider;
+        // What ChatGPT offers is not what a key gets.
+        !signed_in.with_chatgpt && kestrel::credentials::same_provider(provider, signed_in.provider)
+    };
+    if now == NO_MODEL || (is_asked && !is_used()) {
+        let path = HarnessConfig::default_user_config_path(workspace, false);
+        kestrel::auth::use_first_model(&path, &signed_in)?;
+    } else if is_asked {
+        println!("Still using {now}.");
+    }
+    Ok(())
 }
 
 fn load_config(cli: &Cli, workspace: &Path) -> Result<HarnessConfig> {

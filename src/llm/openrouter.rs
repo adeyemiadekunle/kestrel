@@ -30,6 +30,13 @@ fn has(list: Option<&Value>, name: &str) -> bool {
         .is_some_and(|l| l.iter().any(|x| x.as_str() == Some(name)))
 }
 
+/// Whether a model answers with text alone, and not with sounds or pictures.
+pub(crate) fn writes_text(id: &str, item: &Value) -> bool {
+    let gives = item.pointer("/architecture/output_modalities");
+    // Its own entries choose among all models, by what is asked.
+    id.starts_with("openrouter/") || !["audio", "image", "video"].iter().any(|k| has(gives, k))
+}
+
 /// Reads one entry of the model list. `None` if it leaves out what is needed.
 pub(crate) fn model_facts(item: &Value) -> Option<ModelFacts> {
     let number = |v: Option<&Value>| v.and_then(Value::as_u64).filter(|n| *n > 0);
@@ -189,6 +196,17 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn models_that_give_sounds_or_pictures_do_not_write_text() {
+        let gives =
+            |kinds: &[&str]| serde_json::json!({ "architecture": { "output_modalities": kinds } });
+        assert!(writes_text("a/b", &gives(&["text"])));
+        assert!(writes_text("a/b", &serde_json::json!({})));
+        assert!(!writes_text("a/b", &gives(&["text", "audio"])));
+        assert!(!writes_text("a/b", &gives(&["image", "text"])));
+        assert!(writes_text("openrouter/auto", &gives(&["text", "image"])));
+    }
 
     struct Server {
         body: Option<String>,
