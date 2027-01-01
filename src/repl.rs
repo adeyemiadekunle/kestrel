@@ -19,7 +19,7 @@ pub fn run_repl(
     say_out!(
         "\x1b[1mkestrel\x1b[0m | model: \x1b[36m{}\x1b[0m | mode: \x1b[33m{}\x1b[0m | workspace: {}",
         harness.client.spec.canonical_id(),
-        harness.policy.mode.as_str(),
+        harness.policy.mode.label(),
         harness.policy.workspace_root.display()
     );
     println!("Type a coding prompt or `/help` for commands. `/quit` to exit.\n");

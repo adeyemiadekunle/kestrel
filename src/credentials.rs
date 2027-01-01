@@ -572,6 +572,8 @@ mod os_store {
     pub const NAME: &str = "macOS Keychain";
     const NOT_FOUND: i32 = -25300;
     const INTERACTION_NOT_ALLOWED: i32 = -25308;
+    /// Also for a key that another version of the program saved, when macOS may not ask.
+    const AUTH_FAILED: i32 = -25293;
 
     /// macOS may ask for permission in a window, for example after an upgrade. With nobody there
     /// to answer it, that would hang, so fail instead.
@@ -582,8 +584,8 @@ mod os_store {
         SecKeychain::disable_user_interaction().ok()
     }
 
-    fn explain(e: Error) -> anyhow::Error {
-        if e.code() == INTERACTION_NOT_ALLOWED {
+    pub(super) fn explain(e: Error) -> anyhow::Error {
+        if matches!(e.code(), INTERACTION_NOT_ALLOWED | AUTH_FAILED) {
             anyhow::anyhow!(
                 "macOS wants your permission first; run kestrel once in a terminal and choose Always Allow"
             )
@@ -889,6 +891,17 @@ mod tests {
         secret_tool::delete(tool, "openai@x").unwrap();
         let args = std::fs::read_to_string(dir.path().join("args")).unwrap();
         assert!(!args.contains("sk-secret-1"), "{args}");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_keychain_that_wants_permission_is_not_called_a_wrong_password() {
+        // The second one comes for a key that another version of the program saved.
+        for code in [-25308, -25293] {
+            let error = security_framework::base::Error::from_code(code);
+            let said = os_store::explain(error).to_string();
+            assert!(said.contains("choose Always Allow"), "{code}: {said}");
+        }
     }
 
     /// Uses the real login Keychain under a throwaway name: `cargo test -- --ignored keychain`.

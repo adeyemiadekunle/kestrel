@@ -414,7 +414,7 @@ fn going_on_later_keeps_a_stricter_mode_and_stays_out_of_git() {
     };
     run(&["--mode", "read-only", "run", "Hi"]);
     let said = run(&["--continue", "run", "Go on"]);
-    assert!(said.contains("Using read-only mode, as before"), "{said}");
+    assert!(said.contains("Using Read only mode, as before"), "{said}");
     let said = run(&["--continue", "--mode", "workspace-write", "run", "Go on"]);
     assert!(!said.contains("Using read-only"), "{said}");
     let said = run(&["--continue", "run", "Go on"]);

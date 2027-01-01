@@ -93,6 +93,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The Java example for `kestrel-wasi`** compiles again with Chicory 1.5.
 - **A question and a request in one message**, such as “Why does this fail? Fix it.”: Kestrel makes the change right away. Before, it held the first one back to make sure that you want it, and some models took it for done. Where it still does so, it says more clearly that nothing has changed yet.
 - **VS Code**: the word “null” no longer stands beside each “Worked”. The time there includes the time in which the model was thinking, and not the time in which Kestrel waited for you. A change that failed or was denied no longer counts as a changed file.
+- **Edits in the terminal** are shown as “Edited” only once they are made. That was there while Kestrel still asked, and stayed when you denied the edit.
+- **The names of the modes** in the terminal are the same everywhere: Manual, Accept edits and Auto. Some messages still said `interactive` and `workspace-write`.
+- **Saved keys after an update on a Mac**: if macOS wants your permission first, Kestrel says so, and what to do. It said that your password is not correct.
 
 ## [0.13.0] - 2026-12-29
 
