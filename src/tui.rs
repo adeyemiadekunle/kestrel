@@ -3596,7 +3596,7 @@ fn focus_of(line: &str) -> Option<&str> {
 fn compact(harness: &mut AgentHarness, focus: &str) -> Result<String> {
     let result = harness.compact(Some(focus));
     match result {
-        _ if harness.was_stopped => Ok("[Stopped by the user.]".into()),
+        _ if harness.was_stopped => Ok(crate::session::STOPPED.into()),
         Ok(sizes) => Ok(crate::session_commands::compacted(sizes)),
         Err(e) => Err(e),
     }

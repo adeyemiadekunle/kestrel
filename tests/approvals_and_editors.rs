@@ -1103,6 +1103,43 @@ fn an_earlier_session_shows_its_steps_again() {
 }
 
 #[test]
+fn an_earlier_session_leaves_out_what_only_the_model_was_told() {
+    let dir = TempDir::new().unwrap();
+    let write = |path: &str| call("write_file", json!({ "path": path, "content": "new" }));
+    let mut editor = Editor::new(move |n, _| match n {
+        // The first one waits, as the message has a question in it.
+        1 | 2 => write("a.txt"),
+        3 => Message::assistant_text("Done."),
+        _ => write("b.txt"),
+    });
+    let session = editor.open(dir.path());
+    let turn = editor.prompt(&session, "Can you add a.txt?");
+    let question = editor.until(is_question).pop().unwrap();
+    editor.choose(&question, "once");
+    let seen = editor.until(|m| m["id"] == turn);
+    assert!(dir.path().join("a.txt").exists(), "{seen:#?}");
+    editor.prompt(&session, "Add b.txt");
+    editor.until(is_question);
+    let cancel = json!({ "sessionId": session });
+    editor.send(json!({ "jsonrpc": "2.0", "method": "session/cancel", "params": cancel }));
+    editor.until(|m| m["result"]["stopReason"] == "cancelled");
+
+    editor.reply("session/close", json!({ "sessionId": session }));
+    let place = json!({ "sessionId": session, "cwd": dir.path(), "mcpServers": [] });
+    let (seen, _) = editor.reply("session/load", place);
+    let steps = updates(&seen, "tool_call").into_iter();
+    let steps: Vec<_> = steps
+        .map(|step| (step["title"].as_str().unwrap(), step["status"].as_str()))
+        .collect();
+    let (done, failed) = (Some("completed"), Some("failed"));
+    assert_eq!(steps, [("Edited a.txt", done), ("Editing b.txt", failed)]);
+    let answers = updates(&seen, "agent_message_chunk");
+    assert_eq!(said(&seen, "agent_message_chunk"), "Done.\n\n_(Stopped.)_");
+    let is_stopped = |u: &&&Value| u["_meta"]["kestrel"]["isStopped"] == true;
+    assert_eq!(answers.iter().filter(is_stopped).count(), 1);
+}
+
+#[test]
 fn files_and_images_of_the_editor_reach_the_model() {
     let dir = TempDir::new().unwrap();
     let root = dir.path().canonicalize().unwrap();

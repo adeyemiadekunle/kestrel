@@ -158,6 +158,16 @@ fn a_question_holds_the_first_edit_back_once() {
             true,
         ),
         (
+            "Why is a.txt old? Update it.",
+            vec![edit(), Say("Done")],
+            true,
+        ),
+        (
+            "Why add a.txt? Change nothing.",
+            vec![edit(), Say("So")],
+            false,
+        ),
+        (
             "Update a.txt from x.com/?q=1",
             vec![edit(), Say("Done")],
             true,
@@ -170,8 +180,11 @@ fn a_question_holds_the_first_edit_back_once() {
         h.run_prompt(prompt, Vec::new(), &sink).unwrap();
         assert_eq!(provider.count(), requests, "{prompt}");
         assert_eq!(dir.path().join("a.txt").exists(), edited, "{prompt}");
-        let held = provider.last_message(1).contains("not run yet");
-        assert_eq!(held, prompt.ends_with('?'), "{prompt}");
+        let held = provider
+            .last_message(1)
+            .contains("not run yet, so nothing has changed");
+        let waits = prompt.ends_with('?') || prompt.ends_with("nothing.");
+        assert_eq!(held, waits, "{prompt}");
     }
 }
 

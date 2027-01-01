@@ -31,6 +31,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Earlier chats show their steps again in editors (VS Code, Zed, JetBrains)**: what Kestrel did and changed, and not only what was said. In VS Code, **Undo** is there only if the last turn can still be undone.
 - **Words for steps in editors**: one that is over says “Edited a.txt” and no longer “Editing a.txt”.
 - **Questions in VS Code** are one quiet list with a line below it for your own words, like in the desktop app. The message field is a single line meanwhile. While Kestrel asks for your approval, a number marks a row and Enter confirms it, so that a message that begins with a number allows nothing.
+- **Selected code in VS Code**: its file and lines now show in the message box by themselves, and the code goes with your next message, unless you remove it there. Code of files that hold keys, such as `.env`, or that are not in the project only goes if you add it yourself.
+- **Copy and go back in VS Code**: both are below each of your messages. Going back takes the message into the field again, to change it, and can undo what Kestrel did to files since then. The chat as it was stays as a copy.
 - **Menus in VS Code**: a long list of models has a field to search in, companies have their usual names, and the levels of thinking are written like the modes. The list of files to add leaves out what Kestrel keeps for itself, and hidden files come last.
 
 ### Security
@@ -82,6 +84,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`stop_sequences` reach Ollama** when set through the Rust API.
 - **`kestrel-wasi` goes on after a line that is not valid text** and answers with a parse error, instead of ending.
 - **The Java example for `kestrel-wasi`** compiles again with Chicory 1.5.
+- **A question and a request in one message**, such as “Why does this fail? Fix it.”: Kestrel makes the change right away. Before, it held the first one back to make sure that you want it, and some models took it for done. Where it still does so, it says more clearly that nothing has changed yet.
 - **VS Code**: the word “null” no longer stands beside each “Worked”. The time there includes the time in which the model was thinking, and not the time in which Kestrel waited for you. A change that failed or was denied no longer counts as a changed file.
 
 ## [0.13.0] - 2026-12-29

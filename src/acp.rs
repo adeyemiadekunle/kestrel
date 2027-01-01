@@ -12,7 +12,7 @@ use crate::paths::PathExt;
 use crate::policy::{
     ApprovalDecision, ApprovalHandler, ChannelApprovalHandler, PermissionMode, Question,
 };
-use crate::session::{Earlier, PlanStep, Said, Session};
+use crate::session::{Earlier, PlanStep, Said, Session, STOPPED};
 use crate::session_commands::Usage;
 use crate::status;
 use crate::tools::ask_tool::ASK_USER;
@@ -338,6 +338,43 @@ impl Server {
                 let root = &self.session(params)?.view.root;
                 Ok(json!({ "messages": Session::written_before(root, "") }))
             }
+            // The messages that `_kestrel/rewind` can go back to, the last one first.
+            "_kestrel/own_messages" => {
+                let session = self.session(params)?;
+                let slot = session.harness.lock().unwrap();
+                let harness = slot.as_ref().ok_or_else(busy)?;
+                let messages = harness.session.earlier_messages().into_iter();
+                let messages: Vec<_> = messages.map(|m| json!({ "text": m.text })).collect();
+                Ok(json!({ "messages": messages }))
+            }
+            // The editor shows the conversation, so unlike with the command, nothing is said in it.
+            "_kestrel/rewind" => {
+                let session = self.session(params)?;
+                let mut slot = session.harness.lock().unwrap();
+                let harness = slot.as_mut().ok_or_else(busy)?;
+                let number = params["number"].as_u64().unwrap_or_default() as usize;
+                let earlier = harness.session.earlier_messages();
+                let message = number.checked_sub(1).and_then(|n| earlier.get(n));
+                // The list of the editor could be an old one.
+                if message.is_none_or(|m| Some(m.text.as_str()) != params["text"].as_str()) {
+                    return Err((INVALID_PARAMS, "this message is not there any more".into()));
+                }
+                let keep_files = params["keepFiles"] == true;
+                let rewound = harness
+                    .rewind(number, keep_files)
+                    .map_err(|e| (INTERNAL, format!("{e:#}")))?;
+                let root = &harness.policy.canonical_root;
+                let name = |path: &PathBuf| path.strip_prefix(root).unwrap_or(path).slashed();
+                let restored: Vec<String> = rewound.restored.iter().map(name).collect();
+                let changed = harness.checkpoints.turns_with_changes();
+                session.view.show_usage(&harness.usage());
+                Ok(json!({
+                    "images": rewound.images,
+                    "restored": restored,
+                    "notes": rewound.notes,
+                    "canUndo": changed.contains(&harness.session.last_turn()),
+                }))
+            }
             "_kestrel/steer" => {
                 let session = self.session(params)?;
                 let message = params
@@ -472,7 +509,21 @@ impl Server {
             for part in harness.session.earlier_parts() {
                 let (kind, text) = match &part {
                     Earlier::Said(Said::User(text)) => ("user_message_chunk", text.as_str()),
-                    Earlier::Said(Said::Assistant(text)) => ("agent_message_chunk", text.as_str()),
+                    Earlier::Said(Said::Assistant(text)) => {
+                        // That it was stopped is not a part of the answer.
+                        let said = text.strip_suffix(STOPPED);
+                        self.wire
+                            .say(&id, "agent_message_chunk", said.unwrap_or(text).trim_end());
+                        if said.is_some() {
+                            let update = json!({
+                                "sessionUpdate": "agent_message_chunk",
+                                "content": { "type": "text", "text": "\n\n_(Stopped.)_" },
+                                "_meta": { "kestrel": { "isStopped": true } },
+                            });
+                            self.wire.update(&id, update);
+                        }
+                        continue;
+                    }
                     Earlier::Said(Said::Summarized) => {
                         ("agent_message_chunk", "_(Earlier parts were summarized.)_")
                     }

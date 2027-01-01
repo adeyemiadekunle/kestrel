@@ -5,11 +5,12 @@
 - Ask about the project, or say what to change. Kestrel reads and edits files, and runs commands.
 - See each change in the chat, and choose **Compare** to see it in VS Code.
 - Allow or deny what needs your approval, in the message box. Questions of the model are there too, and with Kestrel 0.11.0 or newer you can answer them in your own words.
-- Select code and choose **Add the Selection to the Chat** from its menu to ask about it. You can add files and paste images too.
+- Select code in the project to ask about it. Its file and lines show in the message box, and the code goes with your next message, unless you remove it there. To add more than one part, choose **Add the Selection to the Chat** from the menu of each. You can add files and paste images too.
 - A chat begins in **Manual**, where Kestrel asks before it changes a file or runs a command. Choose **Accept edits** or **Auto** in the message box to let it do more, or set `default_mode` in [the settings of Kestrel](https://github.com/kunemi-group/kestrel#settings) for all chats. This needs Kestrel 0.14.0.
 - Choose the model below the message box, and go on with earlier chats. You can also rename, archive and delete them in the list.
 - See below the message how much of the context is left, before Kestrel replaces older messages with a summary. Choose it to see what fills the context, and to make room now. This needs Kestrel 0.11.0 or newer.
 - Work in all folders of the window in one chat, and see when a background command has ended. This needs Kestrel 0.11.0 or newer.
+- Below each of your messages, copy it or go back to before it, to change it and send it again. Kestrel can undo its changes to files since then.
 - Type `/` for commands, such as `/undo` and `/review`.
 - Let it suggest code while you type, if you want that.
 

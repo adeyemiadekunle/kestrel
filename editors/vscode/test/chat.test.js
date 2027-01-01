@@ -7,6 +7,7 @@ const http = require("node:http");
 const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
+const { numberOf } = require("../src/back.js");
 const { changedLines } = require("../src/changes.js");
 const { Chat } = require("../src/chat.js");
 const { chooseChat } = require("../src/chats.js");
@@ -14,6 +15,7 @@ const { Connection } = require("../src/connection.js");
 const { placeIn, placeOf, readLink, toChoose } = require("../src/places.js");
 const { findProgram } = require("../src/program.js");
 const { readQuestion } = require("../src/questions.js");
+const { Selected } = require("../src/selected.js");
 const { Suggestions, linesAround } = require("../src/suggestions.js");
 
 const kestrel = () => {
@@ -133,6 +135,84 @@ test("a chat shows what is said and done, and goes on later", async (t) => {
   const undone = new Chat(connection, cwd);
   await undone.load(chat.id);
   assert.equal(undone.canUndo, false);
+});
+
+test("an earlier chat shows neither a change that waited nor Kestrel's own words", async (t) => {
+  const write = call("write_file", { path: "a.txt", content: "one\n" });
+  const { chat, cwd, connection } = await chatWith(t, (_, n) => {
+    // The first one waits, as the message has a question in it.
+    if (n < 2) return write;
+    if (n === 2) return { content: "Done." };
+    setTimeout(() => chat.stop());
+    return new Promise(() => {});
+  });
+  await chat.start();
+  await chat.send("Can you add a.txt?");
+  await chat.send("Tell me a story");
+  const shown = ({ items }) => items.map(({ kind, title, text }) => [kind, title ?? text]);
+  const expected = [
+    ["user", "Can you add a.txt?"],
+    ["tool", "Edited a.txt"],
+    ["agent", "Done."],
+    ["user", "Tell me a story"],
+    ["note", "Stopped"],
+  ];
+  assert.deepEqual(shown(chat), expected);
+  chat.close();
+  const again = new Chat(connection, cwd);
+  await again.load(chat.id, chat.title);
+  assert.deepEqual(shown(again), expected);
+});
+
+test("a chat goes back to before a message, with or without the files", async (t) => {
+  const { chat, cwd, connection, asked } = await chatWith(t, (_, n) => {
+    if (n === 1) return call("write_file", { path: "a.txt", content: "one\n" });
+    if (n === 4) return call("write_file", { path: "a.txt", content: "two\n" });
+    return { content: "Fine." };
+  });
+  const text = () => fs.readFileSync(path.join(cwd, "a.txt"), "utf8");
+  const kinds = ({ items }) => items.map(({ kind }) => kind);
+  await chat.start();
+  await chat.send("Hello");
+  const attached = [{ path: path.join(cwd, "b.txt"), lines: "1-2", text: "the selection" }];
+  await chat.send("Write it", attached);
+  await chat.send("Hello");
+  await chat.send("Write it again");
+  assert.equal(text(), "two\n");
+
+  const last = await chat.findMessage(chat.items.findLastIndex(({ kind }) => kind === "user"));
+  assert.deepEqual(await chat.goBack(last, true), { text: "Write it again", attached: [] });
+  assert.equal(text(), "two\n");
+  assert.deepEqual(kinds(chat), ["user", "agent", "user", "tool", "agent", "user", "agent"]);
+
+  // What was attached comes back too.
+  assert.deepEqual(await chat.goBack(await chat.findMessage(2), false), { text: "Write it", attached });
+  assert.equal(fs.existsSync(path.join(cwd, "a.txt")), false);
+  assert.deepEqual(kinds(chat), ["user", "agent", "note"]);
+  assert.match(chat.items[2].text, /a\.txt/);
+  assert.equal(chat.canUndo, false);
+  await chat.send("Go on");
+  const said = JSON.stringify(asked.at(-1).messages);
+  assert.ok(!said.includes("Write it") && said.includes("Hello"), said);
+
+  // The same in a saved chat, which does not know what was attached.
+  chat.close();
+  const again = new Chat(connection, cwd);
+  await again.load(chat.id, chat.title);
+  assert.deepEqual(await again.goBack(await again.findMessage(0), false), { text: "Hello", attached: [] });
+  assert.deepEqual(again.items, []);
+  await assert.rejects(again.goBack({ at: 0, number: 1, text: "Hello" }, false), /not there any more/);
+});
+
+test("a message to go back to is certain, or none", () => {
+  const user = (text, attached) => ({ kind: "user", text, attached });
+  const items = [user("a"), { kind: "agent", text: "b" }, user("/undo"), user("b", [{}]), user("a")];
+  const known = (...texts) => texts.reverse().map((text) => ({ text }));
+  const number = (at, messages) => numberOf(items, items[at], messages);
+  assert.deepEqual([0, 2, 3, 4].map((at) => number(at, known("a", "b\n\nSee c", "a"))), [3, undefined, 2, 1]);
+  // Kestrel knows one of the two only, and not which.
+  assert.deepEqual([0, 4].map((at) => number(at, known("a"))), [undefined, undefined]);
+  assert.equal(number(0, known("something else")), undefined);
 });
 
 test("a chat begins in Manual, unless the user chose another mode", async (t) => {
@@ -815,4 +895,32 @@ test("reusable VS Code Select helpers group provider models and navigate by key"
   assert.equal(moveByKey(labels, 0, "End"), 2);
   assert.equal(moveByKey(labels, 0, "r"), 2);
   assert.equal(moveByKey(labels, 0, "z"), null);
+});
+
+test("selected code goes with one message, unless it holds keys or is not of the project", () => {
+  const selected = new Selected();
+  const editor = (fsPath, text = "one\ntwo", end = { line: 2, character: 3 }, scheme = "file") => ({
+    document: { uri: { scheme, fsPath }, getText: () => text },
+    selection: { isEmpty: !text, start: { line: 1, character: 0 }, end },
+  });
+  const isOurs = (file) => file.startsWith("/p/");
+  const now = (one, attached = []) => selected.now(one, attached, isOurs);
+  const code = { path: "/p/a.js", lines: "2-3", text: "one\ntwo" };
+  assert.deepEqual(now(editor("/p/a.js")), code);
+  assert.equal(now(editor("/p/a.js", "one\n", { line: 2, character: 0 })).lines, "2");
+  assert.equal(now(editor("/p/a.js"), [code]), undefined);
+  assert.equal(now(editor("/p/.env.example")).lines, "2-3");
+  for (const file of ["/p/.env", "/p/.env.local", "/p/prod.env", "/p/.envrc", "/else/a.js"]) {
+    assert.equal(now(editor(file)), undefined, file);
+  }
+  for (const text of ["", " \n", "x".repeat(50_001)]) assert.equal(now(editor("/p/a.js", text)), undefined);
+  assert.equal(now(editor("/p/a.js", "one", undefined, "output")), undefined);
+  assert.equal(now(undefined), undefined);
+
+  // It is sent or removed, and stays in the editor. Then the user selects again.
+  selected.finish(code);
+  assert.equal(now(editor("/p/a.js")), undefined);
+  assert.equal(now(editor("/p/b.js")).path, "/p/b.js");
+  selected.renew("/p/a.js");
+  assert.deepEqual(now(editor("/p/a.js")), code);
 });

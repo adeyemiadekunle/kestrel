@@ -118,13 +118,24 @@ function renderLog() {
 
     if (turn.user) {
       const { item, number } = turn.user;
-      add(`item-${number}`, [item], () => {
+      add(`item-${number}`, [item, state.isBusy], () => {
         const files = (item.attached ?? []).map(({ name }) => make("span", { class: "chip" }, name));
+        const goBack = () => send("goBack", { number });
         return make(
           "div",
-          { class: "item user" },
-          make("div", { class: "text" }, item.text),
-          files.length > 0 && make("div", { class: "chips" }, ...files),
+          { class: "item said" },
+          make(
+            "div",
+            { class: "user" },
+            make("div", { class: "text" }, item.text),
+            files.length > 0 && make("div", { class: "chips" }, ...files),
+          ),
+          make(
+            "div",
+            { class: "said-actions" },
+            item.text.trim() && copyButton("Copy message", item.text),
+            !state.isBusy && iconButton("undo", "Go back to before this message", goBack, "footer-btn"),
+          ),
         );
       });
     }
@@ -446,31 +457,23 @@ function renderChangesCard(turn) {
   );
 }
 
-function renderTurnFooter(turn, isLastTurn) {
+function copyButton(title, text) {
   let timer;
-  const copyBtn = turn.replyText.trim()
-    ? make(
-        "button",
-        {
-          type: "button",
-          class: "icon footer-btn",
-          title: "Copy reply",
-          "aria-label": "Copy reply",
-          onclick: (event) => {
-            const btn = event.currentTarget;
-            navigator.clipboard?.writeText(turn.replyText);
-            btn.replaceChildren(icon("completed"));
-            btn.classList.add("copied");
-            clearTimeout(timer);
-            timer = setTimeout(() => {
-              btn.replaceChildren(icon("copy"));
-              btn.classList.remove("copied");
-            }, 1400);
-          },
-        },
-        icon("copy"),
-      )
-    : undefined;
+  const copy = ({ currentTarget }) => {
+    navigator.clipboard?.writeText(text);
+    currentTarget.replaceChildren(icon("completed"));
+    currentTarget.classList.add("copied");
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      currentTarget.replaceChildren(icon("copy"));
+      currentTarget.classList.remove("copied");
+    }, 1400);
+  };
+  return iconButton("copy", title, copy, "footer-btn");
+}
+
+function renderTurnFooter(turn, isLastTurn) {
+  const copyBtn = turn.replyText.trim() ? copyButton("Copy reply", turn.replyText) : undefined;
   const undoBtn = isLastTurn && turn.changes.length > 0 && !state.isBusy && state.canUndo !== false
     ? make(
         "button",
@@ -788,16 +791,13 @@ function showState() {
   }
   renderBackgrounds();
   renderQueue();
-  attached.replaceChildren(
-    ...state.attached.map((name, number) =>
-      make(
-        "span",
-        { class: "chip" },
-        name,
-        iconButton("remove", `Remove ${name}`, () => send("detach", { number })),
-      ),
-    ),
-  );
+  const chip = (name, title, remove) =>
+    make("span", { class: "chip", title }, name, iconButton("remove", `Remove ${name}`, remove));
+  attached.replaceChildren(...state.attached.map((name, number) => chip(name, "", () => send("detach", { number }))));
+  if (state.selected) {
+    const title = "The selected code goes with your next message";
+    attached.append(chip(state.selected, title, () => send("detachSelection")));
+  }
   const isMode = ({ id }) => id === "mode";
   at("mode").replaceChildren(...state.options.filter(isMode).map(option));
   options.replaceChildren(...state.options.filter((one) => !isMode(one)).map(option));
