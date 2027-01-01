@@ -2491,6 +2491,9 @@ impl AgentHarness {
         progress: &mut Progress,
         signal: &StopSignal,
     ) -> Result<String> {
+        if self.depth == 0 {
+            crate::credentials::ask_again();
+        }
         self.find_missing_key();
         // What a subagent changes is a part of the turn that started it.
         let mut turn = None;
