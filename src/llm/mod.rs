@@ -294,12 +294,13 @@ impl LlmClient {
             }
             ProviderKind::Gemini => Arc::new(GeminiProvider::new(base_url, api_key, transport)),
             ProviderKind::Ollama => Arc::new(OllamaProvider::new(base_url, transport)),
-            // OpenAI offers tool calls for several GPT-6 models only through its Responses API,
-            // and ChatGPT subscription OAuth routes through the ChatGPT Codex Responses backend.
+            // With tools, OpenAI's thinking models take a thinking level only in its Responses API, and
+            // some refuse every request in the older one. ChatGPT subscription OAuth routes through
+            // the ChatGPT Codex Responses backend.
             ProviderKind::OpenAi
                 if chatgpt_codex_backend
                     || (base_url.starts_with("https://api.openai.com/")
-                        && spec.model.to_ascii_lowercase().starts_with("gpt-6")) =>
+                        && ModelCapabilities::infer(&spec).is_reasoning_model) =>
             {
                 let mut openai = OpenAiResponsesProvider::new(base_url, api_key, transport);
                 openai.on_chatgpt = chatgpt_codex_backend;
