@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - **Known websites**: with `web = true`, Kestrel reads well-known websites about programming without asking, such as docs.rs, GitHub, npm, PyPI and MDN. It still asks about all others, about addresses with a `?`, and before the browser opens one. `known_websites = false` turns this off.
 - **Three more skills**: `frontend-design` for pages that do not look generic, `simplify-code` to clean up recent changes without changing what they do, and `project-instructions` to check and improve `AGENTS.md`. A skill of yours with the same name replaces one.
+- **Skills of others**: `kestrel skill install <source>` adds skills from a folder, `owner/repo` on GitHub or another Git address, and `kestrel skill remove` deletes one. Skills made for Claude Code work too.
 - **GitLab**: Kestrel opens merge requests with GitLab's program `glab`, and `/review` and `/ci` work there too. `glab` gets `GITLAB_TOKEN` when you allow it to use the network, as `gh` does with its own. A sign-in with `glab auth login` is renewed before it runs out, which the sandbox prevented.
 
 ### Changed

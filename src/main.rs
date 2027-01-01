@@ -1709,6 +1709,73 @@ fn cmd_skill(
             let created = kestrel::skills::SkillManager::scaffold_skill(&base, name, description)?;
             println!("Created skill `{name}` at {}", created.display());
         }
+        Some(SkillAction::Install {
+            source,
+            names,
+            all: wants_all,
+            global,
+            replace,
+        }) => {
+            let found = kestrel::skills_install::look(source)?;
+            for problem in &found.problems {
+                eprintln!("note: {}", sanitize_terminal_inline(problem));
+            }
+            if found.skills.len() > 1 && names.is_empty() && !wants_all {
+                println!("There are {} skills:\n", found.skills.len());
+                for skill in &found.skills {
+                    println!(
+                        "  {:<24} {}",
+                        skill.name,
+                        sanitize_terminal_inline(&skill.description)
+                    );
+                }
+                println!("\nAdd some with their names after the source, or all with `--all`.");
+                return Ok(());
+            }
+            let wanted = names
+                .iter()
+                .map(|name| {
+                    let mut skills = found.skills.iter();
+                    skills
+                        .find(|skill| skill.name.eq_ignore_ascii_case(name.trim()))
+                        .with_context(|| format!("there is no skill `{name}` in {source}"))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            let wanted = if names.is_empty() {
+                found.skills.iter().collect()
+            } else {
+                wanted
+            };
+            let into = kestrel::skills_install::folder(workspace, *global)?;
+            let mut choices = SkillChoices::load();
+            for skill in wanted {
+                if !replace && into.join(&skill.name).exists() {
+                    anyhow::bail!(
+                        "there is a skill `{}` already: `--replace` replaces it",
+                        skill.name
+                    );
+                }
+                let place = skill.install(&into, *replace)?;
+                if choices.disabled.remove(&skill.name) {
+                    choices.save()?;
+                }
+                println!("Added `/{}` in {}", skill.name, place.display());
+                if !skill.files.is_empty() {
+                    let files = sanitize_terminal_inline(&skill.files.join(", "));
+                    println!("  It brings files too: {files}");
+                }
+            }
+            println!(
+                "Read a skill from somebody else before you use it: `kestrel skill show <name>`."
+            );
+        }
+        Some(SkillAction::Remove { name, global }) => {
+            let from = kestrel::skills_install::folder(workspace, *global)?;
+            if !kestrel::skills_install::remove(name, &from)? {
+                anyhow::bail!("there is no skill `{name}` in {}", from.display());
+            }
+            println!("Deleted the skill `{name}`.");
+        }
         Some(SkillAction::Disable { name }) => {
             let mut choices = SkillChoices::load();
             let key = name.trim().to_ascii_lowercase();

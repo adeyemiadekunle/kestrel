@@ -1196,7 +1196,10 @@ fn an_editor_hears_when_a_background_command_ends() {
     editor.choose(&question, "once");
     let is_news = |m: &Value| m["method"] == "_kestrel/task_ended";
     let mut seen = editor.until(|m| m["id"] == turn || is_news(m));
-    if !seen.iter().any(is_news) {
+    // A command that ends soon can do so before its start is reported.
+    if seen.iter().any(is_news) {
+        seen.extend(editor.until(|m| m["id"] == turn));
+    } else {
         seen.extend(editor.until(is_news));
     }
     let news = seen.iter().find(|m| is_news(m)).unwrap();
