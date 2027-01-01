@@ -1,6 +1,6 @@
 //! Questions of the model to the user, and what a session may cost.
 
-use kestrel::agent::{AgentConfig, AgentHarness, CollectingEventSink, TurnOutcome};
+use kestrel::agent::{AgentConfig, AgentHarness, CollectingEventSink, HarnessEvent, TurnOutcome};
 use kestrel::config::parse_usd;
 use kestrel::llm::transport::{HttpTransport, LlmError};
 use kestrel::llm::{ClientOptions, LlmClient};
@@ -221,6 +221,39 @@ fn the_model_can_ask_the_user() {
     }
 }
 
+/// Someone who takes their time.
+struct Slow;
+
+impl ApprovalHandler for Slow {
+    fn confirm(&self, _: &str) -> bool {
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        true
+    }
+}
+
+#[test]
+fn the_time_of_a_command_is_without_the_wait_for_the_user() {
+    let dir = TempDir::new().unwrap();
+    let (mut agent, _) = agent(dir.path(), None, |n, _| match n {
+        0 => calls("write_file", json!({ "path": "a.txt", "content": "a" })),
+        _ => says("Done."),
+    });
+    agent.set_permission_mode(PermissionMode::Interactive);
+    agent.policy.approval = Arc::new(Slow);
+    let sink = CollectingEventSink::default();
+    let start = std::time::Instant::now();
+    agent.run_prompt("Go", Vec::new(), &sink).unwrap();
+    assert!(start.elapsed().as_secs() >= 3);
+    assert!(dir.path().join("a.txt").exists());
+    let events = sink.events.lock().unwrap();
+    let times = events.iter().filter_map(|event| match event {
+        HarnessEvent::ToolCallCompleted { duration_ms, .. } => Some(*duration_ms),
+        _ => None,
+    });
+    let times: Vec<u64> = times.collect();
+    assert!(matches!(times[..], [time] if time < 2_500), "{times:?}");
+}
+
 #[test]
 fn there_are_no_questions_without_anybody_to_answer() {
     let dir = TempDir::new().unwrap();
@@ -244,4 +277,50 @@ fn a_subagent_asks_nothing() {
     assert_eq!(requests.len(), 3);
     assert!(requests[0].contains("\"ask_user\""));
     assert!(!requests[1].contains("\"ask_user\""), "{}", requests[1]);
+}
+
+#[test]
+fn an_answer_that_crosses_the_limit_is_still_the_answer() {
+    let dir = TempDir::new().unwrap();
+    let (mut agent, _) = agent(dir.path(), Some(1.5), |n, _| match n {
+        0 => look(n),
+        _ => says("Done."),
+    });
+    assert_eq!(ask(&mut agent, "Do it"), "Done.");
+    assert_eq!(agent.outcome, TurnOutcome::Finished);
+    ask(&mut agent, "Go on");
+    assert_eq!(agent.outcome, TurnOutcome::SpendingLimit);
+}
+
+#[test]
+fn a_refused_or_empty_reply_is_no_finished_work() {
+    let dir = TempDir::new().unwrap();
+    let (mut refuses, model) = agent(dir.path(), None, |n, _| match n {
+        0 => json!({
+            "choices": [{
+                "message": { "refusal": "I can't help with that" },
+                "finish_reason": "stop",
+            }],
+        }),
+        _ => says("Done."),
+    });
+    let said = ask(&mut refuses, "Do it");
+    assert_eq!(refuses.outcome, TurnOutcome::NoAnswer);
+    assert!(said.contains("I can't help with that") && said.contains("refused"));
+    // It is not asked again by itself, and the next request does not repeat the refusal.
+    assert_eq!(model.1.lock().unwrap().len(), 1);
+    assert_eq!(ask(&mut refuses, "Something else"), "Done.");
+    assert_eq!(refuses.outcome, TurnOutcome::Finished);
+    assert!(!model.1.lock().unwrap()[1].contains("I can't help with that"));
+
+    // An empty reply can be a slip, so the model gets one more chance.
+    let (mut slips, _) = agent(dir.path(), None, |n, _| {
+        says(if n == 0 { "" } else { "Done." })
+    });
+    assert_eq!(ask(&mut slips, "Do it"), "Done.");
+    assert_eq!(slips.outcome, TurnOutcome::Finished);
+    let (mut silent, model) = agent(dir.path(), None, |_, _| says(""));
+    assert!(ask(&mut silent, "Do it").contains("no answer"));
+    assert_eq!(silent.outcome, TurnOutcome::NoAnswer);
+    assert_eq!(model.1.lock().unwrap().len(), 2);
 }

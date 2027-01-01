@@ -38,6 +38,8 @@ fn init_git_repo(dir: &std::path::Path) {
         &["init", "-q"][..],
         &["config", "user.email", "test@example.com"],
         &["config", "user.name", "Test User"],
+        // Git for Windows changes the ends of lines otherwise.
+        &["config", "core.autocrlf", "false"],
     ] {
         assert!(Command::new("git")
             .current_dir(dir)

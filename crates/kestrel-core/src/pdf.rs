@@ -16,6 +16,8 @@ pub const MAX_FILE: usize = 32 * 1024 * 1024;
 const MAX_UNPACKED: usize = 64 * 1024 * 1024;
 const MAX_UNPACKED_IN_ALL: usize = 512 * 1024 * 1024;
 const MAX_STEPS: usize = 10_000_000;
+/// So many codes a font can have, as each has two bytes at most.
+const MAX_CODES: usize = 65_536;
 const MAX_TEXT: usize = 16 * 1024 * 1024;
 const MAX_FORMS: usize = 8;
 const MAX_STATES: usize = 256;
@@ -374,8 +376,9 @@ fn unicode_table(content: &[u8], steps: &mut usize) -> HashMap<u32, String> {
     let mut table = HashMap::new();
     // Whether there may be more.
     let mut add = |code: u32, text: String| {
-        *steps = steps.saturating_sub(1);
-        if !text.is_empty() && *steps > 0 {
+        // Each is kept, which costs more than a step that only reads.
+        *steps = steps.saturating_sub(4 + text.len() / 8);
+        if !text.is_empty() && *steps > 0 && table.len() < MAX_CODES {
             table.insert(code, text);
         }
         *steps > 0
@@ -414,7 +417,7 @@ fn unicode_table(content: &[u8], steps: &mut usize) -> HashMap<u32, String> {
                     }
                     (In::Ranges, [start, end, to]) => {
                         let mut to = to.clone();
-                        for code in code(start)..=code(end) {
+                        for code in (code(start)..=code(end)).take(MAX_CODES) {
                             if !add(code, text(&to)) {
                                 break;
                             }
@@ -1104,6 +1107,19 @@ mod tests {
             assert!(unicode_table(ranges.as_bytes(), &mut steps).len() <= 20_000);
             assert_eq!(steps, 0);
         }
+        let (mut steps, long) = (MAX_STEPS, "0041".repeat(1_000));
+        let ranges = format!("beginbfrange <0> <FFFFFFFF> <0041> <0> <FFFF> <{long}>");
+        assert_eq!(
+            unicode_table(ranges.as_bytes(), &mut steps).len(),
+            MAX_CODES
+        );
+        let mut steps = MAX_STEPS;
+        let all = "beginbfrange <0000> <FFFF> <0000>";
+        assert!(unicode_table(all.as_bytes(), &mut steps).len() > 60_000);
+        assert!(
+            steps > MAX_STEPS * 9 / 10,
+            "a font with all codes is still fine"
+        );
         let widths: Vec<Object> = [0, 65_535, 1]
             .repeat(1_000)
             .into_iter()

@@ -6,8 +6,9 @@ const vscode = require("vscode");
 const { Chat } = require("./chat.js");
 const { chooseChat } = require("./chats.js");
 const { Connection } = require("./connection.js");
-const { placeIn, readLink } = require("./places.js");
+const { placeIn, readLink, toChoose } = require("./places.js");
 const { findProgram } = require("./program.js");
+const { Selected, selectionIn } = require("./selected.js");
 const { Suggestions, linesAround } = require("./suggestions.js");
 
 const VIEW = "kestrel.chat";
@@ -32,6 +33,8 @@ class ChatView {
     this.problem = undefined;
     /** Files, selections and images for the next message. */
     this.attached = [];
+    this.selected = new Selected();
+    this.shownSelection = undefined;
     this.compared = new Map();
     this.changed = new Set();
     this.stateChanged = false;
@@ -86,9 +89,22 @@ class ChatView {
         break;
       case "option":
         await this.chat?.setOption(id, value);
+        this.remember();
         break;
       case "drop":
         this.chat?.dropQueued(number);
+        break;
+      case "editQueued": {
+        const item = this.chat?.editQueued(number);
+        if (item) {
+          if (item.attached?.length) this.attached.push(...item.attached);
+          this.post({ type: "restore", text: item.text });
+          this.showSoon();
+        }
+        break;
+      }
+      case "steerQueued":
+        await this.chat?.steerQueued(number);
         break;
       case "image":
         this.attach({ image, type: media });
@@ -100,8 +116,23 @@ class ChatView {
         this.attached.splice(number, 1);
         this.showSoon();
         break;
+      case "detachSelection": {
+        const selection = this.selection();
+        if (selection) this.selected.finish(selection);
+        this.showSoon();
+        break;
+      }
       case "compare":
         await this.compare(number);
+        break;
+      case "compareMany":
+        await this.compareMany(number);
+        break;
+      case "undo":
+        await this.send("/undo");
+        break;
+      case "goBack":
+        await this.goBack(number);
         break;
       case "open":
         await this.openTarget(target);
@@ -136,17 +167,47 @@ class ChatView {
   }
 
   state() {
-    const { items = [], plan = [], options = [], commands = [], queue = [], isBusy = false, context } = this.chat ?? {};
+    const {
+      items = [],
+      plan = [],
+      options = [],
+      commands = [],
+      queue = [],
+      backgrounds = [],
+      isBusy = false,
+      canUndo = true,
+      context,
+    } = this.chat ?? {};
+    const selection = this.selection();
+    this.shownSelection = labelOf(selection);
     return {
       items: this.chat ? items.length : Number(Boolean(this.problem)),
       hasFolder: openFolders().length > 0,
-      plan, options, commands, isBusy, context,
+      plan,
+      options,
+      commands,
+      backgrounds,
+      isBusy,
+      canUndo,
+      context,
       queue: queue.map(({ text }) => text),
-      attached: this.attached.map(({ image, lines, path: file }) => {
-        if (image) return "Image";
-        return lines ? `${path.basename(file)}:${lines}` : path.basename(file);
-      }),
+      attached: this.attached.map(labelOf),
+      selected: this.shownSelection,
     };
+  }
+
+  /** The selected code that goes with the next message, if there is some. */
+  selection() {
+    const [cwd, ...folders] = openFolders();
+    const place = this.chat ?? { cwd, folders };
+    const isOurs = (file) => Boolean(place.cwd && placeIn(place, file));
+    return this.selected.now(vscode.window.activeTextEditor, this.attached, isOurs);
+  }
+
+  /** What is selected, or where, has changed. `isUser` is unset if an edit moved it. */
+  showSelection({ document } = {}, isUser = false) {
+    if (isUser) this.selected.renew(document.uri.fsPath);
+    if (this.view && labelOf(this.selection()) !== this.shownSelection) this.showSoon();
   }
 
   showAll() {
@@ -249,6 +310,10 @@ class ChatView {
       const chat = make();
       try {
         await chat.load(known.id, known.title);
+        // The file of a chat can come with the project, so Kestrel does not take a mode from it that
+        // asks less. This is what the user chose here.
+        const isOffered = chat.options.find(({ id }) => id === "mode")?.choices.some(({ value }) => value === known.mode);
+        if (isOffered && known.mode !== chat.mode) await chat.setOption("mode", known.mode);
         return chat;
       } catch (error) {
         // It can be deleted, or open in another window.
@@ -308,8 +373,8 @@ class ChatView {
   }
 
   remember() {
-    const { id, cwd, title } = this.chat ?? {};
-    if (id) this.context.workspaceState.update(LAST, { id, cwd, title });
+    const { id, cwd, title, mode } = this.chat ?? {};
+    if (id) this.context.workspaceState.update(LAST, { id, cwd, title, mode });
   }
 
   async restart() {
@@ -353,6 +418,7 @@ class ChatView {
   /* What the user does */
 
   async send(text, { queue = false } = {}) {
+    const selection = this.selection();
     await this.opening;
     if (!this.chat || !this.connection) await this.restart();
     const { chat } = this;
@@ -361,7 +427,14 @@ class ChatView {
       return;
     }
     if (settings().get("saveFiles", true)) await saveFiles(chat);
-    const sent = chat.send(text, this.attached.splice(0), { queue });
+    const attached = this.attached.splice(0);
+    // A command, and a message that steers the running turn, go without the code. It stays for the next.
+    const takesCode = !text.trimStart().startsWith("/") && (!chat.isBusy || queue || attached.length > 0);
+    if (selection && takesCode) {
+      attached.push(selection);
+      this.selected.finish(selection);
+    }
+    const sent = chat.send(text, attached, { queue });
     this.showSoon();
     await sent;
     if (this.chat !== chat) return;
@@ -373,6 +446,34 @@ class ChatView {
       chat.items[last] = { ...chat.items[last], actions: [{ name: "Start it again", does: "restart" }] };
       this.changed.add(last);
       this.showSoon();
+    }
+  }
+
+  /** Takes the chat back to before a message, which comes back to be changed and sent again. */
+  async goBack(number) {
+    const { chat } = this;
+    if (!chat || chat.isBusy) return;
+    try {
+      const message = await chat.findMessage(number);
+      if (!message) {
+        vscode.window.showInformationMessage("Kestrel can no longer go back to this message.");
+        return;
+      }
+      const [undo, keep] = ["Go Back and Undo Changes", "Go Back, Keep Files"];
+      const detail =
+        "You can change the message and send it again. The chat as it is now stays in Earlier Chats as a " +
+        "copy. Kestrel can also undo what it changed in files since then.";
+      const choice = await vscode.window.showWarningMessage(
+        "Go back to before this message?", { modal: true, detail }, undo, keep,
+      );
+      if (!choice || this.chat !== chat || chat.isBusy) return;
+      const { text, attached } = await chat.goBack(message, choice === keep);
+      this.attached.push(...attached);
+      this.showAll();
+      this.post({ type: "restore", text });
+      this.post({ type: "focus" });
+    } catch (error) {
+      vscode.window.showErrorMessage(`Kestrel could not go back: ${error.message}`);
     }
   }
 
@@ -395,10 +496,8 @@ class ChatView {
     if (!chat) return;
     const inFolder = (folder) => vscode.workspace.findFiles(new vscode.RelativePattern(folder, "**/*"), undefined, 20000);
     const files = await Promise.all([chat.cwd, ...chat.folders].map(inFolder));
-    const picks = files
-      .flat()
-      .map(({ fsPath }) => ({ label: path.basename(fsPath), description: placeIn(chat, fsPath)?.name ?? fsPath, fsPath }))
-      .sort((a, b) => a.description.localeCompare(b.description));
+    const named = files.flat().map(({ fsPath }) => ({ name: placeIn(chat, fsPath)?.name ?? fsPath, fsPath }));
+    const picks = toChoose(named).map(({ name, fsPath }) => ({ label: path.basename(fsPath), description: name, fsPath }));
     const placeHolder = "Files that Kestrel should look at";
     const chosen = await vscode.window.showQuickPick(picks, { placeHolder, canPickMany: true, matchOnDescription: true });
     for (const { fsPath } of chosen ?? []) this.attach({ path: fsPath });
@@ -406,18 +505,9 @@ class ChatView {
   }
 
   async addSelection() {
-    const editor = vscode.window.activeTextEditor;
-    if (!editor || editor.document.uri.scheme !== "file") return;
-    const { selection, document } = editor;
-    if (selection.isEmpty) return;
-    // Lines count from 1 here, and a line of which nothing is selected does not count.
-    const last = selection.end.line + (selection.end.character ? 1 : 0);
-    const first = selection.start.line + 1;
-    this.attach({
-      path: document.uri.fsPath,
-      lines: last > first ? `${first}-${last}` : `${first}`,
-      text: document.getText(selection),
-    });
+    const selection = selectionIn(vscode.window.activeTextEditor);
+    if (!selection) return;
+    this.attach(selection);
     await this.focus();
   }
 
@@ -428,16 +518,32 @@ class ChatView {
     await this.focus();
   }
 
-  async compare(number) {
+  /** A change as `{ name, path, before, after }`, where the last two can be opened. */
+  sides(number) {
     const change = this.chat?.change(number);
-    if (!change) return;
+    if (!change) return undefined;
     const name = path.basename(change.path);
     const [before, after] = ["before", "after"].map((side) => {
       const uri = vscode.Uri.from({ scheme: COMPARED, path: `/${number}/${side}/${name}`, query: this.chat.id });
       this.compared.set(uri.toString(), change[side]);
       return uri;
     });
+    return { name, path: change.path, before, after };
+  }
+
+  async compare(number) {
+    const sides = this.sides(number);
+    if (!sides) return;
+    const { name, before, after } = sides;
     await vscode.commands.executeCommand("vscode.diff", before, after, `${name}: change by Kestrel`, { preview: true });
+  }
+
+  /** Shows several changes in one editor, as each preview would take the place of the one before. */
+  async compareMany(numbers) {
+    if (numbers.length === 1) return this.compare(numbers[0]);
+    const all = numbers.map((number) => this.sides(number)).filter(Boolean);
+    const files = all.map(({ path: file, before, after }) => [vscode.Uri.file(file), before, after]);
+    if (files.length) await vscode.commands.executeCommand("vscode.changes", "Changes by Kestrel", files);
   }
 
   async openTarget(target) {
@@ -545,6 +651,14 @@ function withActions(text, actions) {
   return Object.assign(new Error(text), { actions });
 }
 
+/** What a file, a part of one or an image is called at the message box. */
+function labelOf(what) {
+  if (!what) return undefined;
+  const { image, lines, path: file } = what;
+  if (image) return "Image";
+  return lines ? `${path.basename(file)}:${lines}` : path.basename(file);
+}
+
 /** The folders of the window that are on this computer. */
 function openFolders() {
   const folders = (vscode.workspace.workspaceFolders ?? []).filter(({ uri }) => uri.scheme === "file");
@@ -586,10 +700,8 @@ function page(source, style, script) {
     <div id="notice" hidden>
       <div class="notice-head">
         <div class="notice-emblem">${BIRD}</div>
-        <span class="notice-pill">MIT Open Source</span>
       </div>
       <h2>What should Kestrel do?</h2>
-      <p id="notice-copy">Kestrel reads your code, edits files, and runs sandboxed commands in your workspace. Switch to Ask first below to approve every edit and command.</p>
       <div id="no-folder" hidden>
         <p>Open a workspace folder to start chatting with Kestrel.</p>
         <button id="open-folder" type="button">Open Folder…</button>
@@ -608,14 +720,16 @@ function page(source, style, script) {
           <span class="start-hint">Check uncommitted diffs</span>
         </button>
       </div>
-      <p id="notice-tip" class="notice-tip">Type <kbd>/</kbd> for commands, or select code and choose “Add the Selection to the Chat”.</p>
     </div>
     <div id="log" role="log" aria-label="Chat"></div>
-    <div id="working" role="status" hidden>${BIRD}<span>Working</span></div>
+    <div id="working" role="status" hidden>${BIRD}<span>Thinking…</span></div>
   </main>
   <div id="edge"><button id="down" type="button" class="icon" title="Go to the end" aria-label="Go to the end" hidden></button></div>
-  <details id="plan" hidden><summary id="plan-title"></summary><ol id="plan-steps"></ol></details>
-  <div id="queue"></div>
+  <div id="stack" hidden>
+    <div id="question" role="group" aria-live="polite" hidden></div>
+    <div id="backgrounds" hidden></div>
+    <div id="queue" hidden></div>
+  </div>
   <form id="form">
     <div id="suggestions" class="over" role="listbox" aria-label="Commands" hidden></div>
     <section id="context" class="over" aria-label="What fills the context" hidden>
@@ -627,7 +741,6 @@ function page(source, style, script) {
       </div>
     </section>
     <div id="box">
-      <div id="question" role="group" aria-live="polite" hidden></div>
       <div id="attached"></div>
       <textarea id="input" rows="1" placeholder="Ask Kestrel…" aria-label="Message"></textarea>
       <div class="bar">
@@ -659,7 +772,12 @@ function activate(context) {
       provideTextDocumentContent: (uri) => chat.compared.get(uri.toString()) ?? "",
     }),
     vscode.languages.registerInlineCompletionItemProvider({ scheme: "file" }, suggestions),
-    vscode.window.onDidChangeTextEditorSelection(({ textEditor }) => suggestions.remember(textEditor)),
+    vscode.window.onDidChangeTextEditorSelection(({ textEditor, kind }) => {
+      suggestions.remember(textEditor);
+      const { Keyboard, Mouse } = vscode.TextEditorSelectionChangeKind;
+      chat.showSelection(textEditor, kind === Keyboard || kind === Mouse);
+    }),
+    vscode.window.onDidChangeActiveTextEditor(() => chat.showSelection()),
     vscode.workspace.onDidChangeConfiguration((event) => {
       if (event.affectsConfiguration("kestrel")) suggestions.suggestions.reset();
       const isOther = event.affectsConfiguration("kestrel.path") || event.affectsConfiguration("kestrel.arguments");

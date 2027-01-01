@@ -33,14 +33,19 @@ exports.run = async () => {
   assert.equal(view.problem, undefined, view.problem?.text);
   assert.ok(posted.some(({ type }) => type === "all"));
   await until("the commands", () => view.chat.commands.length);
+  // A chat asks before each change, until the user chooses something else.
+  assert.equal(view.chat.mode, "interactive");
+  await view.receive({ type: "option", id: "mode", value: "accept-edits" });
 
   // Changes that are not saved yet count too.
   const file = vscode.Uri.file(path.join(cwd, "a.txt"));
   const editor = await vscode.window.showTextDocument(file);
   await editor.edit((edit) => edit.insert(new vscode.Position(0, 0), "zero\n"));
   editor.selection = new vscode.Selection(0, 0, 2, 0);
+  await until("the selected code", () => posted.at(-1)?.state?.selected === "a.txt:1-2");
   await vscode.commands.executeCommand("kestrel.addSelection");
   assert.deepEqual(view.state().attached, ["a.txt:1-2"]);
+  assert.equal(view.state().selected, undefined);
   await view.receive({ type: "send", text: "Change it" });
   const { chat } = view;
   assert.equal(fs.readFileSync(file.fsPath, "utf8"), "zero\none\nTWO\n");
@@ -74,7 +79,6 @@ exports.run = async () => {
   await other.document.save();
 
   // An answer to a question.
-  await view.receive({ type: "option", id: "mode", value: "interactive" });
   const turn = view.receive({ type: "send", text: "Run it" });
   await until("the question", () => chat.isAsking);
   await until("the mark", () => view.view.badge?.value === 1);
@@ -88,9 +92,54 @@ exports.run = async () => {
   await vscode.commands.executeCommand("kestrel.restart");
   assert.equal(view.chat.id, chat.id);
   assert.equal(view.chat.items[0].text.startsWith("Change it"), true);
+  assert.equal(view.chat.items.filter(({ kind }) => kind === "tool").length, 2);
+  assert.equal(view.chat.mode, "accept-edits");
+
+  // Going back asks first, and can undo the changes.
+  const { showWarningMessage } = vscode.window;
+  let answer;
+  vscode.window.showWarningMessage = async (...asked) => asked.find((one) => one === answer);
+  const restored = () => posted.findLast(({ type }) => type === "restore")?.text;
+  await view.receive({ type: "goBack", number: 0 });
+  assert.equal(view.chat.items.length > 1, true);
+  answer = "Go Back and Undo Changes";
+  await view.receive({ type: "goBack", number: 0 });
+  assert.equal(fs.readFileSync(file.fsPath, "utf8"), "zero\none\ntwo\n");
+  assert.match(restored(), /^Change it/);
+  assert.deepEqual(view.chat.items.map(({ kind }) => kind), ["note"]);
+
   await vscode.commands.executeCommand("kestrel.newChat");
   assert.notEqual(view.chat.id, chat.id);
   assert.equal(view.chat.items.length, 0);
+  // Selected code goes with the message by itself, unless it is removed, and comes back with it.
+  await vscode.window.showTextDocument(file);
+  const select = async () => {
+    await vscode.commands.executeCommand("cursorTop");
+    await vscode.commands.executeCommand("cursorDownSelect");
+    await vscode.commands.executeCommand("cursorRightSelect");
+    await until("the selected code", () => view.state().selected === "a.txt:1-2");
+  };
+  await select();
+  await view.receive({ type: "detachSelection" });
+  assert.equal(view.state().selected, undefined);
+  await select();
+  // It stays while the user writes in the chat.
+  await vscode.commands.executeCommand("kestrel.chat.focus");
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  assert.equal(view.state().selected, "a.txt:1-2");
+  await view.receive({ type: "send", text: "Explain it" });
+  const saved = fs.readFileSync(path.join(cwd, ".kestrel", "sessions", `${view.chat.id}.json`), "utf8");
+  const said = JSON.parse(saved).messages.flatMap(({ parts }) => parts.map(({ text }) => text ?? ""));
+  assert.match(said.find((text) => text.startsWith("Explain it")), /See lines 1-2 of `a\.txt`[^]*a\.txt:\n```\nzero\n/);
+  assert.deepEqual(view.chat.items[0].attached, [{ name: "a.txt:1-2" }]);
+  assert.equal(view.chat.items.at(-1).text, "It has three lines.");
+  assert.deepEqual([view.state().attached, view.state().selected], [[], undefined]);
+  answer = "Go Back, Keep Files";
+  await view.receive({ type: "goBack", number: 0 });
+  assert.equal(restored(), "Explain it");
+  assert.deepEqual(view.state().attached, ["a.txt:1-2"]);
+  assert.deepEqual(view.chat.items, []);
+  vscode.window.showWarningMessage = showWarningMessage;
   // The arrow keys bring these back.
   const isEarlier = ({ type, messages }) => type === "earlier" && messages.some((text) => text.startsWith("Change it"));
   await until("the earlier messages", () => posted.some(isEarlier));

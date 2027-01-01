@@ -645,27 +645,34 @@ impl McpClient {
 
             let mut says = ServerSays::default();
             let mut collected = Vec::new();
-            let (status, answered) = transport
-                .send_raw_stream(
-                    "POST",
-                    url,
-                    &headers,
-                    Some(&body),
-                    timeout_secs,
-                    &mut |chunk| {
-                        if collected.len() + chunk.len() > MAX_ANSWER {
-                            let most = MAX_ANSWER >> 20;
-                            let why = format!("the answer is larger than {most} MiB");
-                            return Err(LlmError::Transport(why));
-                        }
-                        collected.extend_from_slice(chunk);
-                        for message in says.read(chunk) {
-                            self.hear(&message);
-                        }
-                        Ok(())
-                    },
-                )
-                .map_err(|e| anyhow::anyhow!("MCP HTTP error: {e}"))?;
+            let sent = transport.send_raw_stream(
+                "POST",
+                url,
+                &headers,
+                Some(&body),
+                timeout_secs,
+                &mut |chunk| {
+                    if collected.len() + chunk.len() > MAX_ANSWER {
+                        let most = MAX_ANSWER >> 20;
+                        let why = format!("the answer is larger than {most} MiB");
+                        return Err(LlmError::Transport(why));
+                    }
+                    collected.extend_from_slice(chunk);
+                    for message in says.read(chunk) {
+                        self.hear(&message);
+                    }
+                    Ok(())
+                },
+            );
+            let (status, answered) = match sent {
+                Ok(answered) => answered,
+                // It did the work, so the model must not think that it failed and ask again. The
+                // headers are lost, and only the first answer has one that is needed.
+                Err(_) if method_hdr != "initialize" && has_answer(&collected, &msg["id"]) => {
+                    (200, Vec::new())
+                }
+                Err(e) => bail!("MCP HTTP error: {e}"),
+            };
             let resp = HttpResponse {
                 status,
                 headers: answered,
@@ -1284,6 +1291,12 @@ fn header_value(raw: &str) -> String {
 }
 
 /// The answer to request `id`: the whole body, or one event of a stream.
+/// Whether the answer to a request is all there, although the connection broke after it.
+fn has_answer(body: &[u8], id: &Value) -> bool {
+    let answer = id.as_u64().and_then(|id| read_http_answer(body, id).ok());
+    answer.is_some_and(|answer| answer["id"] == *id)
+}
+
 fn read_http_answer(body: &[u8], id: u64) -> Result<Value> {
     if let Ok(answer) = serde_json::from_slice(body) {
         return Ok(answer);
@@ -1339,7 +1352,8 @@ impl Tool for McpBridgedTool {
         let auto_allowed_in_workspace_write = !is_destructive && self.client.is_trusted();
         let needs_prompt = match ctx.policy.mode {
             crate::policy::PermissionMode::ReadOnly => false,
-            crate::policy::PermissionMode::Interactive => true,
+            crate::policy::PermissionMode::AcceptEdits
+            | crate::policy::PermissionMode::Interactive => true,
             crate::policy::PermissionMode::WorkspaceWrite => !auto_allowed_in_workspace_write,
         };
         let mut action_label = match self.annotations.hint_badge() {
@@ -1397,6 +1411,9 @@ pub fn write_jsonrpc_message<W: Write>(
 #[error("this is not valid JSON: {0}")]
 pub(crate) struct NotJson(pub String);
 
+/// The longest message that says its length. The room for it is made before it is there.
+const MAX_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
+
 /// Reads either a newline-delimited JSON-RPC frame or an LSP/MCP `Content-Length:` frame.
 pub fn read_jsonrpc_message<R: BufRead>(r: &mut R) -> Result<(Value, bool)> {
     let parse = |text: &[u8]| {
@@ -1422,6 +1439,9 @@ pub fn read_jsonrpc_message<R: BufRead>(r: &mut R) -> Result<(Value, bool)> {
                 .ok()
                 .and_then(|length| length.trim().parse().ok())
                 .context("invalid Content-Length")?;
+            if length > MAX_MESSAGE_BYTES {
+                bail!("a message of {length} bytes is over the limit of {MAX_MESSAGE_BYTES}");
+            }
             loop {
                 let mut header = Vec::new();
                 if r.read_until(b'\n', &mut header)? == 0 || header.trim_ascii().is_empty() {
@@ -1456,4 +1476,16 @@ pub(crate) fn write_in_background(
         }
     });
     sender
+}
+
+#[cfg(test)]
+mod framing_tests {
+    #[test]
+    fn a_huge_length_is_an_error() {
+        for length in ["99999999999999999", "18446744073709551615", "67108865"] {
+            let text = format!("Content-Length: {length}\r\n\r\n{{}}");
+            let read = super::read_jsonrpc_message(&mut text.as_bytes());
+            assert!(read.unwrap_err().to_string().contains("limit"));
+        }
+    }
 }

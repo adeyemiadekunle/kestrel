@@ -620,12 +620,17 @@ impl LlmClient {
                     role: resp.message.role,
                     parts: new_parts,
                 };
-                if resp.message.has_tool_calls() {
+                if resp.message.has_tool_calls() && resp.stop_reason != StopReason::Refused {
                     resp.stop_reason = StopReason::ToolUse;
                 }
             }
         }
 
+        if resp.stop_reason == StopReason::Refused {
+            // It may be half a call, and the model did not stand by it.
+            let is_call = |part: &ContentPart| matches!(part, ContentPart::ToolCall(_));
+            resp.message.parts.retain(|part| !is_call(part));
+        }
         make_tool_call_ids_unique(&mut resp.message, &req.messages);
         Ok((resp, activated_fallback))
     }
@@ -811,12 +816,6 @@ pub(crate) fn advice(err: &LlmError, client: &LlmClient) -> String {
             } else {
                 ""
             }
-        );
-    }
-    if err.is_out_of_credit() {
-        return format!(
-            "Your account at {provider} has no credit left. Add some there, {others}, then type \
-             `continue` to resume. It said"
         );
     }
     if err.is_unknown_model() {
@@ -1400,7 +1399,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rate_limit_and_credit_advice_tell_user_how_to_continue() {
+    fn rate_limit_advice_tells_user_how_to_continue() {
         let client = LlmClient::from_spec("openai/gpt-5", ClientOptions::default());
         let limited = LlmError::RateLimited {
             message: "rate_limit_exceeded".into(),
@@ -1409,14 +1408,6 @@ mod tests {
         let msg = advice(&limited, &client);
         assert!(msg.contains("usage or rate limit"), "{msg}");
         assert!(msg.contains("/model"), "{msg}");
-        assert!(msg.contains("continue"), "{msg}");
-
-        let out = LlmError::HttpStatus {
-            status: 402,
-            body: "Your credit balance is too low".into(),
-        };
-        let msg = advice(&out, &client);
-        assert!(msg.contains("no credit left"), "{msg}");
         assert!(msg.contains("continue"), "{msg}");
     }
 }

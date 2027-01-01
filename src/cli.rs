@@ -224,7 +224,7 @@ impl Cli {
             | Some(Commands::Repl { opts })
             | Some(Commands::Run { opts, .. })
             | Some(Commands::Serve { opts, .. })
-            | Some(Commands::Acp { opts }) => Some(std::mem::take(opts)),
+            | Some(Commands::Acp { opts, .. }) => Some(std::mem::take(opts)),
             _ => None,
         };
         if let Some(sub) = sub {
@@ -441,6 +441,9 @@ pub enum Commands {
 
     /// Work inside an editor that speaks the Agent Client Protocol, such as Zed or a JetBrains IDE
     Acp {
+        #[command(subcommand)]
+        action: Option<AcpAction>,
+
         #[command(flatten)]
         opts: AgentArgs,
     },
@@ -610,6 +613,39 @@ pub enum McpAction {
         /// Server name in kestrel.toml
         name: String,
     },
+}
+
+#[derive(Debug, Clone, Subcommand)]
+pub enum AcpAction {
+    /// Register Kestrel in Zed (`settings.json`) and/or JetBrains IDEs (`~/.jetbrains/acp.json`)
+    Install {
+        /// Target editor: zed, jetbrains, or all
+        #[arg(value_enum, default_value_t = AcpEditorArg::All)]
+        editor: AcpEditorArg,
+
+        /// Override the `kestrel` executable path written into editor settings
+        #[arg(long)]
+        command: Option<String>,
+
+        /// Enable JetBrains built-in IDE MCP tools (`use_idea_mcp: true`) in `acp.json`
+        #[arg(long)]
+        idea_mcp: bool,
+    },
+    /// Remove Kestrel from Zed and/or JetBrains IDE ACP settings
+    Uninstall {
+        /// Target editor: zed, jetbrains, or all
+        #[arg(value_enum, default_value_t = AcpEditorArg::All)]
+        editor: AcpEditorArg,
+    },
+    /// Show whether Kestrel is configured for Zed and JetBrains IDEs
+    Status,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum AcpEditorArg {
+    Zed,
+    Jetbrains,
+    All,
 }
 
 #[derive(Debug, Subcommand)]

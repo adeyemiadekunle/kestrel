@@ -1,4 +1,4 @@
-use crate::llm::types::{ContentPart, Message, Role, TokenUsage};
+use crate::llm::types::{ContentPart, Message, Role, TokenUsage, ToolCall, ToolResultData};
 use crate::policy::PermissionMode;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -252,10 +252,32 @@ pub enum Said {
     Summarized,
 }
 
+/// Stands at the end of an answer that the user stopped, so that the model knows.
+pub(crate) const STOPPED: &str = "[Stopped by the user.]";
+
+/// A part of a saved conversation, to show it again.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Earlier {
+    Said(Said),
+    Thought(String),
+    /// What came of it is missing if Kestrel ended meanwhile.
+    Call(ToolCall, Option<ToolResultData>),
+}
+
 impl Session {
     /// The conversation as the user saw it: without tool calls, and without what Kestrel adds to
     /// messages for the model.
     pub fn transcript(&self) -> Vec<Said> {
+        let parts = self.earlier_parts().into_iter();
+        let said = parts.filter_map(|part| match part {
+            Earlier::Said(said) => Some(said),
+            _ => None,
+        });
+        said.collect()
+    }
+
+    /// The same with what the model thought and did in between.
+    pub(crate) fn earlier_parts(&self) -> Vec<Earlier> {
         // A saved session is a file in the project, so it could hold control characters.
         let clean = |text: &str| -> String {
             let keep = |c: &char| !c.is_control() || matches!(c, '\n' | '\t');
@@ -265,7 +287,7 @@ impl Session {
             let command = self.commands.get(&hash_of(text)).map(String::as_str);
             Said::User(clean(command.unwrap_or(text)))
         };
-        let mut said = Vec::new();
+        let mut parts = Vec::new();
         for message in &self.messages {
             let mut texts = message.parts.iter().filter_map(|part| match part {
                 ContentPart::Text { text } => Some(text.as_str()),
@@ -275,24 +297,57 @@ impl Session {
                 Role::User => {
                     let first = texts.next().unwrap_or_default();
                     if first.starts_with(crate::context::SUMMARY_TAG) {
-                        said.push(Said::Summarized);
+                        parts.push(Earlier::Said(Said::Summarized));
                         // The user's words are wrapped there. The rest is not from the user.
                         let own =
                             texts.filter_map(|text| text.strip_prefix(crate::context::USER_TAG));
-                        said.extend(own.map(|text| {
+                        parts.extend(own.map(|text| {
                             let text = text.trim_end();
-                            user(text.strip_suffix("</user_message>").unwrap_or(text))
+                            let text = text.strip_suffix("</user_message>").unwrap_or(text);
+                            Earlier::Said(user(text))
                         }));
                     } else if let Some(own) = own_text(message) {
-                        said.push(user(without_hook_context(own)));
+                        parts.push(Earlier::Said(user(without_hook_context(own))));
                     }
                 }
-                Role::Assistant => said.push(Said::Assistant(clean(&message.text_content()))),
-                Role::System | Role::Tool => {}
+                Role::Assistant => {
+                    parts.push(Earlier::Thought(clean(&message.thinking_content())));
+                    let text = clean(&message.text_content());
+                    parts.push(Earlier::Said(Said::Assistant(text)));
+                    let calls = message.tool_calls().into_iter().cloned();
+                    parts.extend(calls.map(|call| Earlier::Call(call, None)));
+                }
+                Role::Tool => {
+                    for part in &message.parts {
+                        let ContentPart::ToolResult(result) = part else {
+                            continue;
+                        };
+                        // The ids of a model may repeat, so it is the first that has none yet.
+                        let open = parts.iter_mut().find_map(|part| match part {
+                            Earlier::Call(call, open @ None) if call.id == result.tool_call_id => {
+                                Some(open)
+                            }
+                            _ => None,
+                        });
+                        if let Some(open) = open {
+                            *open = Some(ToolResultData {
+                                content: clean(&result.content),
+                                ..result.clone()
+                            });
+                        }
+                    }
+                }
+                Role::System => {}
             }
         }
-        said.retain(|s| !matches!(s, Said::User(text) | Said::Assistant(text) if text.is_empty()));
-        said
+        parts.retain(|part| match part {
+            Earlier::Said(Said::User(text) | Said::Assistant(text)) | Earlier::Thought(text) => {
+                !text.is_empty()
+            }
+            Earlier::Call(_, Some(result)) => !crate::agent::was_held_back(&result.content),
+            _ => true,
+        });
+        parts
     }
 
     /// Mends what would make a provider refuse the whole conversation: calls without a result,

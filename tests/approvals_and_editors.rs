@@ -48,6 +48,82 @@ fn harness(dir: &Path, mode: PermissionMode, approval: Arc<dyn ApprovalHandler>)
     AgentHarness::new(client, policy, AgentConfig::default())
 }
 
+#[test]
+fn accept_edits_changes_files_but_asks_before_all_else() {
+    let dir = TempDir::new().unwrap();
+    let no = Answers::new(ApprovalDecision::Deny);
+    let h = harness(dir.path(), PermissionMode::AcceptEdits, no.clone());
+    let write = |path: &str| {
+        let args = json!({ "path": path, "content": "text\n" });
+        h.execute_tool("write_file", args)
+    };
+    let out = write("a.txt");
+    assert!(!out.is_error, "{}", out.content);
+    let edit = json!({ "path": "a.txt", "old_string": "text", "new_string": "other" });
+    let out = h.execute_tool("edit_file", edit);
+    assert!(!out.is_error, "{}", out.content);
+    let now = || std::fs::read_to_string(dir.path().join("a.txt")).unwrap();
+    assert_eq!(now(), "other\n");
+    assert_eq!(no.asked(), 0, "an edit needs no question");
+
+    // Commands, the tools of servers, and files that decide what Kestrel may do.
+    let out = h.execute_tool("bash", json!({ "command": "echo x > a.txt" }));
+    assert!(out.is_error && now() == "other\n", "{}", out.content);
+    assert_eq!(no.asked(), 1);
+    assert!(h.policy.may_ask_about("ls", false));
+    assert!(h.policy.check_mcp_tool("docs", false).is_err());
+    assert_eq!(no.asked(), 2);
+    assert!(write("kestrel.toml").is_error);
+    assert!(!dir.path().join("kestrel.toml").exists());
+    assert!(write("../b.txt").is_error);
+    assert!(!dir.path().join("../b.txt").exists());
+
+    // What the user allowed for good needs no question here either.
+    h.policy.rules.write().unwrap().push(CommandRule {
+        command: "ls".into(),
+        ..Default::default()
+    });
+    let asked = no.asked();
+    assert!(h.policy.check_command("ls", false).is_ok());
+    assert_eq!(no.asked(), asked);
+
+    // Nobody to ask.
+    let nobody = Arc::new(kestrel::policy::AutoApprovalHandler { allow: false });
+    let h = harness(dir.path(), PermissionMode::AcceptEdits, nobody);
+    let refused = h.policy.check_command("make", false).unwrap_err();
+    assert!(
+        refused.to_string().contains("kestrel rules add"),
+        "{refused}"
+    );
+}
+
+#[test]
+fn modes_have_the_names_that_the_apps_show() {
+    use PermissionMode::*;
+    for (name, mode) in [
+        ("read-only", ReadOnly),
+        ("interactive", Interactive),
+        ("manual", Interactive),
+        ("accept-edits", AcceptEdits),
+        ("workspace-write", WorkspaceWrite),
+        ("auto", WorkspaceWrite),
+    ] {
+        assert_eq!(PermissionMode::named(name), Some(mode));
+        // In the settings too.
+        assert_eq!(
+            serde_json::from_value::<PermissionMode>(json!(name)).unwrap(),
+            mode
+        );
+        // Older versions have to understand what is saved.
+        assert_eq!(serde_json::to_value(mode).unwrap(), mode.as_str());
+    }
+    assert_eq!(PermissionMode::named("anything"), None);
+    let labels = [Interactive, AcceptEdits, WorkspaceWrite].map(|mode| mode.label());
+    assert_eq!(labels, ["Manual", "Accept edits", "Auto"]);
+    assert!(Interactive.is_stricter_than(AcceptEdits));
+    assert!(AcceptEdits.is_stricter_than(WorkspaceWrite));
+}
+
 fn sandboxed() -> bool {
     kestrel::sandbox::use_helper(Path::new(env!("CARGO_BIN_EXE_kestrel")));
     kestrel::sandbox::os_sandbox_available()
@@ -437,7 +513,8 @@ impl Editor {
                 verify: false,
                 ..Default::default()
             };
-            let harness = AgentHarness::new(Arc::new(client), policy, config);
+            let mut harness = AgentHarness::new(Arc::new(client), policy, config);
+            harness.undo_dir = Some(dir.join(".kestrel/undo"));
             Ok((harness, HarnessConfig::default()))
         };
         let server = std::thread::spawn(move || {
@@ -873,6 +950,11 @@ fn an_editor_hears_when_a_background_command_ends() {
         text.contains("sleep 1; exit 4") && text.contains("exit code 4"),
         "{text}"
     );
+    // Tells the chat which of its commands has ended.
+    assert_eq!(news["params"]["exitCode"], 4);
+    let id = news["params"]["taskId"].as_str().unwrap();
+    let names_it = |m: &Value| m["params"]["update"]["content"].to_string().contains(id);
+    assert!(seen.iter().any(names_it), "{id}");
 }
 
 #[test]
@@ -926,12 +1008,135 @@ fn an_editor_can_go_on_with_an_earlier_session() {
         let (_, reply) = editor.reply(method, params);
         assert!(reply["error"]["message"].is_string(), "{method}: {reply}");
     }
-    let mode = json!({ "sessionId": session, "configId": "mode", "value": "read-only" });
-    let (_, reply) = editor.reply("session/set_config_option", mode);
-    assert_eq!(
-        reply["result"]["configOptions"][0]["currentValue"],
-        "read-only"
+    // Read-only is offered only while the session is, so that the editor can show it.
+    let mut choose = |value: &str| {
+        let mode = json!({ "sessionId": session, "configId": "mode", "value": value });
+        let (_, reply) = editor.reply("session/set_config_option", mode);
+        let option = &reply["result"]["configOptions"][0];
+        assert_eq!(option["currentValue"], value);
+        let names = option["options"].as_array().unwrap().iter();
+        names.map(|mode| mode["name"].clone()).collect::<Vec<_>>()
+    };
+    let usual = ["Manual", "Accept edits", "Auto"];
+    assert_eq!(choose("accept-edits"), usual);
+    assert_eq!(choose("read-only")[0], "Read only");
+    assert_eq!(choose("interactive"), usual);
+}
+
+#[test]
+fn an_earlier_session_shows_its_steps_again() {
+    let dir = TempDir::new().unwrap();
+    std::fs::write(dir.path().join("a.txt"), "one\n").unwrap();
+    let answer = |n: usize, _: &CompletionRequest| match n {
+        1 => call("read_file", json!({ "path": "a.txt" })),
+        2 => call(
+            "edit_file",
+            json!({ "path": "a.txt", "old_string": "one", "new_string": "two" }),
+        ),
+        3 => call("read_file", json!({ "path": "missing.txt" })),
+        // It was read before, so this is not a new file, and what it held is not known later.
+        4 => call(
+            "write_file",
+            json!({ "path": "a.txt", "content": "three\n" }),
+        ),
+        5 => call("write_file", json!({ "path": "b.txt", "content": "new\n" })),
+        _ => Message::assistant_text("Done."),
+    };
+    let steps = |seen: &[Value]| -> Vec<Value> {
+        let updates = seen.iter().map(|m| m["params"]["update"].clone());
+        updates
+            .filter(|u| u["sessionUpdate"] == "tool_call")
+            .collect()
+    };
+    let titles = |steps: &[Value]| -> Vec<String> {
+        let title = |step: &Value| format!("{} {}", step["title"], step["status"]).replace('"', "");
+        steps.iter().map(title).collect()
+    };
+    let mut editor = Editor::new(answer);
+    let session = editor.open(dir.path());
+    editor.reply(
+        "session/set_mode",
+        json!({ "sessionId": session, "modeId": "accept-edits" }),
     );
+    let turn = editor.prompt(&session, "go");
+    let seen = editor.until(|m| m["id"] == turn);
+    // A step that is over is told in the past.
+    let ended = seen.iter().map(|m| &m["params"]["update"]);
+    let ended = ended.filter(|u| u["sessionUpdate"] == "tool_call_update");
+    let ended: Vec<_> = ended.map(|u| u["title"].as_str()).collect();
+    let [read, edited, new] = ["Read a.txt", "Edited a.txt", "Edited b.txt"].map(Some);
+    assert_eq!(ended, [read, edited, None, edited, new]);
+
+    let place = json!({ "sessionId": session, "cwd": dir.path(), "mcpServers": [] });
+    editor.reply("session/close", json!({ "sessionId": session }));
+    let (seen, reply) = editor.reply("session/load", place.clone());
+    let shown = steps(&seen);
+    assert_eq!(
+        titles(&shown),
+        [
+            "Read a.txt completed",
+            "Edited a.txt completed",
+            "Reading missing.txt failed",
+            "Edited a.txt completed",
+            "Edited b.txt completed",
+        ]
+    );
+    let change = &shown[1]["content"][0];
+    assert_eq!(
+        (&change["oldText"], &change["newText"]),
+        (&json!("one"), &json!("two"))
+    );
+    assert!(shown[0]["content"].is_null(), "{}", shown[0]);
+    assert_eq!(shown[3]["content"][0]["type"], "content");
+    assert_eq!(shown[4]["content"][0]["type"], "diff");
+    assert!(shown[4]["content"][0]["oldText"].is_null());
+    assert_eq!(said(&seen, "agent_message_chunk"), "Done.");
+    assert_eq!(reply["result"]["_meta"]["kestrel"]["canUndo"], true);
+
+    // What was undone is not offered again.
+    let turn = editor.prompt(&session, "/undo");
+    editor.until(|m| m["id"] == turn);
+    editor.reply("session/close", json!({ "sessionId": session }));
+    let (seen, reply) = editor.reply("session/load", place);
+    assert_eq!(steps(&seen).len(), 5);
+    assert_eq!(reply["result"]["_meta"]["kestrel"]["canUndo"], false);
+}
+
+#[test]
+fn an_earlier_session_leaves_out_what_only_the_model_was_told() {
+    let dir = TempDir::new().unwrap();
+    let write = |path: &str| call("write_file", json!({ "path": path, "content": "new" }));
+    let mut editor = Editor::new(move |n, _| match n {
+        // The first one waits, as the message has a question in it.
+        1 | 2 => write("a.txt"),
+        3 => Message::assistant_text("Done."),
+        _ => write("b.txt"),
+    });
+    let session = editor.open(dir.path());
+    let turn = editor.prompt(&session, "Can you add a.txt?");
+    let question = editor.until(is_question).pop().unwrap();
+    editor.choose(&question, "once");
+    let seen = editor.until(|m| m["id"] == turn);
+    assert!(dir.path().join("a.txt").exists(), "{seen:#?}");
+    editor.prompt(&session, "Add b.txt");
+    editor.until(is_question);
+    let cancel = json!({ "sessionId": session });
+    editor.send(json!({ "jsonrpc": "2.0", "method": "session/cancel", "params": cancel }));
+    editor.until(|m| m["result"]["stopReason"] == "cancelled");
+
+    editor.reply("session/close", json!({ "sessionId": session }));
+    let place = json!({ "sessionId": session, "cwd": dir.path(), "mcpServers": [] });
+    let (seen, _) = editor.reply("session/load", place);
+    let steps = updates(&seen, "tool_call").into_iter();
+    let steps: Vec<_> = steps
+        .map(|step| (step["title"].as_str().unwrap(), step["status"].as_str()))
+        .collect();
+    let (done, failed) = (Some("completed"), Some("failed"));
+    assert_eq!(steps, [("Edited a.txt", done), ("Editing b.txt", failed)]);
+    let answers = updates(&seen, "agent_message_chunk");
+    assert_eq!(said(&seen, "agent_message_chunk"), "Done.\n\n_(Stopped.)_");
+    let is_stopped = |u: &&&Value| u["_meta"]["kestrel"]["isStopped"] == true;
+    assert_eq!(answers.iter().filter(is_stopped).count(), 1);
 }
 
 #[test]
@@ -1189,4 +1394,137 @@ fn an_editor_can_rename_archive_and_delete_sessions() {
         assert_eq!(gone["result"], json!({}), "{gone}");
     }
     assert_eq!(titles(&mut editor, "include"), ["Yours"]);
+}
+
+/// Lets an editor allow all changes during a turn and stop it. The next prompt writes a file.
+fn after_a_mode_in_a_stopped_turn(later: Option<&str>) -> (TempDir, Vec<Value>, bool) {
+    let dir = TempDir::new().unwrap();
+    let mut editor = Editor::new(|n, _| match n {
+        1 => call(
+            "ask_user",
+            json!({ "question": "Which one?", "options": ["A", "B"] }),
+        ),
+        2 => call("write_file", json!({ "path": "new.txt", "content": "x" })),
+        _ => Message::assistant_text("Done."),
+    });
+    let session = editor.open(dir.path());
+    let turn = editor.prompt(&session, "First");
+    editor.until(is_question);
+    let mode = |mode: &str| json!({ "sessionId": session, "modeId": mode });
+    let (_, reply) = editor.reply("session/set_mode", mode("workspace-write"));
+    assert!(reply["error"].is_null(), "{reply}");
+    let cancel = json!({ "sessionId": session });
+    editor.send(json!({ "jsonrpc": "2.0", "method": "session/cancel", "params": cancel }));
+    let ended = editor.until(|m| m["id"] == turn && m["method"].is_null());
+    assert_eq!(ended.last().unwrap()["result"]["stopReason"], "cancelled");
+    if let Some(later) = later {
+        let (_, reply) = editor.reply("session/set_mode", mode(later));
+        assert!(reply["error"].is_null(), "{reply}");
+    }
+    let turn = editor.prompt(&session, "Second");
+    let seen = editor.until(|m| is_question(m) || (m["id"] == turn && m["method"].is_null()));
+    let asked = is_question(seen.last().unwrap());
+    if asked {
+        editor.choose(seen.last().unwrap(), "no");
+        editor.until(|m| m["id"] == turn && m["method"].is_null());
+    }
+    (dir, seen, asked)
+}
+
+#[test]
+fn a_mode_chosen_during_a_stopped_turn_does_not_outlive_a_later_choice() {
+    let (dir, seen, _) = after_a_mode_in_a_stopped_turn(Some("read-only"));
+    assert!(!dir.path().join("new.txt").exists(), "{seen:#?}");
+    let (dir, seen, asked) = after_a_mode_in_a_stopped_turn(Some("interactive"));
+    assert!(asked && !dir.path().join("new.txt").exists(), "{seen:#?}");
+    // Without a later choice, it holds.
+    let (dir, seen, asked) = after_a_mode_in_a_stopped_turn(None);
+    assert!(!asked && dir.path().join("new.txt").exists(), "{seen:#?}");
+}
+
+/// The option that the editor shows is another way to the mode.
+#[test]
+fn changing_the_mode_option_during_a_turn_succeeds() {
+    let dir = TempDir::new().unwrap();
+    let ask = json!({ "question": "Which one?", "options": ["A", "B"] });
+    let mut editor = Editor::new(move |n, _| match n {
+        1 => call("ask_user", ask.clone()),
+        2 => call("write_file", json!({ "path": "new.txt", "content": "x" })),
+        _ => Message::assistant_text("Done."),
+    });
+    let session = editor.open(dir.path());
+    let turn = editor.prompt(&session, "First");
+    let question = editor.until(is_question).pop().unwrap();
+    let choice = json!({ "sessionId": session, "configId": "mode", "value": "workspace-write" });
+    let (_, reply) = editor.reply("session/set_config_option", choice);
+    let options = reply["result"]["configOptions"].as_array();
+    let options = options.unwrap_or_else(|| panic!("{reply}"));
+    let mode = options
+        .iter()
+        .find(|option| option["id"] == "mode")
+        .unwrap();
+    assert_eq!(mode["currentValue"], "workspace-write");
+    let first = question["params"]["options"][0]["optionId"].as_str();
+    editor.choose(&question, first.unwrap());
+    let seen = editor.until(|m| is_question(m) || (m["id"] == turn && m["method"].is_null()));
+    assert!(!is_question(seen.last().unwrap()), "{seen:#?}");
+    assert!(dir.path().join("new.txt").exists(), "{seen:#?}");
+}
+
+#[test]
+fn a_message_that_the_model_never_saw_comes_back() {
+    let dir = TempDir::new().unwrap();
+    let mut editor = Editor::new(|n, _| match n {
+        1 => call(
+            "ask_user",
+            json!({ "question": "Which?", "options": ["A", "B"] }),
+        ),
+        _ => Message::assistant_text("Done."),
+    });
+    let session = editor.open(dir.path());
+    let turn = editor.prompt(&session, "First");
+    editor.until(is_question);
+    let late = json!({ "sessionId": session, "message": "One more thing" });
+    let (_, taken) = editor.reply("_kestrel/steer", late);
+    assert_eq!(taken["result"]["steered"], true, "{taken}");
+    let cancel = json!({ "sessionId": session });
+    editor.send(json!({ "jsonrpc": "2.0", "method": "session/cancel", "params": cancel }));
+    let seen = editor.until(|m| m["id"] == turn && m["method"].is_null());
+    let unsent = seen.iter().find(|m| m["method"] == "_kestrel/unsent");
+    let unsent = unsent.unwrap_or_else(|| panic!("{seen:#?}"));
+    assert_eq!(unsent["params"]["messages"], json!(["One more thing"]));
+    assert_eq!(unsent["params"]["sessionId"], session.as_str());
+}
+
+/// In WSL, what Windows starts is outside of the sandbox, so both have to be allowed.
+#[cfg(target_os = "linux")]
+#[test]
+fn programs_of_windows_need_the_setting_and_the_network() {
+    let program = "/mnt/c/Windows/System32/cmd.exe";
+    if !sandboxed() || !Path::new("/run/WSL").is_dir() || !Path::new(program).exists() {
+        return;
+    }
+    let dir = TempDir::new().unwrap();
+    let run = |is_set: bool, network: bool| {
+        let yes = Answers::new(ApprovalDecision::AllowOnce);
+        let mut h = harness(dir.path(), PermissionMode::WorkspaceWrite, yes.clone());
+        h.policy.sandbox_extra.windows_programs = is_set;
+        let command = format!("ls -A /mnt/wslg; {program} /c ver");
+        let out = h.execute_tool("bash", json!({ "command": command, "network": network }));
+        assert_eq!(yes.asked(), usize::from(network));
+        out.content
+    };
+    for (is_set, network, told) in [
+        (false, false, "sandbox_windows_programs = true"),
+        (false, true, "sandbox_windows_programs = true"),
+        (true, false, "`network: true`"),
+    ] {
+        let out = run(is_set, network);
+        assert!(!out.contains("Microsoft Windows"), "{out}");
+        assert!(out.contains(told), "{is_set} {network}: {out}");
+    }
+    let out = run(true, true);
+    assert!(out.contains("Microsoft Windows"), "{out}");
+    // The second view of the disk stays closed.
+    assert!(!out.contains("distro"), "{out}");
 }

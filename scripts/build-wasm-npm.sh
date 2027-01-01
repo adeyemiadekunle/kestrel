@@ -25,11 +25,25 @@ wasm-pack build crates/kestrel-wasm \
     --out-dir "$ABS_OUT_DIR" \
     --out-name kestrel_wasm
 
-# Overlay our curated @kestrel-code/wasm package.json, web demo, and docs.
+# Overlay our curated @kestrel-code/wasm package.json, TypeScript SDK, adapters, web demo, and docs.
 cp "${ROOT_DIR}/crates/kestrel-wasm/package.json" "${ABS_OUT_DIR}/package.json"
+cp "${ROOT_DIR}/crates/kestrel-wasm/js/index.js" "${ABS_OUT_DIR}/index.js"
+cp "${ROOT_DIR}/crates/kestrel-wasm/js/index.d.ts" "${ABS_OUT_DIR}/index.d.ts"
+cp "${ROOT_DIR}/crates/kestrel-wasm/js/mcp.js" "${ABS_OUT_DIR}/mcp.js"
+cp "${ROOT_DIR}/crates/kestrel-wasm/js/mcp.d.ts" "${ABS_OUT_DIR}/mcp.d.ts"
+cp "${ROOT_DIR}/crates/kestrel-wasm/js/sandbox.js" "${ABS_OUT_DIR}/sandbox.js"
+cp "${ROOT_DIR}/crates/kestrel-wasm/js/sandbox.d.ts" "${ABS_OUT_DIR}/sandbox.d.ts"
+cp "${ROOT_DIR}/crates/kestrel-wasm/js/edge.js" "${ABS_OUT_DIR}/edge.js"
+cp "${ROOT_DIR}/crates/kestrel-wasm/js/edge.d.ts" "${ABS_OUT_DIR}/edge.d.ts"
+cp "${ROOT_DIR}/crates/kestrel-wasm/js/local.js" "${ABS_OUT_DIR}/local.js"
+cp "${ROOT_DIR}/crates/kestrel-wasm/js/local.d.ts" "${ABS_OUT_DIR}/local.d.ts"
+cp "${ROOT_DIR}/crates/kestrel-wasm/js/bridge.js" "${ABS_OUT_DIR}/bridge.js"
+cp "${ROOT_DIR}/crates/kestrel-wasm/js/bridge.d.ts" "${ABS_OUT_DIR}/bridge.d.ts"
+cp "${ROOT_DIR}/crates/kestrel-wasm/js/ide.js" "${ABS_OUT_DIR}/ide.js"
+cp "${ROOT_DIR}/crates/kestrel-wasm/js/ide.d.ts" "${ABS_OUT_DIR}/ide.d.ts"
 mkdir -p "${ABS_OUT_DIR}/web"
 cp "${ROOT_DIR}/crates/kestrel-wasm/web/index.html" "${ABS_OUT_DIR}/web/index.html"
-cp "${ROOT_DIR}/README.md" "${ABS_OUT_DIR}/README.md"
+cp "${ROOT_DIR}/crates/kestrel-wasm/README.md" "${ABS_OUT_DIR}/README.md"
 cp "${ROOT_DIR}/LICENSE" "${ABS_OUT_DIR}/LICENSE"
 rm -f "${ABS_OUT_DIR}/.gitignore"
 

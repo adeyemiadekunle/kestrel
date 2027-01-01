@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import collections
+import contextlib
 import inspect
 import json
 import logging
@@ -58,8 +59,8 @@ class PromptResult:
     unsent: List[str] = field(default_factory=list)
     """Messages given to `steer()` that the model never saw, because the turn was stopped."""
     outcome: str = ""
-    """How the turn ended: `finished`, `step_limit`, `spending_limit`, `checks_failed` or
-    `stopped`. New versions can add others."""
+    """How the turn ended: `finished`, `step_limit`, `spending_limit`, `checks_failed`,
+    `no_answer` (the model refused, or said nothing) or `stopped`. New versions can add others."""
     answer: Any = None
     """The answer to a prompt with a `schema`. None if the turn ended before the model gave one."""
 
@@ -196,16 +197,21 @@ class _WorktreesApi:
     def create(
         self, *, label: Optional[str] = None, base: Optional[str] = None
     ) -> Dict[str, Any]:
-        return dict(self._c.rpc("worktree.create", {"label": label, "base": base}))
+        asking = self._c._asking("worktree")
+        return dict(self._c.rpc("worktree.create", {"label": label, "base": base, **asking}))
 
     def diff(self, worktree_id: str) -> str:
         return str(self._c.rpc("worktree.diff", {"id": worktree_id}).get("diff", ""))
 
     def merge(self, worktree_id: str, *, cleanup: bool = True) -> Dict[str, Any]:
-        return dict(self._c.rpc("worktree.merge", {"id": worktree_id, "cleanup": cleanup}))
+        asking = self._c._asking("worktree")
+        params = {"id": worktree_id, "cleanup": cleanup, **asking}
+        return dict(self._c.rpc("worktree.merge", params))
 
     def remove(self, worktree_id: str, *, force: bool = True) -> Dict[str, Any]:
-        return dict(self._c.rpc("worktree.remove", {"id": worktree_id, "force": force}))
+        asking = self._c._asking("worktree")
+        params = {"id": worktree_id, "force": force, **asking}
+        return dict(self._c.rpc("worktree.remove", params))
 
 
 class _ModelsApi:
@@ -302,6 +308,7 @@ class KestrelClient:
         self._closed = False
         self._exited = False
         self._stderr_tail: "Deque[str]" = collections.deque(maxlen=50)
+        self._asks_for: Optional[List[str]] = None
 
         self.skills = _SkillsApi(self)
         self.plugins = _PluginsApi(self)
@@ -595,6 +602,16 @@ class KestrelClient:
     def info(self) -> Dict[str, Any]:
         return self.rpc("harness.info", {})
 
+    def _asking(self, what: str) -> Dict[str, bool]:
+        """What to send with `what` so that it asks this program. Older versions of Kestrel
+        cannot."""
+        questions, approvals = self._on_question is not None, self._on_approval is not None
+        if not questions and not approvals:
+            return {}
+        if self._asks_for is None:
+            self._asks_for = list(self.info().get("asks_for") or [])
+        return {"questions": questions, "approvals": approvals} if what in self._asks_for else {}
+
     def prompt(
         self,
         prompt_text: str,
@@ -654,7 +671,8 @@ class KestrelClient:
         expand_commands: bool = True,
         schema: Optional[Dict[str, Any]] = None,
     ) -> Iterator[Dict[str, Any]]:
-        """Yields live HarnessEvent dicts while a prompt runs, ending with `PromptCompleted`."""
+        """Yields live HarnessEvent dicts while a prompt runs, ending with `PromptCompleted`.
+        Leaving the loop early stops the turn."""
         ev_queue: "queue.Queue[Tuple[str, Any]]" = queue.Queue()
 
         def listener(ev: Dict[str, Any]) -> None:
@@ -677,15 +695,35 @@ class KestrelClient:
 
         t = threading.Thread(target=runner, daemon=True)
         t.start()
-        while True:
-            kind, payload = ev_queue.get()
-            if kind == "event":
-                yield payload
-            elif kind == "done":
-                yield {"type": "PromptCompleted", "result": payload}
-                break
-            else:
-                raise payload
+        is_over = False
+        try:
+            while True:
+                kind, payload = ev_queue.get()
+                is_over = kind != "event"
+                if kind == "event":
+                    yield payload
+                elif kind == "done":
+                    yield {"type": "PromptCompleted", "result": payload}
+                    break
+                else:
+                    raise payload
+        finally:
+            if not is_over:
+                self._leave(t)
+
+    def _leave(self, turn: threading.Thread) -> None:
+        """Stops a turn that nobody follows any more, and waits until the session is free."""
+
+        def stop() -> None:
+            with contextlib.suppress(KestrelRpcError):
+                self.stop()
+
+        # Python can also clean up a forgotten generator on a thread that the answer needs.
+        if threading.current_thread() in (self._reader_thread, self._event_thread):
+            threading.Thread(target=stop, daemon=True).start()
+            return
+        stop()
+        turn.join()
 
     def exec_code(
         self,
@@ -697,7 +735,7 @@ class KestrelClient:
     ) -> CodeExecResult:
         res = self.rpc(
             "codemode.exec",
-            {"code": code, "dry_run": dry_run, "atomic": atomic},
+            {"code": code, "dry_run": dry_run, "atomic": atomic, **self._asking("codemode.exec")},
             timeout=timeout,
         )
         return CodeExecResult(
@@ -761,7 +799,9 @@ class KestrelClient:
         )
 
     def set_mode(self, mode: str) -> Dict[str, Any]:
-        """Changes the session permission mode (`read-only`, `workspace-write`, or `interactive`)."""
+        """Changes the session permission mode (`read-only`, `interactive`, `accept-edits`, or `workspace-write`).
+
+        `manual` and `auto` are other names of `interactive` and `workspace-write`."""
         return self.rpc("session.set_mode", {"mode": mode})
 
     def list_tasks(self) -> List[Dict[str, Any]]:
@@ -1128,6 +1168,8 @@ class AsyncKestrelClient:
         schema: Optional[Dict[str, Any]] = None,
         images: Optional[List[Dict[str, str]]] = None,
     ) -> AsyncIterator[Dict[str, Any]]:
+        """Like `KestrelClient.stream_prompt`. After leaving the loop early, the turn stops when the
+        generator is closed: wrap it in `contextlib.aclosing` to wait for that."""
         self._loop = loop = asyncio.get_running_loop()
         q: "asyncio.Queue[Tuple[str, Any]]" = asyncio.Queue()
 
@@ -1145,14 +1187,23 @@ class AsyncKestrelClient:
                 loop.call_soon_threadsafe(q.put_nowait, ("err", exc))
 
         threading.Thread(target=worker, daemon=True).start()
-        while True:
-            kind, payload = await q.get()
-            if kind == "item":
-                yield payload
-            elif kind == "end":
-                break
-            else:
-                raise payload
+        is_over = False
+        try:
+            while True:
+                kind, payload = await q.get()
+                is_over = kind != "item"
+                if kind == "item":
+                    yield payload
+                elif kind == "end":
+                    break
+                else:
+                    raise payload
+        finally:
+            if not is_over:
+                with contextlib.suppress(KestrelRpcError):
+                    await asyncio.to_thread(self._sync.stop)
+                while (await q.get())[0] == "item":
+                    pass
 
     async def exec_code(
         self, code: str, *, dry_run: bool = False, atomic: bool = True
@@ -1232,7 +1283,10 @@ class KestrelHttpClient:
                 parsed = json.loads(raw)
                 msg = parsed.get("error", raw)
             except Exception:
-                msg = raw
+                parsed, msg = {}, raw
+            # A script that failed also has a result, as over stdio.
+            if isinstance(parsed.get("is_error"), bool) and "content" in parsed:
+                return dict(parsed)
             raise KestrelRpcError(str(msg), exc.code) from exc
 
     def health(self) -> Dict[str, Any]:

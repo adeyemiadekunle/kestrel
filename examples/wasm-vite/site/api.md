@@ -6,7 +6,7 @@
 | `kestrel serve --http 127.0.0.1:7788` | Requests over HTTP. [A part of it](#over-http) works there |
 | `kestrel run "…" --json-events` | One task. It prints an [event](#events) per line |
 
-`--workspace`, `--model` and `--mode` choose the project, the model and what Kestrel may do, `--add-dir ../api` lets it [work in another folder too](../docs/#work-in-several-folders) (from version 0.11.0 on), `--max-cost 2` stops a session when it has cost $2, and `--thinking high` lets the model think more. This page describes version 0.13.0.
+`--workspace`, `--model` and `--mode` choose the project, the model and what Kestrel may do, `--add-dir ../api` lets it [work in another folder too](../docs/#work-in-several-folders) (from version 0.11.0 on), `--max-cost 2` stops a session when it has cost $2, and `--thinking high` lets the model think more. This page describes version 0.14.0.
 
 ## Send a request
 
@@ -31,7 +31,7 @@ A `?` marks what you can leave out.
 | `session.prompt` | `prompt`, `images?` (list of `{"media_type", "data_base64"}`), `expand_commands?` (default true: a `/command` stands for its text), `queue?` (wait for the running turn instead of failing), `questions?` (the model and MCP servers [can ask you](#questions)), `approvals?` (Kestrel asks your program via `approval.ask` before commands or edits in interactive mode), `schema?` (the answer has to be [JSON that fits it](#answers-as-json)) | `reply`, `answer` (with a `schema`), `stopped`, `outcome` (as in [`turn_finished`](#events)), `usage`, `estimated_cost_usd`, `turns_completed`, `session_id`, `unsent` (messages that the model never saw) |
 | `session.steer` | `message`, for the running turn | `accepted` |
 | `session.stop` | | `stopped`: whether a turn was running |
-| `session.set_mode` | `mode`: `read-only`, `workspace-write`, or `interactive` | `permission_mode`, `label` |
+| `session.set_mode` | `mode`: `read-only`, `interactive`, `accept-edits`, or `workspace-write` | `permission_mode`, `label` |
 | `session.switch_model` | `model`, `base_url?`, `api_key?`, `queue?` | `model`, `context_window`, `base_url` |
 | `session.set_max_cost` | `max_cost_usd`: what the whole session may cost, or null for no limit | `max_cost_usd` |
 | `session.set_thinking` | `level`: `low`, `medium`, `high`, `xhigh`, `max`, or null for what the settings say | `level`: what the model really gets, `levels`: those it has |
@@ -60,7 +60,7 @@ A `?` marks what you can leave out.
 
 | Method | Parameters | Result |
 |---|---|---|
-| `harness.info` | | `version`, `session_id`, `model`, `permission_mode`, `workspace`, `administrator_rules` (one line for each), and from version 0.11.0 on `reports_to` (where [reports](https://github.com/kunemi-group/kestrel#reports-for-your-company) go, or `null`) |
+| `harness.info` | | `version`, `session_id`, `model`, `permission_mode`, `workspace`, `administrator_rules` (one line for each), and from version 0.11.0 on `reports_to` (where [reports](https://github.com/kunemi-group/kestrel#reports-for-your-company) go, or `null`), and from version 0.14.0 on `asks_for`: what else than prompts takes `approvals`, which is `codemode.exec` and `worktree` |
 | `models.list` | `provider?` | `models` |
 | `session.list` | `query?`: words that were said, `archived?`: only the archived ones, from version 0.11.0 on | `sessions`: the saved ones, each with `session_id`, `title`, `model`, `turns_completed`, `modified`, `is_copy`, `excerpt`, and from version 0.11.0 on `pinned` and `archived` |
 | `tasks.list` | | `tasks`: running and finished background commands |
@@ -132,7 +132,7 @@ An MCP server can also ask while one of its tools runs, for example which accoun
 
 If the turn is stopped, the question is void. Without `questions`, and always over HTTP, the model decides by itself.
 
-With `"approvals": true` in a `session.prompt`, Kestrel sends `approval.ask` with `{"action", "can_save"}` whenever a command, write, or external tool needs approval. Answer with `{"decision": "allow_once" | "always_session" | "always_save" | "deny", "note?": "..."}` (or `{"approved": true | false}`).
+With `"approvals": true` in a `session.prompt`, and from version 0.14.0 on also in `codemode.exec`, `worktree.create`, `worktree.merge` and `worktree.remove`, Kestrel sends `approval.ask` with `{"action", "can_save"}` whenever a command, write, or external tool needs approval. Answer with `{"decision": "allow_once" | "always_session" | "always_save" | "deny", "note?": "..."}` (or `{"approved": true | false}`).
 
 ## Events
 
@@ -141,11 +141,11 @@ Each has a `type`. New versions can add types and fields, so skip what you do no
 | `type` | Fields | |
 |---|---|---|
 | `step_started` | `step`, `max_steps`, `model` | The model is asked |
-| `status` | `activity`, `detail` | What Kestrel is doing, such as `thinking` or `running_tool` |
+| `status` | `activity`, `detail` | What Kestrel is doing, such as `thinking`, `running_tool` or `preparing_sandbox` |
 | `text_delta`, `thinking_delta` | `text` | The next part of the reply, or of the model's thoughts |
 | `reply_discarded` | | The text of this step so far is void, as it starts again |
 | `tool_call_requested` | `id`, `name`, `arguments` | |
-| `tool_call_completed` | `id`, `name`, `is_error`, `preview`, `duration_ms` | |
+| `tool_call_completed` | `id`, `name`, `is_error`, `preview`, `duration_ms` | The time is without waiting for an approval or an answer |
 | `edits_checked` | `passed`, `report` | Whether the edited code compiles |
 | `context_compacted` | `before_est_tokens`, `after_est_tokens` | Earlier messages were replaced by a summary |
 | `retry_scheduled` | `attempt`, `wait_ms`, `reason` | A request failed and is sent again |
@@ -156,7 +156,7 @@ Each has a `type`. New versions can add types and fields, so skip what you do no
 | `notice` | `text` | Something you should know, such as a hook that failed |
 | `subagent` | `id`, `role`, `event` | An event of a subagent |
 | `turn_stopped` | | |
-| `turn_finished` | `steps`, `usage`, `cost_usd`, `outcome`, `session_id`, `answer?` | `answer` is there with a [`schema`](#answers-as-json). `outcome` is `finished`, `step_limit`, `spending_limit`, `checks_failed` or `stopped` |
+| `turn_finished` | `steps`, `usage`, `cost_usd`, `outcome`, `session_id`, `answer?` | `answer` is there with a [`schema`](#answers-as-json). `outcome` is `finished`, `step_limit`, `spending_limit`, `checks_failed`, `no_answer` (the model refused, or said nothing) or `stopped` |
 
 From version 0.11.0 on, `kestrel serve --stdio` also sends the notification `task.ended` when a background command of the model has ended by itself, which can be long after the prompt. Its `params` have the `id`, `label`, `command`, `exit_code` (null if a signal ended it), `log_path`, `started_at` and `finished_at`. The model hears of it with the next prompt.
 
@@ -180,9 +180,9 @@ Every request needs the header `Authorization: Bearer <token>`, except `/health`
 
 | Address | Like |
 |---|---|
-| `GET /health` | Whether it runs (never blocks while a prompt runs) |
+| `GET /health` | Whether it runs (never blocks while a prompt runs). With the token, also `model` and `session_id` |
 | `POST /v1/prompt` | `session.prompt`. With the header `Accept: text/event-stream`, it streams each event live as it happens, followed by `done` with the result |
-| `POST /v1/stop` | `session.stop`. Stops an active prompt immediately |
+| `POST /v1/stop` | `session.stop`. Stops an active prompt immediately. One that is streamed also stops when its client goes away |
 | `POST /v1/steer` | `session.steer`. Steers an active prompt without waiting for it to finish |
 | `POST /v1/btw` | `session.btw`. Ephemeral side question without changing session history |
 | `GET /v1/diff` | `session.diff` (optional `?scope=session` or `?scope=turn`) |

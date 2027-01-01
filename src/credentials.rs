@@ -267,6 +267,12 @@ pub(crate) fn lock_for(account: &str, base_url: &str) -> Result<std::fs::File> {
 /// would lose one of the keys.
 const INDEX_LOCK: &str = "index";
 
+/// Held while a settings file is read and written again. Without a place for it, settings can be
+/// changed nevertheless.
+pub(crate) fn lock_settings() -> Option<std::fs::File> {
+    lock_file("settings").ok()
+}
+
 fn lock_file(name: &str) -> Result<std::fs::File> {
     let dir = index_path().context("no user config directory on this system")?;
     let dir = dir.with_file_name("locks");

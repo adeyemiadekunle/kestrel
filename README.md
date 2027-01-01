@@ -207,7 +207,16 @@ In VS Code, a chat works in all folders of the window. Other editors can name mo
 
 **VS Code**, and editors made from it: from version 0.10.0 on, there is [an extension](https://github.com/kunemi-group/kestrel/tree/main/editors/vscode) with a chat beside your code. Download `kestrel-vscode-….vsix` from [the release](https://github.com/kunemi-group/kestrel/releases/latest), and choose **Install from VSIX…** in the menu of the Extensions view.
 
-`kestrel acp` works inside other editors that speak the [Agent Client Protocol](https://agentclientprotocol.com). Start `kestrel` once in a terminal first, to choose a model and save its key. Then add Kestrel to the settings of the editor.
+`kestrel acp` works inside other editors that speak the [Agent Client Protocol](https://agentclientprotocol.com). Start `kestrel` once in a terminal first, to choose a model and save its key. Then register Kestrel automatically with one command:
+
+```bash
+kestrel acp install zed          # updates Zed's settings.json
+kestrel acp install jetbrains    # updates ~/.jetbrains/acp.json (add --idea-mcp for IDE MCP tools)
+kestrel acp install all          # configures both Zed and JetBrains
+kestrel acp status               # check configuration & binary path
+```
+
+Or add Kestrel manually to the settings of your editor (see [editors/zed](https://github.com/kunemi-group/kestrel/tree/main/editors/zed), [editors/jetbrains](https://github.com/kunemi-group/kestrel/tree/main/editors/jetbrains), and [editors/acp-registry](https://github.com/kunemi-group/kestrel/tree/main/editors/acp-registry)):
 
 **Zed**, in `settings.json`:
 
@@ -224,7 +233,7 @@ In VS Code, a chat works in all folders of the window. Other editors can name mo
 ```json
 {
   "agent_servers": {
-    "Kestrel": { "command": "/full/path/to/kestrel", "args": ["acp"] }
+    "Kestrel": { "command": "/full/path/to/kestrel", "args": ["acp"], "use_idea_mcp": false }
   }
 }
 ```
@@ -290,7 +299,7 @@ For any other server that speaks the OpenAI format:
 kestrel models add my-model --spec compatible/<model> --base-url https://my.host/v1
 ```
 
-You can also set a `--fast-model` for summaries and searches, a `--planner-model`, and a `--fallback-model` for when the main one fails.
+You can also set a `--fast-model` for summaries and searches, a `--planner-model`, and a `--fallback-model` for when the main one fails, also because its key is refused or the model is gone.
 
 ### Models in your company's cloud
 
@@ -326,11 +335,13 @@ Keys are saved in the macOS Keychain, Windows Credential Manager or Linux Secret
 
 | Mode | |
 |---|---|
-| `read-only` | Reads files, and changes and runs nothing |
-| `workspace-write` | Changes files in the project and runs commands, without asking (default). Asks before a command uses the network |
-| `interactive` | Asks before each change and command |
+| `auto` | Changes files in the project and runs commands, without asking (default). Asks before a command uses the network |
+| `accept-edits` | Changes files in the project without asking, and asks before everything else, such as a command |
+| `manual` | Asks before each change and command |
 
-On macOS, on Windows, and on Linux with `bubblewrap` installed, commands and language servers run in a sandbox: they can change files only in the project and in temporary folders, and have no network unless you allow it. [Windows cannot fully keep the last part](#the-sandbox-on-windows). If you start Kestrel in a subfolder or a linked worktree of a Git repository, they can also commit to it, but not change its settings and hooks. They can read most of your files, but not the keys in `~/.ssh`, `~/.aws`, `~/.azure`, `~/.config/gcloud`, `~/.kube`, `~/.gnupg` and the macOS Keychain, except for programs such as `git` and `aws` that you allow to use the network. `kestrel doctor` shows whether yours works. Commands do not get Kestrel's API keys, and neither do they get `GH_TOKEN` and `GITHUB_TOKEN`, except for `gh` when you allow it to use the network. Without a sandbox, sign in with `gh auth login` instead. Every tool call is logged in `.kestrel/audit.jsonl`.
+Choose one with `--mode`, `/mode` or `default_mode` in the settings. `auto` is also called `workspace-write`, and `manual` is `interactive`: these are the names in saved settings, the SDKs and `kestrel serve`. For scripts, servers and the [GitHub Action](https://kunemi-group.github.io/kestrel/code/#github-actions) there is `read-only` too, which changes and runs nothing. The apps do not offer it.
+
+On macOS, on Windows, and on Linux with `bubblewrap` installed, commands and language servers run in a sandbox: they can change files only in the project and in temporary folders, and have no network unless you allow it. [Windows cannot fully keep the last part](#the-sandbox-on-windows). If you start Kestrel in a subfolder or a linked worktree of a Git repository, they can also commit to it, but not change its settings and hooks. They can read most of your files, but not the keys in `~/.ssh`, `~/.aws`, `~/.azure`, `~/.config/gcloud`, `~/.kube`, `~/.gnupg` and the macOS Keychain, except for programs such as `git` and `aws` that you allow to use the network. `kestrel doctor` shows whether yours works. In WSL, commands in the sandbox cannot start programs of Windows, such as `cmd.exe` or the Git Credential Manager, unless you allow it. Commands do not get Kestrel's API keys, and neither do they get `GH_TOKEN` and `GITHUB_TOKEN`, except for `gh` when you allow it to use the network. Without a sandbox, sign in with `gh auth login` instead. Every tool call is logged in `.kestrel/audit.jsonl`.
 
 When a command needs the network, such as `npm install`, Kestrel asks you. Without anyone to ask, as with `kestrel run` in a script, it is refused. You can decide in advance about individual commands:
 
@@ -344,7 +355,7 @@ kestrel rules remove "npm install *"
 
 Rules catch accidents. They cannot stop a command that is written in another way on purpose, so use `read-only` or `interactive` where that matters.
 
-If a command needs more, name it in your own settings: `sandbox_writable = ["~/.gradle"]` for a folder outside of the project, `sandbox_readable = ["~/.ssh"]` to sign commits with an SSH key, and `sandbox_localhost = true` for tests that start a server on macOS.
+If a command needs more, name it in your own settings: `sandbox_writable = ["~/.gradle"]` for a folder outside of the project, `sandbox_readable = ["~/.ssh"]` to sign commits with an SSH key, `sandbox_localhost = true` for tests that start a server on macOS, and `sandbox_windows_programs = true` to start programs of Windows from WSL, such as the Git Credential Manager. The last one holds only for commands that you let use the network, and what they start there runs outside of the sandbox.
 
 A command with network access can also save packages in the cache of the package manager, where other projects use them. It can send away what it can read, and reach other programs on your computer, so allow only those you know.
 
@@ -633,13 +644,28 @@ Kestrel also reads what a project already has for Claude Code. It never changes 
 
 ## Use it from your own programs
 
-| Language | Install | Guide |
+| Language / Runtime | Install | Guide |
 |---|---|---|
 | Node.js, TypeScript | `npm install @kestrel-code/sdk` | [README](https://github.com/kunemi-group/kestrel/blob/main/sdks/node/README.md) |
 | Python | `pip install kestrel-code-sdk` | [README](https://github.com/kunemi-group/kestrel/blob/main/sdks/python/README.md) |
 | Rust | `cargo add kestrel-sdk` | [Documentation](https://docs.rs/kestrel-sdk) |
-| Browsers (WebAssembly) | `npm install @kestrel-code/wasm` | [Example](https://github.com/kunemi-group/kestrel/tree/main/examples/wasm-vite) |
+| WebAssembly (Browser / Edge / Node / Mobile) | `npm install @kestrel-code/wasm` | [WASM SDK README](https://github.com/kunemi-group/kestrel/blob/main/crates/kestrel-wasm/README.md) · [Browser Demo](https://github.com/kunemi-group/kestrel/tree/main/examples/wasm-vite) |
+| WASI (Go / Python / Java / .NET) | `./scripts/build-wasi.sh` | [WASI README & Starters](https://github.com/kunemi-group/kestrel/tree/main/crates/kestrel-wasi) |
 | GitHub Actions | from version 0.10.0 on | [Review pull requests](https://kunemi-group.github.io/kestrel/code/#github-actions) |
+
+**Node.js / TypeScript (`@kestrel-code/sdk`):**
+
+```ts
+import { KestrelClient } from "@kestrel-code/sdk";
+
+const client = await KestrelClient.connect({ workspace: ".", model: "gemini/gemini-4-neon" });
+for await (const event of client.streamPrompt("Fix the failing tests")) {
+  console.log(event);
+}
+await client.close();
+```
+
+**Python (`kestrel-code-sdk`):**
 
 ```python
 from kestrel_sdk import KestrelClient
@@ -649,7 +675,32 @@ with KestrelClient(workspace=".", model="gemini/gemini-4-neon") as client:
         print(event)
 ```
 
-The Node.js and Python packages need the `kestrel` program. Other programs can connect to `kestrel serve`, with `--mcp`, `--stdio` (JSON-RPC) or `--http 127.0.0.1:7788`. [All methods, events and addresses](https://kunemi-group.github.io/kestrel/api/)
+**WebAssembly — Browser, Edge Workers, Node sandboxes, Mobile WebViews (`@kestrel-code/wasm`, no CLI binary needed):**
+
+```ts
+import { Kestrel } from "@kestrel-code/wasm";
+
+const kestrel = await Kestrel.create();
+kestrel.addTool(
+  {
+    name: "fetch_doc",
+    description: "Fetch documentation by path",
+    parameters: { type: "object", properties: { path: { type: "string" } }, required: ["path"] },
+  },
+  async ({ path }) => (await fetch(`https://example.com${String(path)}`)).text(),
+);
+const report = await kestrel.executeCode({
+  code: `return tools.fetch_doc({ path: "/intro" }).content.slice(0, 120);`,
+  limits: { maxSteps: 50_000, timeoutMs: 10_000 },
+  policy: { allowTools: ["fetch_doc"] },
+});
+console.log(report.return_value);
+kestrel.dispose();
+```
+
+`@kestrel-code/wasm` also ships subpath adapters for remote HTTP MCP servers (`@kestrel-code/wasm/mcp`), multi-tenant server-side sandboxes (`@kestrel-code/wasm/sandbox`), Cloudflare/Deno/Vercel Edge MCP servers (`@kestrel-code/wasm/edge`), offline Ollama/WebLLM + OPFS workspaces (`@kestrel-code/wasm/local`), React Native/Capacitor/Tauri WebView RPC bridges (`@kestrel-code/wasm/bridge`), and browser IDEs like `vscode.dev` (`@kestrel-code/wasm/ide`).
+
+The Node.js (`@kestrel-code/sdk`) and Python (`kestrel-code-sdk`) packages need the `kestrel` program. Other programs can connect to `kestrel serve`, with `--mcp`, `--stdio` (JSON-RPC) or `--http 127.0.0.1:7788`. [All methods, events and addresses](https://kunemi-group.github.io/kestrel/api/)
 
 ## Open Source & Contributing
 
@@ -662,7 +713,8 @@ Kestrel is **100% open source under the [MIT License](https://github.com/kunemi-
 | `src/` | CLI, interactive TUI, agent harness loop, OS sandboxes (macOS/Linux/Windows), MCP client, ACP & JSON-RPC/HTTP server (`kestrel-code`) |
 | `crates/kestrel-core` | Portable zero-OS core: provider capabilities, request normalizers, BM25 tool search, Code Mode VM (`kestrel-code-core`) |
 | `crates/kestrel-sdk` | Embeddable headless Rust SDK (`kestrel-sdk`) |
-| `crates/kestrel-wasm` | WebAssembly bindings for browsers & Edge runtimes (`@kestrel-code/wasm`) |
+| `crates/kestrel-wasm` | WebAssembly SDK & adapters for browsers, Edge workers, Node sandboxes, WebViews, and browser IDEs (`@kestrel-code/wasm`) |
+| `crates/kestrel-wasi` | Single-artifact WASI runtime that speaks JSON-RPC over stdin and stdout, with Go/Python/Java/.NET starters (`kestrel-wasi`) |
 | `sdks/node` & `sdks/python` | Official TypeScript/Node.js (`@kestrel-code/sdk`) and Python (`kestrel-code-sdk`) SDKs |
 | `editors/vscode` | VS Code extension speaking the Agent Client Protocol (`kestrel acp`) |
 | `examples/wasm-vite` | The Kestrel website and live in-browser WebAssembly demo |

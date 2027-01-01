@@ -6,21 +6,31 @@ use anyhow::{bail, Context, Result};
 use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
-use std::io::{self, BufRead, Write};
+use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{mpsc, Arc, Mutex, RwLock};
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ValueEnum, Default)]
 #[serde(rename_all = "kebab-case")]
 #[non_exhaustive]
 pub enum PermissionMode {
-    /// Reads files, and changes and runs nothing.
+    /// Reads files, and changes and runs nothing. The apps do not offer it, but it still works, as
+    /// for planning, for administrators and in the GitHub Action.
+    #[value(hide = true)]
     ReadOnly,
     /// Changes files in the workspace and runs commands, without asking.
     #[default]
-    #[serde(alias = "yolo")] // An old name for the same behavior, still found in config files.
+    // `yolo` is an old name for the same behavior, still found in config files.
+    #[serde(alias = "yolo", alias = "auto")]
+    #[value(name = "auto", alias = "workspace-write")]
     WorkspaceWrite,
+    /// Changes files in the workspace without asking, and asks before everything else, such as a
+    /// command.
+    AcceptEdits,
     /// Asks before each change and command.
+    #[serde(alias = "manual")]
+    #[value(name = "manual", alias = "interactive")]
     Interactive,
 }
 
@@ -29,6 +39,7 @@ impl PermissionMode {
         match self {
             Self::ReadOnly => "read-only",
             Self::WorkspaceWrite => "workspace-write",
+            Self::AcceptEdits => "accept-edits",
             Self::Interactive => "interactive",
         }
     }
@@ -37,9 +48,21 @@ impl PermissionMode {
     pub fn label(&self) -> &'static str {
         match self {
             Self::ReadOnly => "Read only",
-            Self::Interactive => "Ask first",
-            Self::WorkspaceWrite => "Work in project",
+            Self::Interactive => "Manual",
+            Self::AcceptEdits => "Accept edits",
+            Self::WorkspaceWrite => "Auto",
         }
+    }
+
+    /// The mode of this name, as in the settings. `auto` and `manual` are what the apps call two of
+    /// them.
+    pub fn named(name: &str) -> Option<Self> {
+        <Self as ValueEnum>::from_str(name, false).ok()
+    }
+
+    /// Whether this one asks before a command.
+    pub fn asks_before_commands(&self) -> bool {
+        matches!(self, Self::Interactive | Self::AcceptEdits)
     }
 
     /// Whether this one lets the agent do less without asking.
@@ -47,7 +70,8 @@ impl PermissionMode {
         let freedom = |mode| match mode {
             Self::ReadOnly => 0,
             Self::Interactive => 1,
-            Self::WorkspaceWrite => 2,
+            Self::AcceptEdits => 2,
+            Self::WorkspaceWrite => 3,
         };
         freedom(*self) < freedom(other)
     }
@@ -172,6 +196,62 @@ impl AnswerHandler {
     }
 }
 
+thread_local! {
+    static WAITED: std::cell::Cell<Duration> = const { std::cell::Cell::new(Duration::ZERO) };
+}
+
+/// How long this thread has waited for answers of the user so far.
+pub(crate) fn waited_for_user() -> Duration {
+    WAITED.get()
+}
+
+/// Measures how long the user takes to answer, which is not the time of the tool that asks.
+pub(crate) struct TimedApproval(pub Arc<dyn ApprovalHandler>);
+
+impl TimedApproval {
+    fn timed<R>(&self, ask: impl FnOnce(&dyn ApprovalHandler) -> R) -> R {
+        let (before, start) = (WAITED.get(), Instant::now());
+        let answer = ask(&*self.0);
+        // Not added to what is there now, as there can be another one of these inside.
+        WAITED.set(before + start.elapsed());
+        answer
+    }
+}
+
+impl ApprovalHandler for TimedApproval {
+    fn confirm(&self, action_summary: &str) -> bool {
+        self.timed(|user| user.confirm(action_summary))
+    }
+
+    fn decide(&self, action_summary: &str) -> ApprovalDecision {
+        self.timed(|user| user.decide(action_summary))
+    }
+
+    fn decide_in_person(&self, action_summary: &str) -> ApprovalDecision {
+        self.timed(|user| user.decide_in_person(action_summary))
+    }
+
+    fn ask(&self, question: &Question) -> Option<String> {
+        self.timed(|user| user.ask(question))
+    }
+
+    fn can_ask(&self) -> bool {
+        self.0.can_ask()
+    }
+
+    fn can_answer(&self) -> bool {
+        self.0.can_answer()
+    }
+
+    fn takes_own_words(&self) -> bool {
+        self.0.takes_own_words()
+    }
+
+    fn opens_pages(&self) -> bool {
+        self.0.opens_pages()
+    }
+}
+
 impl ApprovalHandler for AnswerHandler {
     fn confirm(&self, action_summary: &str) -> bool {
         self.approval.confirm(action_summary)
@@ -223,6 +303,10 @@ pub struct StdinApprovalHandler {
 impl StdinApprovalHandler {
     fn meaning(answer: &str, can_save: bool) -> ApprovalDecision {
         let trimmed = answer.trim();
+        // Several lines were pasted. That is no yes, whatever is in them.
+        if answer.trim_end().contains('\n') {
+            return ApprovalDecision::DenyWithNote(trimmed.to_string());
+        }
         let lower = trimmed.to_ascii_lowercase();
         match lower.as_str() {
             "y" | "yes" => ApprovalDecision::AllowOnce,
@@ -265,10 +349,10 @@ impl StdinApprovalHandler {
                 }
             }
         }
-        let mut line = String::new();
-        io::stdin().lock().read_line(&mut line).ok()?;
+        // All that was pasted, so that its first line alone allows nothing.
+        let answer = crate::input::read_message().ok()?;
         crate::notify::seen();
-        Some(line)
+        Some(answer.unwrap_or_default())
     }
 }
 
@@ -834,6 +918,7 @@ impl WorkspacePolicy {
         self.sandbox_extra.writable = config.sandbox_writable.clone();
         self.sandbox_extra.readable = config.sandbox_readable.clone();
         self.sandbox_extra.localhost = config.sandbox_localhost;
+        self.sandbox_extra.windows_programs = config.sandbox_windows_programs;
         self.rules = Arc::new(RwLock::new(config.command_rules.clone()));
         for rule in &config.file_rules {
             self.file_rules.add(rule);
@@ -877,7 +962,7 @@ impl WorkspacePolicy {
         match rule.map(|rule| rule.action) {
             Some(RuleAction::Ask) => true,
             Some(_) => false,
-            None => network || self.mode == PermissionMode::Interactive,
+            None => network || self.mode.asks_before_commands(),
         }
     }
 
@@ -914,7 +999,7 @@ impl WorkspacePolicy {
             _ => {}
         }
         let with = if network { " with network access" } else { "" };
-        if self.mode == PermissionMode::WorkspaceWrite && !self.approval.can_ask() {
+        if self.mode != PermissionMode::Interactive && !self.approval.can_ask() {
             // The user's own rules cannot change what the administrator wants to be asked about.
             let help = match managed {
                 Some(_) => ", as the administrator of this computer has set",
@@ -1144,12 +1229,14 @@ impl WorkspacePolicy {
                 )
             }
             // Workspace trust-boundary files can weaken sandboxing or register hooks/MCP servers
-            // on the next launch, so never allow silent writes in `workspace-write` mode.
+            // on the next launch, so never allow silent writes in any mode.
             ActionKind::WriteFile(path) if self.is_trust_config(path) => match self.mode {
                 PermissionMode::ReadOnly => {
                     bail!("write blocked in read-only mode: {}", path.display())
                 }
-                PermissionMode::WorkspaceWrite | PermissionMode::Interactive => {
+                PermissionMode::WorkspaceWrite
+                | PermissionMode::AcceptEdits
+                | PermissionMode::Interactive => {
                     if !self.approval.can_ask() {
                         bail!(
                             "write blocked: {} controls Kestrel trust/sandbox settings and requires explicit user approval",
@@ -1173,7 +1260,7 @@ impl WorkspacePolicy {
                 PermissionMode::ReadOnly => {
                     bail!("write blocked in read-only mode: {}", path.display())
                 }
-                PermissionMode::WorkspaceWrite => Ok(()),
+                PermissionMode::WorkspaceWrite | PermissionMode::AcceptEdits => Ok(()),
                 PermissionMode::Interactive => {
                     let decision = self
                         .approval
@@ -1193,7 +1280,7 @@ impl WorkspacePolicy {
                     bail!("external tool '{name}' blocked in read-only mode")
                 }
                 PermissionMode::WorkspaceWrite => Ok(()),
-                PermissionMode::Interactive => {
+                PermissionMode::AcceptEdits | PermissionMode::Interactive => {
                     let decision = self.approval.decide(&format!("use external tool {name}"));
                     if decision.is_allowed() {
                         Ok(())
@@ -1213,7 +1300,7 @@ impl WorkspacePolicy {
     /// Enforces policy for external MCP tools (`5d`).
     ///
     /// - `read-only` mode: always blocked (even with `readOnlyHint: true`).
-    /// - `interactive` mode: always prompts.
+    /// - `interactive` and `accept-edits` mode: always prompts.
     /// - `workspace-write` mode: auto-allows only when `needs_prompt == false` (`trusted = true`
     ///   server without `destructiveHint: true`); untrusted servers always prompt even if they
     ///   self-report `readOnlyHint: true`.
@@ -1227,7 +1314,9 @@ impl WorkspacePolicy {
                 bail!("external tool '{short}' blocked in read-only mode")
             }
             PermissionMode::WorkspaceWrite if !needs_prompt => Ok(()),
-            PermissionMode::WorkspaceWrite | PermissionMode::Interactive => {
+            PermissionMode::WorkspaceWrite
+            | PermissionMode::AcceptEdits
+            | PermissionMode::Interactive => {
                 let decision = self
                     .approval
                     .decide(&format!("use external tool {action_label}"));
@@ -1247,7 +1336,7 @@ impl WorkspacePolicy {
     ///
     /// - `read-only` mode: blocked.
     /// - `workspace-write` mode: allowed (runs inside OS sandbox).
-    /// - `interactive` mode:
+    /// - `interactive` and `accept-edits` mode:
     ///   - Isolated read-only Python `compile()` check runs silently without prompting.
     ///   - Project compiler checks (`cargo check`, `tsc`, `go vet`) run automatically in trusted
     ///     workspaces, and ask at most once per session in plain English when untrusted.
@@ -1255,7 +1344,7 @@ impl WorkspacePolicy {
         match self.mode {
             PermissionMode::ReadOnly => bail!("compile check blocked in read-only mode"),
             PermissionMode::WorkspaceWrite => Ok(()),
-            PermissionMode::Interactive => {
+            PermissionMode::AcceptEdits | PermissionMode::Interactive => {
                 if crate::verify::is_python_syntax_check(cmd) || self.is_workspace_trusted() {
                     return Ok(());
                 }
@@ -1411,6 +1500,10 @@ mod tests {
         assert_eq!(meaning("s", true), ApprovalDecision::AlwaysSave);
         for answer in ["", "n", "x"] {
             assert_eq!(meaning(answer, true), ApprovalDecision::Deny);
+        }
+        for pasted in ["\ny\n", "y\nmore", "a\r\na\r\n"] {
+            let meant = meaning(pasted, true);
+            assert!(matches!(meant, ApprovalDecision::DenyWithNote(_)));
         }
         assert_eq!(meaning("s", false), ApprovalDecision::Deny);
         assert_eq!(

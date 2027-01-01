@@ -185,3 +185,61 @@ fn a_panicking_tool_is_an_error_result() {
     let out = harness.execute_code(json!({"code": "return tools.boom({});"}));
     assert!(out.content.contains("panicked"), "{}", out.content);
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_variable_that_is_not_unicode_does_no_harm() {
+    use std::os::unix::ffi::OsStrExt;
+    let (home, ws) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_kestrel"))
+        .args([
+            "exec-code",
+            "return tools.bash({ command: 'echo works' }).content",
+        ])
+        .env("ODD", std::ffi::OsStr::from_bytes(b"caf\xe9"))
+        .env("HOME", home.path())
+        .env("XDG_CONFIG_HOME", home.path().join(".config"))
+        .current_dir(ws.path())
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(said.contains("works"), "{out:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn the_language_server_hears_which_language_a_file_has() {
+    let ws = TempDir::new().unwrap();
+    // It keeps what it is sent, and answers only the first request.
+    let answer = r#"{"jsonrpc":"2.0","id":1,"result":{"capabilities":{}}}"#;
+    let script = format!(
+        "printf 'Content-Length: {}\r\n\r\n%s' '{answer}'; cat > told",
+        answer.len()
+    );
+    let lsp = LspManager::new(
+        ws.path().to_path_buf(),
+        vec![LspServerConfig {
+            language: "typescript".into(),
+            command: "sh".into(),
+            args: vec!["-c".into(), script],
+            extensions: ["ts", "tsx", "js", "jsx"].map(String::from).into(),
+        }],
+    );
+    for name in ["a.ts", "b.tsx", "c.js", "d.jsx"] {
+        std::fs::write(ws.path().join(name), "let a = 1;\n").unwrap();
+        let _ = lsp.post_edit_diagnostics(&ws.path().join(name), 5);
+    }
+    let told = std::fs::read_to_string(ws.path().join("told")).unwrap();
+    let languages: Vec<_> = told
+        .split("\"languageId\":\"")
+        .skip(1)
+        .map(|rest| rest.split('"').next().unwrap())
+        .collect();
+    let all = [
+        "typescript",
+        "typescriptreact",
+        "javascript",
+        "javascriptreact",
+    ];
+    assert_eq!(languages, all, "{told}");
+}

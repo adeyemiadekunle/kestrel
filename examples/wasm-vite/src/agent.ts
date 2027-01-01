@@ -14,7 +14,11 @@ const SYSTEM_PROMPT = `You are Kestrel, a coding agent. You work on a small proj
 
 // Models like to fix what they were only asked about, so the first edit is held back once.
 const EDITS = ["edit_file", "write_file"];
-const CONFIRM_EDIT = `Not run yet. The user's message has a question in it. If it only asks something, such as why something fails, whether it is right or how you would do it, change nothing: answer now, describe the change, and offer to make it. If the user asks for the change itself, send this call again.`;
+const CONFIRM_EDIT = `Not run yet, so nothing has changed. The user's message has a question in it. If it only asks something, such as why something fails, whether it is right or how you would do it, change nothing: answer now, describe the change, and offer to make it. If the user asks for the change itself, send this call again.`;
+
+// A sentence of its own that tells to change something, such as "Why does it fail? Fix it."
+const ASKS_FOR_CHANGE =
+  /(?:^|[.!?;\n])\s*(?:(?:please|then|and|now|so|just|also),?\s+)*(?:fix|change|add|update|remove|delete|rename|replace|write|create|implement|correct|repair|refactor|rewrite|edit|make|move)\b(?!\s+(?:nothing|no)\b)[^.!?;\n]*(?:[.!;\n]|$)/i;
 
 interface ToolCall {
   id: string;
@@ -128,7 +132,7 @@ export class Agent {
     this.turns.push({ at: this.messages.length, prompt, files: this.beforeTurn });
     this.messages.push({ role: "user", parts: [{ type: "text", text: prompt }] });
 
-    let confirmEdits = /[?？؟](?![\p{L}\p{N}.])/u.test(prompt);
+    let confirmEdits = /[?？؟](?![\p{L}\p{N}.])/u.test(prompt) && !ASKS_FOR_CHANGE.test(prompt);
     for (let step = 0; step < MAX_STEPS; step++) {
       if (this.maxCost !== undefined && this.cost >= this.maxCost) {
         throw new Error(`Stopped at your limit of $${this.maxCost}. The work may be half done. /limit changes it.`);

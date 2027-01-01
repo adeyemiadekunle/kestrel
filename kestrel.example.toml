@@ -72,6 +72,9 @@ stream = true
 # On macOS, let commands use this computer's own network addresses without asking, as for tests that
 # start a server. They can then also reach other programs here, such as a database (default false).
 # sandbox_localhost = true
+# In WSL, let commands that may use the network start programs of Windows, such as the Git Credential
+# Manager. Those run outside of the sandbox, so allow only commands that you know (default false).
+# sandbox_windows_programs = true
 # Keep the conversation in Claude's cache for an hour instead of 5 minutes. Writing to it costs more,
 # so this only pays off if you often pause for longer (default false)
 # long_cache = true

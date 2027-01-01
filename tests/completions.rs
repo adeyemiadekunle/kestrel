@@ -52,7 +52,7 @@ fn run(program: &str, args: &[&str], script: &str) -> Option<Vec<String>> {
 /// What has been typed, and what each shell then puts in its place.
 const CASES: [(&str, &[&str]); 5] = [
     ("mc", &["mcp"]),
-    ("--mode read", &["read-only"]),
+    ("--mode man", &["manual"]),
     ("--mode read-only mcp log", &["login", "logout"]),
     ("run --sch", &["--schema"]),
     ("run x --schema ", &[]),
@@ -74,7 +74,7 @@ fn bash_completes() {
         assert_eq!(found, wanted, "{line}");
     }
     // It wants the part after the last of these signs only.
-    assert_eq!(with("--mode=read").unwrap(), ["read-only"]);
+    assert_eq!(with("--mode=man").unwrap(), ["manual"]);
     let models = with("--model anthropic/claude-").unwrap();
     assert!(!models.is_empty());
 }

@@ -464,7 +464,7 @@ mod tests {
 
     #[test]
     fn rules_only_make_things_stricter() {
-        use PermissionMode::{Interactive, ReadOnly, WorkspaceWrite};
+        use PermissionMode::{AcceptEdits, Interactive, ReadOnly, WorkspaceWrite};
         let none = ManagedRules::default();
         assert!(none.is_empty());
         assert_eq!(none.mode(WorkspaceWrite), WorkspaceWrite);
@@ -475,6 +475,7 @@ mod tests {
             "most_permissive_mode = 'interactive'\nsandbox_mode = 'auto'\nmax_cost_usd = 5\n",
         );
         assert_eq!(some.mode(WorkspaceWrite), Interactive);
+        assert_eq!(some.mode(AcceptEdits), Interactive);
         assert_eq!(some.mode(ReadOnly), ReadOnly);
         assert_eq!(some.sandbox(SandboxMode::None), SandboxMode::Auto);
         assert_eq!(

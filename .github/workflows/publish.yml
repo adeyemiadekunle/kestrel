@@ -142,7 +142,7 @@ jobs:
           VERSION: ${{ needs.check.outputs.version }}
         run: |
           set -euo pipefail
-          for crate in kestrel-code-core kestrel-code kestrel-sdk kestrel-wasm; do
+          for crate in kestrel-code-core kestrel-code kestrel-sdk kestrel-wasm kestrel-wasi; do
             there="$(../tools/scripts/is-published.sh crates.io "$crate" "$VERSION")"
             if [ "$there" = yes ]; then
               echo "$crate $VERSION is there already"

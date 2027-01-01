@@ -296,3 +296,118 @@ fn no_provider_takes_a_broken_off_reply_for_a_whole_one() {
         }
     }
 }
+
+#[test]
+fn a_refused_or_filtered_reply_says_so_and_calls_nothing() {
+    let function = json!({ "name": "bash", "arguments": "{}" });
+    let call = json!({ "index": 0, "id": "c1", "type": "function", "function": function });
+    let filtered = json!({ "content": "Half", "tool_calls": [call] });
+    let refused = json!({ "content": null, "refusal": "I can't help" });
+    let claude = json!({
+        "content": [
+            { "type": "text", "text": "Half" },
+            { "type": "tool_use", "id": "t1", "name": "bash", "input": {} },
+        ],
+        "stop_reason": "refusal",
+        "usage": {},
+    });
+    let whole = |message: &Value, reason: &str| {
+        json!({ "choices": [{ "message": message, "finish_reason": reason }] }).to_string()
+    };
+    let parts = |delta: &Value, reason: &str| {
+        let first = json!({ "choices": [{ "delta": delta }] });
+        let last = json!({ "choices": [{ "delta": {}, "finish_reason": reason }] });
+        format!("{}data: [DONE]\n\n", sse(&[first, last]))
+    };
+    let block = |at: usize, kind: Value, delta: Value| {
+        [
+            json!({ "type": "content_block_start", "index": at, "content_block": kind }),
+            json!({ "type": "content_block_delta", "index": at, "delta": delta }),
+            json!({ "type": "content_block_stop", "index": at }),
+        ]
+    };
+    let mut events = vec![json!({ "type": "message_start", "message": { "usage": {} } })];
+    let text = json!({ "type": "text", "text": "" });
+    events.extend(block(
+        0,
+        text,
+        json!({ "type": "text_delta", "text": "Half" }),
+    ));
+    let tool = json!({ "type": "tool_use", "id": "t1", "name": "bash", "input": {} });
+    let input = json!({ "type": "input_json_delta", "partial_json": "{\"com" });
+    events.extend(block(1, tool, input));
+    let end = json!({ "stop_reason": "refusal" });
+    events.push(json!({ "type": "message_delta", "delta": end, "usage": {} }));
+    events.push(json!({ "type": "message_stop" }));
+    let called =
+        json!({ "type": "function_call", "call_id": "c1", "name": "bash", "arguments": "{}" });
+    let answered = |content: Value, more: Value| {
+        let mut answer = json!({ "usage": {}, "status": "completed" });
+        answer["output"] = json!([{ "type": "message", "content": [content] }, called]);
+        answer
+            .as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        answer
+    };
+    let refusal = json!({ "type": "refusal", "refusal": "I can't help" });
+    let refusal = answered(refusal, json!({}));
+    let reason =
+        json!({ "status": "incomplete", "incomplete_details": { "reason": "content_filter" } });
+    let half = answered(json!({ "type": "output_text", "text": "Half" }), reason);
+    let streamed = |kind: &str, text: &str, end: &str, answer: &Value| {
+        sse(&[
+            json!({ "type": kind, "delta": text }),
+            json!({ "type": end, "response": answer }),
+        ])
+    };
+    let responses = "openai-responses/gpt-6.3-astra";
+    for (model, stream, body, text) in [
+        (responses, false, refusal.to_string(), "I can't help"),
+        (responses, false, half.to_string(), "Half"),
+        (
+            responses,
+            true,
+            streamed(
+                "response.refusal.delta",
+                "I can't help",
+                "response.completed",
+                &refusal,
+            ),
+            "I can't help",
+        ),
+        (
+            responses,
+            true,
+            streamed(
+                "response.output_text.delta",
+                "Half",
+                "response.incomplete",
+                &half,
+            ),
+            "Half",
+        ),
+        (
+            "openai/m",
+            false,
+            whole(&filtered, "content_filter"),
+            "Half",
+        ),
+        ("openai/m", true, parts(&filtered, "content_filter"), "Half"),
+        ("openai/m", false, whole(&refused, "stop"), "I can't help"),
+        ("openai/m", true, parts(&refused, "stop"), "I can't help"),
+        (
+            "anthropic/claude-opus-5-6",
+            false,
+            claude.to_string(),
+            "Half",
+        ),
+        ("anthropic/claude-opus-5-6", true, sse(&events), "Half"),
+    ] {
+        let (reply, _) = run(model, hello(), stream, None, vec![(200, body)]);
+        let reply = reply.unwrap();
+        assert_eq!(reply.stop_reason, StopReason::Refused, "{model} {stream}");
+        assert_eq!(reply.message.text_content(), text, "{model} {stream}");
+        assert!(!reply.message.has_tool_calls(), "{model} {stream}");
+    }
+}

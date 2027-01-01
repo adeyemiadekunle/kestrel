@@ -121,6 +121,7 @@ The [mode](../docs/#what-kestrel-may-do) you choose also applies to servers:
 |---|---|
 | `read-only` | Uses no tools or resources of servers |
 | `workspace-write` | Uses them without asking (default) |
+| `accept-edits` | Asks before each use |
 | `interactive` | Asks before each use |
 
 So with the default mode, the model can also change things in a service, if you let it when you signed in. Use `interactive` for a service where that matters. Every call is logged in `.kestrel/audit.jsonl`.
