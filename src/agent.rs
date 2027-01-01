@@ -2465,6 +2465,23 @@ impl AgentHarness {
         added
     }
 
+    /// A saved key that could not be read before is tried again with each message.
+    fn find_missing_key(&mut self) {
+        let Some(client) = self.client.with_key_found_since() else {
+            return;
+        };
+        self.client = Arc::new(client);
+        self.router.executor = self.client.clone();
+        let fast = self.router.fast.iter_mut();
+        for other in fast.chain(self.router.fallbacks.iter_mut()) {
+            if other.spec.provider == self.client.spec.provider {
+                if let Some(found) = other.with_key_found_since() {
+                    *other = Arc::new(found);
+                }
+            }
+        }
+    }
+
     /// Runs the steps of a turn, which end early with an error if it is stopped.
     fn run_turn(
         &mut self,
@@ -2474,6 +2491,7 @@ impl AgentHarness {
         progress: &mut Progress,
         signal: &StopSignal,
     ) -> Result<String> {
+        self.find_missing_key();
         // What a subagent changes is a part of the turn that started it.
         let mut turn = None;
         if self.depth == 0 {

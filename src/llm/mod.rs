@@ -196,6 +196,8 @@ pub struct LlmClient {
     options: ClientOptions,
     /// Why the administrator does not allow this model.
     refused: Option<String>,
+    /// Without a key, though one may be needed.
+    is_keyless: bool,
     pub force_xml_fallback: AtomicBool,
 }
 
@@ -274,6 +276,7 @@ impl LlmClient {
         if let Some(key) = &api_key {
             crate::secrets::register(key);
         }
+        let is_keyless = api_key.is_none();
         let deployment = spec.deployment().map(ToString::to_string);
         let (base_url, api_key, transport) = if spec.provider.is_cloud() {
             let (base_url, transport) = clouds::connect(&spec, &base_url, api_key, transport);
@@ -339,6 +342,7 @@ impl LlmClient {
             api_key_override,
             options,
             refused,
+            is_keyless,
             force_xml_fallback: AtomicBool::new(false),
         }
     }
@@ -347,6 +351,23 @@ impl LlmClient {
     pub fn check_allowed(&self) -> Result<(), LlmError> {
         let refused = self.refused.clone();
         refused.map_or(Ok(()), |why| Err(LlmError::Setup(why)))
+    }
+
+    /// The same client with its saved key, if that could not be read when this one was made. The
+    /// system may have to ask the user for it, who said no then or was not there.
+    pub(crate) fn with_key_found_since(&self) -> Option<Self> {
+        let base_url = effective_base_url(self.spec.provider, self.base_url_override.as_deref());
+        let provider = self.spec.provider;
+        // A cloud can have a sign-in without a key, and then there is nothing to look for.
+        let is_saved = match provider.is_cloud() {
+            true => crate::credentials::find(provider, &base_url).is_some(),
+            false => key_source(provider, &base_url).is_some(),
+        };
+        if !self.is_keyless || !is_saved {
+            return None;
+        }
+        let renewed = Self::from_spec(&self.spec.canonical_id(), self.options());
+        (!renewed.is_keyless).then_some(renewed)
     }
 
     /// The options this client was built with, for building a variation of it.
@@ -437,6 +458,7 @@ impl LlmClient {
             base_url_override: None,
             api_key_override: None,
             options: ClientOptions::default(),
+            is_keyless: false,
             force_xml_fallback: AtomicBool::new(false),
         }
     }
@@ -768,6 +790,29 @@ pub fn key_source(provider: ProviderKind, base_url: &str) -> Option<String> {
         let var = vars.find(|var| get_env_var(var).is_some())?;
         Some(format!("{var} in this project's .env file"))
     })
+}
+
+/// Why the saved key or sign-in for this endpoint could not be read when it was last needed, for
+/// example because the user did not let the system hand it over. `None` if another key is used.
+pub fn key_problem(provider: ProviderKind, base_url: &str) -> Option<String> {
+    let mut vars = provider.env_api_key_vars().iter();
+    if vars.any(|var| own_env_var(var).is_some()) {
+        return None;
+    }
+    let account = crate::credentials::account(provider)?;
+    let is_key = crate::credentials::find(provider, base_url).is_some()
+        && !prefers_chatgpt(provider, base_url);
+    let is_openai = matches!(
+        provider,
+        ProviderKind::OpenAi | ProviderKind::OpenAiResponses
+    );
+    match is_key {
+        true => crate::credentials::problem_for(account, base_url),
+        false if is_openai => {
+            crate::credentials::problem_for(crate::openai_oauth::OPENAI_OAUTH_ACCOUNT, base_url)
+        }
+        false => None,
+    }
 }
 
 /// Whether the user signed in with ChatGPT after saving a key, which is kept but not used.

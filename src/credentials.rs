@@ -10,7 +10,9 @@ use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
+use std::time::Instant;
 
 const SERVICE: &str = "kestrel";
 
@@ -115,6 +117,30 @@ fn cache_name(path: &Path, entry: &str) -> String {
     format!("{}\0{entry}", path.display())
 }
 
+/// Held while the store is opened, as the system may ask the user: one question at a time.
+static OPENING: Mutex<()> = Mutex::new(());
+
+/// Why saved keys could not be read when they were last needed, and when that was.
+static PROBLEMS: Mutex<BTreeMap<String, (Instant, String)>> = Mutex::new(BTreeMap::new());
+
+/// Whether the program has a window, so that somebody can answer the system.
+static HAS_WINDOW: AtomicBool = AtomicBool::new(false);
+
+/// Lets the system ask the user for permission to read a saved key. For a program with a window:
+/// without this, only one in a terminal lets it ask, as the question would wait for ever where
+/// nobody sees it.
+pub fn let_system_ask() {
+    HAS_WINDOW.store(true, Ordering::Relaxed);
+}
+
+/// Why the key saved for this endpoint could not be read when it was last needed, without opening
+/// the credential store.
+pub(crate) fn problem_for(account: &str, base_url: &str) -> Option<String> {
+    let name = cache_name(&index_path()?, &entry_name(account, base_url));
+    let problems = PROBLEMS.lock().unwrap();
+    problems.get(&name).map(|(_, problem)| problem.clone())
+}
+
 fn needs_account(provider: ProviderKind) -> Result<&'static str> {
     account(provider).with_context(|| format!("provider '{provider}' does not use an API key"))
 }
@@ -150,10 +176,9 @@ pub(crate) fn save_for(account: &str, base_url: &str, key: &str) -> Result<Saved
     if location == Location::File && previous.is_some_and(|r| r.location == Location::Os) {
         let _ = os_store::delete(&entry);
     }
-    cache()
-        .lock()
-        .unwrap()
-        .insert(cache_name(&path, &entry), key.to_string());
+    let name = cache_name(&path, &entry);
+    PROBLEMS.lock().unwrap().remove(&name);
+    cache().lock().unwrap().insert(name, key.to_string());
     Ok(saved)
 }
 
@@ -208,7 +233,9 @@ pub(crate) fn remove_for(account: &str, base_url: Option<&str>) -> Result<Vec<Sa
         }
         index.keys.remove(&name);
         write_index(&path, &index)?;
-        cache().lock().unwrap().remove(&cache_name(&path, &name));
+        let cached = cache_name(&path, &name);
+        PROBLEMS.lock().unwrap().remove(&cached);
+        cache().lock().unwrap().remove(&cached);
         removed.push(describe(&record, &path));
     }
     Ok(removed)
@@ -271,10 +298,38 @@ pub(crate) fn load_for(account: &str, base_url: &str) -> Result<Option<String>> 
     if let Some(key) = cache().lock().unwrap().get(&cached) {
         return Ok(Some(key.clone()));
     }
-    let key = os_store::get(&entry)
-        .with_context(|| format!("could not read the saved key from {}", os_store::NAME))?;
-    cache().lock().unwrap().insert(cached, key.clone());
-    Ok(Some(key))
+    open_once(&cached, || {
+        os_store::get(&entry)
+            .with_context(|| format!("could not read the saved key from {}", os_store::NAME))
+    })
+    .map(Some)
+}
+
+/// Reads a key from the store. Whoever needs the same key meanwhile gets the same answer, also if
+/// the user said no, and the system does not ask again for each of them.
+fn open_once(name: &str, read: impl FnOnce() -> Result<String>) -> Result<String> {
+    let since = Instant::now();
+    let _turn = OPENING.lock().unwrap();
+    if let Some(key) = cache().lock().unwrap().get(name) {
+        return Ok(key.clone());
+    }
+    if let Some((at, problem)) = PROBLEMS.lock().unwrap().get(name) {
+        if *at >= since {
+            bail!("{problem}");
+        }
+    }
+    let read = read();
+    let mut problems = PROBLEMS.lock().unwrap();
+    match &read {
+        Ok(key) => {
+            problems.remove(name);
+            cache().lock().unwrap().insert(name.into(), key.clone());
+        }
+        Err(e) => {
+            problems.insert(name.into(), (Instant::now(), format!("{e:#}")));
+        }
+    }
+    read
 }
 
 /// Like [`load_for`], but sees what another Kestrel saved since this one last looked.
@@ -568,29 +623,56 @@ mod os_store {
         delete_generic_password, get_generic_password, set_generic_password,
     };
     use std::io::IsTerminal;
+    use std::sync::atomic::Ordering;
+    use std::sync::{Mutex, MutexGuard};
 
     pub const NAME: &str = "macOS Keychain";
     const NOT_FOUND: i32 = -25300;
     const INTERACTION_NOT_ALLOWED: i32 = -25308;
     /// Also for a key that another version of the program saved, when macOS may not ask.
     const AUTH_FAILED: i32 = -25293;
+    const CANCELED: i32 = -128;
+
+    /// Whether macOS may ask is one setting for the whole program. So only one at a time changes it,
+    /// or the first to finish would let macOS ask while another still counts on it not to.
+    static SETTING: Mutex<()> = Mutex::new(());
+
+    /// The fields are dropped in this order.
+    pub(super) struct Quiet {
+        _setting: Option<KeychainUserInteractionLock>,
+        _turn: MutexGuard<'static, ()>,
+    }
 
     /// macOS may ask for permission in a window, for example after an upgrade. With nobody there
     /// to answer it, that would hang, so fail instead.
-    fn no_prompt_when_unattended() -> Option<KeychainUserInteractionLock> {
-        if std::io::stdin().is_terminal() || std::io::stderr().is_terminal() {
-            return None;
+    pub(super) fn no_prompt_when_unattended() -> Quiet {
+        let turn = SETTING.lock().unwrap();
+        let setting = (!is_attended()).then(SecKeychain::disable_user_interaction);
+        Quiet {
+            _setting: setting.and_then(Result::ok),
+            _turn: turn,
         }
-        SecKeychain::disable_user_interaction().ok()
     }
 
-    pub(super) fn explain(e: Error) -> anyhow::Error {
-        if matches!(e.code(), INTERACTION_NOT_ALLOWED | AUTH_FAILED) {
-            anyhow::anyhow!(
+    fn is_attended() -> bool {
+        super::HAS_WINDOW.load(Ordering::Relaxed)
+            || std::io::stdin().is_terminal()
+            || std::io::stderr().is_terminal()
+    }
+
+    fn explain(e: Error) -> anyhow::Error {
+        explain_to(e, is_attended())
+    }
+
+    pub(super) fn explain_to(e: Error, is_attended: bool) -> anyhow::Error {
+        match e.code() {
+            INTERACTION_NOT_ALLOWED | AUTH_FAILED if !is_attended => anyhow::anyhow!(
                 "macOS wants your permission first; run kestrel once in a terminal and choose Always Allow"
-            )
-        } else {
-            e.into()
+            ),
+            INTERACTION_NOT_ALLOWED | AUTH_FAILED | CANCELED => anyhow::anyhow!(
+                "macOS did not get your permission; try again and choose Always Allow"
+            ),
+            _ => e.into(),
         }
     }
 
@@ -896,11 +978,14 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn a_keychain_that_wants_permission_is_not_called_a_wrong_password() {
-        // The second one comes for a key that another version of the program saved.
-        for code in [-25308, -25293] {
-            let error = security_framework::base::Error::from_code(code);
-            let said = os_store::explain(error).to_string();
-            assert!(said.contains("choose Always Allow"), "{code}: {said}");
+        // The second one comes for a key that another version of the program saved, and the third
+        // if the user closes the question.
+        for code in [-25308, -25293, -128] {
+            let error = || security_framework::base::Error::from_code(code);
+            let said = os_store::explain_to(error(), true).to_string();
+            assert!(said.contains("try again and choose Always Allow"), "{said}");
+            let said = os_store::explain_to(error(), false).to_string();
+            assert_eq!(said.contains("in a terminal"), code != -128, "{said}");
         }
     }
 
@@ -917,5 +1002,56 @@ mod tests {
         assert_eq!(result.unwrap(), "second");
         assert!(os_store::get(&entry).is_err());
         os_store::delete(&entry).unwrap();
+    }
+
+    /// Whether macOS may ask is one setting for the whole program.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn keys_read_at_the_same_time_keep_macos_from_asking() {
+        use security_framework::os::macos::keychain::SecKeychain;
+        let readers: Vec<_> = (0..4)
+            .map(|_| {
+                std::thread::spawn(|| {
+                    (0..500).all(|_| {
+                        let _guard = os_store::no_prompt_when_unattended();
+                        std::thread::yield_now();
+                        !SecKeychain::user_interaction_allowed().unwrap()
+                    })
+                })
+            })
+            .collect();
+        assert!(readers.into_iter().all(|reader| reader.join().unwrap()));
+    }
+
+    #[test]
+    fn a_key_is_asked_for_once_however_many_need_it() {
+        use std::sync::atomic::AtomicUsize;
+        use std::time::Duration;
+        for answer in [Some("key"), None] {
+            let (name, asked) = (format!("once-{answer:?}"), AtomicUsize::new(0));
+            let all_wait = std::sync::Barrier::new(4);
+            let read = || {
+                asked.fetch_add(1, Ordering::Relaxed);
+                // As long as the user takes to answer.
+                std::thread::sleep(Duration::from_millis(300));
+                answer.map(String::from).context("the user said no")
+            };
+            std::thread::scope(|scope| {
+                for _ in 0..4 {
+                    scope.spawn(|| {
+                        all_wait.wait();
+                        assert_eq!(open_once(&name, read).ok().as_deref(), answer);
+                    });
+                }
+            });
+            assert_eq!(asked.load(Ordering::Relaxed), 1, "{answer:?}");
+            assert_eq!(
+                PROBLEMS.lock().unwrap().contains_key(&name),
+                answer.is_none()
+            );
+            // Later, the user can change their mind.
+            assert_eq!(open_once(&name, || Ok("key".into())).unwrap(), "key");
+            assert!(!PROBLEMS.lock().unwrap().contains_key(&name));
+        }
     }
 }
