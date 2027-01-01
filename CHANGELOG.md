@@ -43,6 +43,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Sandbox in WSL**: commands in the sandbox could start programs of Windows, which run outside of it, and read hidden keys and reach the desktop's sockets through `/mnt/wslg`. Neither works any more. Commands that need a program of Windows, such as Git with the Git Credential Manager, need `sandbox_windows_programs = true` in your own settings, which holds for commands that you let use the network. Or run them yourself, with `!` before them.
 
 ### Fixed
+- **GPT-5 models with an OpenAI key** use the thinking level that you choose. GPT-5.4 and 5.5 ignored it, and GPT-5.6 refused every request. Kestrel now uses OpenAI's Responses API for them, as for GPT-6.
 - **Signing in with ChatGPT** now works for requests. OpenAI refused each one with “Store must be set to false”. If your account does not offer a model, Kestrel says so in one sentence.
 - **The top line in the terminal** fits into the window, so the cost is no longer cut off.
 - **The model of a chat in VS Code** stays when the chat is opened again after a restart. It went back to the default model.
