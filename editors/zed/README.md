@@ -45,7 +45,7 @@ If you prefer editing Zed's settings manually (see [settings.example.json](setti
 
 To also enable cursor edit predictions using Kestrel's `suggestion_model`:
 
-1. Set `suggestion_model` in `~/.config/kestrel/config.toml` (e.g. `suggestion_model = "deepseek/deepseek-flash"`).
+1. Set `suggestion_model` in your `kestrel.toml` (e.g. `suggestion_model = "deepseek/deepseek-flash"`). `kestrel doctor` shows where that file is.
 2. Run `kestrel serve --http 127.0.0.1:7788` in your workspace.
 3. Launch Zed with `ZED_OPEN_AI_COMPATIBLE_EDIT_PREDICTION_API_KEY` set to the printed bearer token, and add:
 
