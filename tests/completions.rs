@@ -34,6 +34,10 @@ fn run(program: &str, args: &[&str], script: &str) -> Option<Vec<String>> {
         .env("PATH", path.unwrap())
         .env("HOME", home.path())
         .env("XDG_CONFIG_HOME", home.path())
+        // Only models that can be used are suggested.
+        .env("OPENAI_API_KEY", "made-up")
+        .env("ANTHROPIC_API_KEY", "made-up")
+        .env("GEMINI_API_KEY", "made-up")
         .env_remove("ZDOTDIR")
         .current_dir(project.path())
         .stdin(Stdio::null())

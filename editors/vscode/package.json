@@ -46,6 +46,7 @@
       { "command": "kestrel.addSelection", "title": "Add the Selection to the Chat", "category": "Kestrel" },
       { "command": "kestrel.addFile", "title": "Add to the Kestrel Chat", "category": "Kestrel" },
       { "command": "kestrel.stop", "title": "Stop", "category": "Kestrel" },
+      { "command": "kestrel.signIn", "title": "Sign In", "category": "Kestrel" },
       { "command": "kestrel.terminal", "title": "Open Kestrel in a Terminal", "category": "Kestrel" },
       { "command": "kestrel.restart", "title": "Restart Kestrel", "category": "Kestrel" },
       { "command": "kestrel.toggleSuggestions", "title": "Turn Suggestions On or Off", "category": "Kestrel" },
@@ -55,9 +56,10 @@
       "view/title": [
         { "command": "kestrel.newChat", "when": "view == kestrel.chat", "group": "navigation@1" },
         { "command": "kestrel.history", "when": "view == kestrel.chat", "group": "navigation@2" },
-        { "command": "kestrel.terminal", "when": "view == kestrel.chat", "group": "more@1" },
-        { "command": "kestrel.restart", "when": "view == kestrel.chat", "group": "more@2" },
-        { "command": "kestrel.log", "when": "view == kestrel.chat", "group": "more@3" }
+        { "command": "kestrel.signIn", "when": "view == kestrel.chat", "group": "more@1" },
+        { "command": "kestrel.terminal", "when": "view == kestrel.chat", "group": "more@2" },
+        { "command": "kestrel.restart", "when": "view == kestrel.chat", "group": "more@3" },
+        { "command": "kestrel.log", "when": "view == kestrel.chat", "group": "more@4" }
       ],
       "editor/context": [
         {

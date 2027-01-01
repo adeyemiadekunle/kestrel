@@ -1,9 +1,11 @@
 pub use kestrel_core::capabilities;
 pub(crate) mod clouds;
 pub use kestrel_core::normalize;
+pub(crate) mod offered;
 mod openrouter;
 #[doc(hidden)]
 pub mod providers;
+mod retired;
 pub use kestrel_core::react_xml;
 pub mod transport;
 pub use kestrel_core::thinking;
@@ -66,6 +68,13 @@ pub trait LlmProvider: Send + Sync {
     }
 }
 
+/// Like [`HarnessConfig::available_models`](crate::config::HarnessConfig::available_models), without
+/// asking the providers.
+#[doc(hidden)]
+pub fn offered_now(config: &crate::config::HarnessConfig) -> Vec<crate::config::CatalogItem> {
+    offered::models(config)
+}
+
 /// Configuration overrides when constructing an `LlmClient`.
 #[derive(Clone, Default)]
 pub struct ClientOptions {
@@ -100,6 +109,7 @@ pub struct RemoteModelInfo {
     pub provider: ProviderKind,
     pub display_name: Option<String>,
     pub context_window: Option<usize>,
+    /// Whether to offer it: it can code, and is not retired or outdated.
     pub coding_suitable: bool,
 }
 
@@ -143,6 +153,12 @@ pub fn is_coding_suitable_model(id: &str, display_name: Option<&str>) -> bool {
         "-voice",
         "decision",
         "decider",
+        "gpt-live",
+        "healthcare",
+        "audio",
+        "safeguard",
+        "search-api",
+        "search-preview",
     ];
     for tok in excluded_tokens {
         if lower_id.contains(tok) || lower_name.contains(tok) {
@@ -285,11 +301,14 @@ impl LlmClient {
                     || (base_url.starts_with("https://api.openai.com/")
                         && spec.model.to_ascii_lowercase().starts_with("gpt-6")) =>
             {
-                Arc::new(OpenAiResponsesProvider::new(base_url, api_key, transport))
+                let mut openai = OpenAiResponsesProvider::new(base_url, api_key, transport);
+                openai.on_chatgpt = chatgpt_codex_backend;
+                Arc::new(openai)
             }
             ProviderKind::OpenAiResponses => {
                 let mut openai = OpenAiResponsesProvider::new(base_url, api_key, transport);
                 openai.deployment = deployment;
+                openai.on_chatgpt = chatgpt_codex_backend;
                 Arc::new(openai)
             }
             ProviderKind::Command => Arc::new(CommandProvider::new(spec.model.clone())),
@@ -730,7 +749,9 @@ pub fn key_source(provider: ProviderKind, base_url: &str) -> Option<String> {
             return Some(format!("{var} in a .env file"));
         }
     }
-    let saved = crate::credentials::find(provider, base_url).map(|k| k.location);
+    let saved = crate::credentials::find(provider, base_url)
+        .filter(|_| !prefers_chatgpt(provider, base_url))
+        .map(|k| k.location);
     let saved = saved.or_else(|| {
         matches!(
             provider,
@@ -746,6 +767,15 @@ pub fn key_source(provider: ProviderKind, base_url: &str) -> Option<String> {
         let var = vars.find(|var| get_env_var(var).is_some())?;
         Some(format!("{var} in this project's .env file"))
     })
+}
+
+/// Whether the user signed in with ChatGPT after saving a key, which is kept but not used.
+pub(crate) fn prefers_chatgpt(provider: ProviderKind, base_url: &str) -> bool {
+    matches!(
+        provider,
+        ProviderKind::OpenAi | ProviderKind::OpenAiResponses
+    ) && crate::credentials::is_put_aside(provider, base_url)
+        && crate::openai_oauth::find(base_url).is_some()
 }
 
 /// True when requests to this model would fail for want of an API key.
@@ -951,6 +981,20 @@ fn describe_openrouter_key(
     Ok(())
 }
 
+/// Whether requests would go to ChatGPT, with the sign-in of the user.
+pub(crate) fn uses_chatgpt(provider: ProviderKind, opts: &ClientOptions, base_url: &str) -> bool {
+    let is_openai = matches!(
+        provider,
+        ProviderKind::OpenAi | ProviderKind::OpenAiResponses
+    );
+    let has_own = opts.api_key.is_some() || opts.base_url.is_some();
+    if !is_openai || has_own || resolve_direct_api_key(provider, base_url).is_some() {
+        return false;
+    }
+    let auth = crate::openai_oauth::load_default_auth(base_url);
+    matches!(auth, Ok(Some(auth)) if auth.chatgpt_backend_url.is_some())
+}
+
 /// Queries a provider's live `/models` (or `/api/tags`) endpoint so callers
 /// never rely on hardcoded model lists.
 pub fn list_provider_models(
@@ -999,6 +1043,13 @@ pub fn list_provider_models(
         return Err(LlmError::AuthMissing(format!(
             "missing base_url for provider {provider}"
         )));
+    }
+    if uses_chatgpt(provider, opts, &base_url) {
+        return Err(LlmError::Setup(
+            "ChatGPT does not say which models your account has. Choose one, and Kestrel tells you if \
+             your account does not offer it."
+                .into(),
+        ));
     }
     let api_key = opts
         .api_key
@@ -1144,10 +1195,12 @@ pub fn list_provider_models(
                         .and_then(|s| s.as_str())
                         .map(ToString::to_string);
                     let mut coding_suitable = is_coding_suitable_model(id, display_name.as_deref());
+                    coding_suitable &= !retired::is_outdated(provider, id, item);
                     if provider == ProviderKind::OpenRouter {
                         // `:batch` variants answer within a day, not at once.
                         coding_suitable &= !id.ends_with(":batch")
-                            && openrouter::model_facts(item).is_some_and(|f| f.tools);
+                            && openrouter::model_facts(item).is_some_and(|f| f.tools)
+                            && openrouter::writes_text(id, item);
                     }
                     out.push(RemoteModelInfo {
                         id: id.to_string(),
@@ -1161,7 +1214,18 @@ pub fn list_provider_models(
             }
         }
     }
+    hide_others(&mut out);
     Ok(out)
+}
+
+/// Leaves out what nobody needs to choose: a model as it was on one day, next to the same one
+/// without a day, and what is retired.
+fn hide_others(models: &mut [RemoteModelInfo]) {
+    let ids: BTreeSet<String> = models.iter().map(|m| m.id.clone()).collect();
+    for model in models {
+        let is_copy = retired::without_day(&model.id).is_some_and(|id| ids.contains(id));
+        model.coding_suitable &= !is_copy && !retired::is_retired(model.provider, &model.id);
+    }
 }
 
 type Variables = BTreeMap<String, String>;
@@ -1354,6 +1418,9 @@ fn resolve_direct_api_key(provider: ProviderKind, base_url: &str) -> Option<Stri
         .find_map(|var| own_env_var(var))
     {
         return Some(v);
+    }
+    if prefers_chatgpt(provider, base_url) {
+        return None;
     }
     let (key, problem) = match crate::credentials::load(provider, base_url) {
         Ok(key) => (key, None),

@@ -3,8 +3,6 @@
 
 use crate::agent::{AgentHarness, EventSink, HarnessEvent};
 use crate::config::{HarnessConfig, NO_MODEL};
-use crate::llm::capabilities::ProviderKind;
-use crate::llm::has_provider_credentials;
 use crate::llm::thinking::ThinkingLevel;
 use crate::llm::types::{ContentPart, ToolCall, ToolResultData};
 use crate::mcp::McpServerConfig;
@@ -225,6 +223,7 @@ impl Server {
             // The editor does not know a new session before the reply.
             if let Some(id) = opened {
                 self.show_commands(&id);
+                self.ask_for_models(&id);
             }
         }))
     }
@@ -422,6 +421,8 @@ impl Server {
                 let session =
                     self.set(params, text(params, "configId")?, text(params, "value")?)?;
                 let options = session.options.lock().unwrap().clone();
+                // The user may have signed in to another provider meanwhile.
+                self.ask_for_models(text(params, "sessionId")?);
                 Ok(json!({ "configOptions": options }))
             }
             _ => Err((NO_METHOD, format!("Kestrel does not know `{method}`"))),
@@ -584,6 +585,35 @@ impl Server {
         };
         self.sessions.lock().unwrap().insert(id, Arc::new(session));
         Ok(reply)
+    }
+
+    /// The providers say which models the user has. The editor hears of it once they have answered.
+    fn ask_for_models(&self, id: &str) {
+        let Some(session) = self.sessions.lock().unwrap().get(id).map(Arc::downgrade) else {
+            return;
+        };
+        let root = session.upgrade().map(|session| session.view.root.clone());
+        let _project = turn::join(Some(turn::StopSignal::for_project(root.as_deref())));
+        crate::llm::offered::refresh(move || {
+            let Some(session) = session.upgrade() else {
+                return;
+            };
+            let root = Some(session.view.root.as_path());
+            let _project = turn::join(Some(turn::StopSignal::for_project(root)));
+            let mut options = session.options.lock().unwrap();
+            let all = options.as_array_mut().into_iter().flatten();
+            for model in all.filter(|option| option["id"] == "model") {
+                let current = model["currentValue"].as_str().unwrap_or_default();
+                let choices = json!(model_choices(current, &session.config));
+                if model["options"] == choices {
+                    return;
+                }
+                model["options"] = choices;
+            }
+            let update =
+                json!({ "sessionUpdate": "config_option_update", "configOptions": *options });
+            session.view.wire.update(&session.view.id(), update);
+        });
     }
 
     fn show_commands(&self, id: &str) {
@@ -1561,16 +1591,22 @@ fn modes(harness: &AgentHarness) -> Vec<(&'static str, &'static str, &'static st
     all.into_iter().filter(|(id, ..)| is_shown(id)).collect()
 }
 
-fn config_options(harness: &AgentHarness, config: &HarnessConfig) -> Value {
-    let current = harness.client.spec.canonical_id();
+fn model_choices(current: &str, config: &HarnessConfig) -> Vec<Value> {
     let mut models = vec![json!({ "value": current, "name": current })];
-    let usable = |provider: ProviderKind| has_provider_credentials(provider);
-    for item in config.all_models() {
+    for item in crate::llm::offered::models(config) {
         let value = item.alias.unwrap_or(item.spec);
-        if (item.is_custom || usable(item.provider)) && value != current {
+        if value != current {
             models.push(json!({ "value": value, "name": value, "description": item.notes }));
         }
     }
+    models
+}
+
+fn config_options(harness: &AgentHarness, config: &HarnessConfig) -> Value {
+    let root = &harness.policy.canonical_root;
+    let _project = turn::join(Some(turn::StopSignal::for_project(Some(root))));
+    let current = harness.client.spec.canonical_id();
+    let models = model_choices(&current, config);
     let modes = modes(harness);
     let modes = modes.iter().map(|(value, name, description)| {
         json!({ "value": value, "name": name, "description": description })

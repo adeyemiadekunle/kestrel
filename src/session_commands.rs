@@ -4,8 +4,9 @@ use crate::agent::AgentHarness;
 use crate::checkpoint::CheckpointManager;
 use crate::config::{usd, HarnessConfig, ModelProfile, ProjectFolder};
 use crate::context::ContextPart;
-use crate::llm::capabilities::ModelSpec;
+use crate::llm::capabilities::{ModelSpec, ProviderKind};
 use crate::llm::types::TokenUsage;
+use crate::llm::{list_provider_models, ClientOptions};
 use crate::memory::MemoryStore;
 use crate::paths::PathExt;
 use crate::policy::{visible, PermissionMode};
@@ -16,6 +17,32 @@ use crate::turn::TurnControl;
 use anyhow::Result;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+
+/// What a provider offers now, one model in each line.
+pub fn live_models(provider: ProviderKind, opts: &ClientOptions, show_all: bool) -> String {
+    let models = match list_provider_models(provider, opts) {
+        Ok(models) => models,
+        Err(e) => return format!("  [error] {e}"),
+    };
+    if models.is_empty() {
+        return "  (0 models returned)".into();
+    }
+    let total = models.len();
+    let shown = models.into_iter().filter(|m| show_all || m.coding_suitable);
+    let mut lines: Vec<String> = shown
+        .map(|m| {
+            let size = m.context_window.map(|c| format!(" ctx={c}"));
+            let name = m.display_name.map(|name| format!(" ({name})"));
+            let about = size.unwrap_or_default() + &name.unwrap_or_default();
+            format!("  {:<52}{about}", m.spec)
+        })
+        .collect();
+    let hidden = total - lines.len();
+    if hidden > 0 {
+        lines.push(format!("  ({hidden} model(s) hidden that do not suit coding, such as speech and image models, or that are retired or outdated; pass --all to list them)"));
+    }
+    lines.join("\n")
+}
 
 /// Canonical built-in slash command entry shared across TUI, REPL, ACP, and CLI surfaces (`4i`).
 #[derive(Debug, Clone, Copy)]

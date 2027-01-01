@@ -17,8 +17,8 @@
 ## Set it up
 
 1. [Install Kestrel](https://github.com/kunemi-group/kestrel#install). The extension does not contain it.
-2. Run `kestrel` once in a terminal, to choose a model and save its key.
-3. Open a folder, and then Kestrel in the bar at the side.
+2. Open a folder, and then Kestrel in the bar at the side.
+3. Choose **Sign In** in the menu **···** of the chat, and then who provides your models. For ChatGPT, you sign in with your browser. For the others, you paste an API key, which is saved where your computer keeps passwords and never in the project. This needs Kestrel 0.14.0; before it, run `kestrel` once in a terminal.
 
 It works on macOS, Linux and Windows, also with WSL, SSH and containers. Install Kestrel where the project is. It does not work in VS Code for the Web (`vscode.dev`), which cannot run programs.
 

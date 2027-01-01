@@ -218,8 +218,11 @@ class _ModelsApi:
     def __init__(self, client: "KestrelClient") -> None:
         self._c = client
 
-    def list(self, provider: Optional[str] = None) -> List[Dict[str, Any]]:
-        params = {"provider": provider} if provider else {}
+    def list(self, provider: Optional[str] = None, *, all: bool = False) -> List[Dict[str, Any]]:
+        """The models that can be used with the keys at hand. `all` lists each that Kestrel knows."""
+        params: Dict[str, Any] = {"provider": provider} if provider else {}
+        if all:
+            params["all"] = True
         return list(self._c.rpc("models.list", params).get("models", []))
 
 

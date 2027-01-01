@@ -67,8 +67,9 @@ test("Node/TS SDK end-to-end: stdio RPC, streaming, bidirectional JS tool callba
     // 1. Harness info & models
     const info = await client.info();
     assert.equal(info.model, "mock://echo");
-    const models = await client.models.list("gemini");
+    const models = await client.models.list("gemini", { all: true });
     assert.ok(models.length > 0);
+    assert.ok((await client.models.list("gemini")).length < models.length);
     const switched = await client.switchModel("mock://echo");
     assert.equal(switched.base_url, "http://127.0.0.1:19999/v1");
 

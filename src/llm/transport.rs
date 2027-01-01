@@ -32,6 +32,10 @@ pub enum LlmError {
     #[error("Not enough credit at {0} for this request.")]
     OutOfCredit(ProviderKind),
 
+    /// The user signed in with ChatGPT, whose models depend on the plan.
+    #[error("Your ChatGPT account does not offer {0}. Choose another model.")]
+    NotInChatGpt(String),
+
     #[error("transport error: {0}")]
     Transport(String),
 
@@ -123,6 +127,16 @@ impl LlmError {
         matches!(self, Self::HttpStatus { status: 404, .. })
             || matches!(self, Self::HttpStatus { status: 400, .. })
                 && self.mentions(&["model_not_found", "not a valid model", "model not exist"])
+    }
+
+    /// Says it shortly if ChatGPT does not offer this model to the account.
+    pub(crate) fn for_chatgpt(self, model: &str) -> Self {
+        let is_refused = matches!(self, Self::HttpStatus { status: 400, .. })
+            && self.mentions(&["with a chatgpt account"]);
+        match is_refused {
+            true => Self::NotInChatGpt(model.to_string()),
+            false => self,
+        }
     }
 
     /// True when the provider could not read a tool call that the model wrote. The request itself was

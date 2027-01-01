@@ -255,6 +255,8 @@ class Chat extends EventEmitter {
       const params = { sessionId: this.id, configId, value };
       const answer = await this.connection.request("session/set_config_option", params);
       this._setOptions(answer.configOptions);
+      /** What was chosen for this chat, if it is not the default. */
+      if (configId === "model") this.model = value;
     } catch (error) {
       this._add({ kind: "error", text: error.message });
       // So that the view shows the old value again.

@@ -16,6 +16,7 @@ const { placeIn, placeOf, readLink, toChoose } = require("../src/places.js");
 const { findProgram } = require("../src/program.js");
 const { readQuestion } = require("../src/questions.js");
 const { Selected } = require("../src/selected.js");
+const { modelIn, readPage, saveKey, signIn, signIns } = require("../src/signin.js");
 const { Suggestions, linesAround } = require("../src/suggestions.js");
 
 const kestrel = () => {
@@ -923,4 +924,64 @@ test("selected code goes with one message, unless it holds keys or is not of the
   assert.equal(now(editor("/p/b.js")).path, "/p/b.js");
   selected.renew("/p/a.js");
   assert.deepEqual(now(editor("/p/a.js")), code);
+});
+
+/** A home without keys, and a provider that takes one key. */
+async function provider(t, accepts = "good-key-12345") {
+  const server = http.createServer((request, response) => {
+    const isGood = request.headers["x-api-key"] === accepts;
+    response.writeHead(isGood ? 200 : 401, { "content-type": "application/json" });
+    response.end(JSON.stringify(isGood ? { data: [] } : { error: { message: "no" } }));
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => server.close());
+  const home = folder(t);
+  const url = `http://127.0.0.1:${server.address().port}`;
+  const own = { HOME: home, USERPROFILE: home, KESTREL_CREDENTIAL_STORE: "file", ANTHROPIC_BASE_URL: url };
+  const env = { ...process.env, ...own };
+  for (const name of ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "ANTHROPIC_API_KEY", "KESTREL_CONFIG"]) delete env[name];
+  return { env, server };
+}
+
+// Windows always gives the folder of the real user, whose keys are not for a test.
+const elsewhere = { skip: process.platform === "win32" };
+test("a key is saved only if the provider takes it, or the user is sure", elsewhere, async (t) => {
+  const { env, server } = await provider(t);
+  const find = async () => (await signIns(kestrel(), { env })).find(({ id }) => id === "anthropic");
+  const to = await find();
+  assert.equal(to.source, null);
+  assert.match(to.keyUrl, /^https:/);
+  await assert.rejects(saveKey(kestrel(), to, "bad-key-123456", { env }), {
+    message: `${to.name} does not accept this key.`,
+  });
+  assert.equal((await find()).source, null);
+  const said = await saveKey(kestrel(), to, "good-key-12345", { env });
+  const { model, isNew } = modelIn(said);
+  assert.match(model, /^anthropic\/claude-/);
+  assert.equal(isNew, true);
+  assert.deepEqual(modelIn(`A key.\nStill using ${model}.\n`), { model, isNew: false });
+  assert.deepEqual(modelIn("Saved.\n"), { model: undefined, isNew: false });
+  assert.ok((await find()).source);
+
+  server.closeAllConnections();
+  await new Promise((resolve) => server.close(resolve));
+  await assert.rejects(saveKey(kestrel(), to, "other-key-12345", { env }), { canSkip: true });
+  await saveKey(kestrel(), to, "other-key-12345", { env, isSure: true });
+});
+
+test("the page of ChatGPT is read from what Kestrel prints", () => {
+  const url = "https://auth.openai.com/oauth/authorize?scope=openid%20email&state=a";
+  const wait = "Waiting for sign-in to complete ...\n";
+  const shown = `Open this URL in your browser to sign in with ChatGPT:\n  ${url}\n`;
+  assert.deepEqual(readPage(shown), { url, code: undefined, isReady: false });
+  assert.deepEqual(readPage(shown + wait), { url, code: undefined, isReady: true });
+  const device = `To sign in with ChatGPT, open:\r\n  https://a.example/codex\r\nAnd enter code: AB-12\r\n${wait}`;
+  assert.deepEqual(readPage(device), { url: "https://a.example/codex", code: "AB-12", isReady: true });
+});
+
+test("nothing happens if no provider is chosen", async () => {
+  let items;
+  const window = { showQuickPick: async (all) => void (items = all) };
+  assert.equal(await signIn({ window }, kestrel()), undefined);
+  assert.deepEqual([items[0].to.id, items.length > 5], ["chatgpt", true]);
 });

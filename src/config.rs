@@ -1448,6 +1448,12 @@ impl HarnessConfig {
         vec![Self::default_user_config_path(workspace_root, local)]
     }
 
+    /// The models that the user can choose: their own, and those that the providers they signed in to
+    /// offer to this account. Asks each provider once, and waits for it, but not for long.
+    pub fn available_models(&self) -> Vec<CatalogItem> {
+        crate::llm::offered::models_asked(self)
+    }
+
     /// Returns all curated built-in models merged with user-added `[profiles.*]` models.
     pub fn all_models(&self) -> Vec<CatalogItem> {
         let mut items: Vec<CatalogItem> = builtin_model_catalog()

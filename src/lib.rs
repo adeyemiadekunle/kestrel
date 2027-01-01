@@ -105,6 +105,8 @@ pub mod secrets;
 pub mod server;
 pub mod session;
 mod session_commands;
+#[doc(hidden)]
+pub use session_commands::live_models;
 mod shared_files;
 pub mod skills;
 pub mod status;

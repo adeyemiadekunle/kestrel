@@ -289,7 +289,7 @@ Use `--model`, `/model`, or `default_model` in the settings:
 | Microsoft Azure | `azure/gpt-6.2-sol` | [your Azure resource](#models-in-your-companys-cloud) |
 | Ollama | `ollama/qwen4:35b-a3b` | none |
 
-`kestrel models` lists more.
+`kestrel models` lists those that you can use now, and `kestrel models --all` each that Kestrel knows.
 
 OpenRouter offers hundreds of models from many companies with one key. `kestrel models --live openrouter` lists those that can use tools. The ones that end in `:free` cost nothing, but have a daily limit, and the companies that run them may keep what you send.
 
@@ -326,6 +326,7 @@ kestrel --model bedrock/global.anthropic.claude-sonnet-5-6
 ```bash
 kestrel auth login anthropic    # asks for the key and checks it
 kestrel auth list               # shows where each key comes from
+kestrel auth use chatgpt        # uses what you signed in to before, without its key
 kestrel auth logout anthropic
 ```
 

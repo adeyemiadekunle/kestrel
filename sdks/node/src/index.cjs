@@ -94,8 +94,10 @@ class KestrelClient {
     };
 
     this.models = {
-      list: (provider) =>
-        this.rpc("models.list", provider ? { provider } : {}).then((r) => r.models || []),
+      list: (provider, { all = false } = {}) =>
+        this.rpc("models.list", { ...(provider && { provider }), ...(all && { all }) }).then(
+          (r) => r.models || [],
+        ),
     };
   }
 

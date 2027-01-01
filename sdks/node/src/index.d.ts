@@ -331,7 +331,8 @@ export class KestrelClient {
     remove(id: string, opts?: { force?: boolean }): Promise<{ removed: string }>;
   };
   readonly models: {
-    list(provider?: string): Promise<Array<Record<string, unknown>>>;
+    /** The models that can be used with the keys at hand. `all` lists each that Kestrel knows. */
+    list(provider?: string, opts?: { all?: boolean }): Promise<Array<Record<string, unknown>>>;
   };
 
   constructor(options?: KestrelConnectOptions);

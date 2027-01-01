@@ -4057,7 +4057,7 @@ impl AgentHarness {
     /// The error with what the user can do about it.
     fn explained(&self, err: LlmError) -> anyhow::Error {
         let err = err.in_short(self.client.spec.provider);
-        if let LlmError::OutOfCredit(_) = err {
+        if let LlmError::OutOfCredit(_) | LlmError::NotInChatGpt(_) = err {
             return err.into();
         }
         let advice = crate::llm::advice(&err, &self.client);

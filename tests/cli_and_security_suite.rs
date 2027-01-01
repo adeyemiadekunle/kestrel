@@ -74,6 +74,7 @@ fn cli_binary_end_to_end_subcommands_memory_tools_exec_code_and_stdio_rpc() {
             "--workspace",
             ws.path().to_str().unwrap(),
             "models",
+            "--all",
             "--provider",
             "gemini",
         ])

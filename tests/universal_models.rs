@@ -1368,6 +1368,14 @@ fn coding_suitability_filter_excludes_non_coding_modalities() {
     ));
     assert!(is_coding_suitable_model("nvidia/qwen/qwen4-35b-a3b", None));
     assert!(is_coding_suitable_model("claude-sonnet-4-20250514", None));
+    for other in [
+        "gpt-audio-mini",
+        "gpt-5-search-api",
+        "gpt-4o-search-preview",
+        "openai/gpt-oss-safeguard-20b",
+    ] {
+        assert!(!is_coding_suitable_model(other, None), "{other}");
+    }
 
     assert!(!is_coding_suitable_model(
         "gemini-2.5-flash-preview-tts",

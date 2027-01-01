@@ -573,8 +573,13 @@ impl HeadlessHarness {
         &self.mcp_problems
     }
 
+    /// The models that can be used with the keys of this agent. Asks each provider once.
+    /// [`HarnessConfig::all_models`] has the ones that Kestrel knows.
     pub fn list_models(&self) -> Vec<CatalogItem> {
-        self.config.all_models()
+        let root = &self.inner.policy.canonical_root;
+        let _project =
+            kestrel::turn::join(Some(kestrel::turn::StopSignal::for_project(Some(root))));
+        self.config.available_models()
     }
 
     pub fn add_custom_model(&mut self, alias: impl Into<String>, profile: ModelProfile) {

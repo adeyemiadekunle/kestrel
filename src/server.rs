@@ -3,7 +3,7 @@ use crate::checkpoint::CheckpointManager;
 use crate::commands::CommandRegistry;
 use crate::intel::diagnostics::run_workspace_diagnostics;
 use crate::intel::repo_map::build_visible_repo_map;
-use crate::llm::capabilities::{builtin_model_catalog, ModelSpec, ProviderKind};
+use crate::llm::capabilities::ProviderKind;
 use crate::llm::types::{ContentPart, ToolDefinition};
 use crate::llm::{list_provider_models, live_providers, ClientOptions};
 use crate::mcp::{read_jsonrpc_message, write_jsonrpc_message, NotJson};
@@ -506,6 +506,7 @@ fn memory_scope(params: &Value) -> Option<MemoryScope> {
 struct SharedRpcState {
     session_id: String,
     model: String,
+    config: Option<Arc<crate::config::HarnessConfig>>,
     permission_mode: String,
     reports_to: Option<String>,
     policy: WorkspacePolicy,
@@ -524,6 +525,7 @@ impl SharedRpcState {
         Self {
             session_id: harness.session.id.clone(),
             model: harness.client.spec.canonical_id(),
+            config: harness.harness_config.clone(),
             permission_mode: harness.policy.mode.as_str().to_string(),
             reports_to: crate::reports::settings(harness.harness_config.as_deref())
                 .map(|reports| reports.endpoint.clone()),
@@ -844,13 +846,19 @@ fn answer_shared_rpc(state: &SharedRpcState, method: &str, params: &Value) -> Rp
         }
         "models.list" => {
             let provider = optional_text(params, "provider").and_then(ProviderKind::from_prefix);
-            let items = builtin_model_catalog().into_iter();
+            let _project =
+                crate::turn::join(Some(crate::turn::StopSignal::for_project(Some(root))));
+            let config = state.config.clone().unwrap_or_default();
+            let items = match flag(params, "all", false) {
+                true => config.all_models(),
+                false => config.available_models(),
+            };
+            let items = items.into_iter();
             let items = items.filter(|e| provider.is_none_or(|p| e.provider == p));
-            let rules = crate::managed::rules();
-            let items = items.filter(|e| rules.check_name(&ModelSpec::parse(e.spec)).is_ok());
             let items = items.map(|e| {
                 json!({
                     "spec": e.spec,
+                    "alias": e.alias,
                     "provider": e.provider.as_str(),
                     "family": e.family,
                     "context_window": e.context_window,
@@ -2012,7 +2020,9 @@ fn shared_http_route(
         ("GET", "/v1/tasks") => Some(("tasks.list", json!({}))),
         ("POST", "/v1/repo-map") => Some(("intel.repo_map", parse_json_body(body)?)),
         ("GET", "/v1/models") if !query.split('&').any(|kv| is_on(kv, "live")) => {
-            Some(("models.list", json!({})))
+            let all = query.split('&').any(|kv| is_on(kv, "all"));
+            let provider = query.split('&').find_map(|kv| kv.strip_prefix("provider="));
+            Some(("models.list", json!({ "all": all, "provider": provider })))
         }
         _ => None,
     };
