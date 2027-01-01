@@ -11,7 +11,7 @@ const { changedLines } = require("../src/changes.js");
 const { Chat } = require("../src/chat.js");
 const { chooseChat } = require("../src/chats.js");
 const { Connection } = require("../src/connection.js");
-const { placeIn, placeOf, readLink } = require("../src/places.js");
+const { placeIn, placeOf, readLink, toChoose } = require("../src/places.js");
 const { findProgram } = require("../src/program.js");
 const { readQuestion } = require("../src/questions.js");
 const { Suggestions, linesAround } = require("../src/suggestions.js");
@@ -29,7 +29,7 @@ function folder(t) {
 }
 
 /** A chat with a real Kestrel and a model that gives `answer(request, number)`, as text for a gap. */
-async function chatWith(t, answer, args = []) {
+async function chatWith(t, answer, args = ["--mode", "workspace-write"]) {
   const [home, cwd] = [folder(t), folder(t)];
   const asked = [];
   const model = http.createServer((request, response) => {
@@ -119,11 +119,69 @@ test("a chat shows what is said and done, and goes on later", async (t) => {
   chat.close();
   const again = new Chat(connection, cwd);
   await again.load(chat.id, chat.title);
-  assert.deepEqual(again.items.map(({ kind }) => kind), ["user", "agent"]);
+  assert.deepEqual(again.items.map(({ kind }) => kind), ["user", "tool", "agent"]);
+  const [, step] = again.items;
+  assert.deepEqual([step.title, step.status, step.durationMs], ["Edited a.txt", "completed", undefined]);
+  assert.deepEqual(step.lines.lines, tool.lines.lines);
+  assert.equal(tool.title, step.title);
   assert.deepEqual(await again.writtenBefore(), [again.items[0].text]);
+  assert.equal(again.canUndo, true);
   await again.send("/undo");
   assert.match(again.items.at(-1).text, /1 file/);
   assert.equal(fs.existsSync(path.join(cwd, "a.txt")), false);
+  again.close();
+  const undone = new Chat(connection, cwd);
+  await undone.load(chat.id);
+  assert.equal(undone.canUndo, false);
+});
+
+test("a chat begins in Manual, unless the user chose another mode", async (t) => {
+  const answer = () => ({ content: "Fine." });
+  const { chat, cwd } = await chatWith(t, answer, []);
+  // The settings of a project do not count as the user's choice.
+  fs.writeFileSync(path.join(cwd, "kestrel.toml"), 'default_mode = "workspace-write"\n');
+  await chat.start();
+  assert.equal(chat.mode, "interactive");
+  const { chat: own } = await chatWith(t, answer, ["--mode", "workspace-write"]);
+  await own.start();
+  assert.equal(own.mode, "workspace-write");
+});
+
+test("the time of a turn leaves out the wait for the user", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+  const connection = new EventEmitter();
+  let end;
+  connection.request = () => new Promise((resolve) => (end = resolve));
+  const chat = new Chat(connection, "/project");
+  chat.id = "s";
+  const sent = chat.send("go");
+  const pass = (ms) => t.mock.timers.tick(ms);
+  pass(2_000);
+  const toolCall = { toolCallId: "c", title: "Running ls" };
+  chat._update({ sessionUpdate: "tool_call", status: "in_progress", ...toolCall });
+  const answered = chat.ask({ toolCall, options: [{ optionId: "once", name: "Allow once", kind: "allow_once" }] });
+  pass(60_000);
+  chat.answer(1, "once");
+  await answered;
+  pass(1_000);
+  chat._update({ sessionUpdate: "tool_call_update", toolCallId: "c", status: "completed", title: "Ran ls" });
+  chat._update({ sessionUpdate: "agent_message_chunk", content: { text: "Done." } });
+  pass(500);
+  end({ stopReason: "end_turn" });
+  await sent;
+
+  const { groupTurns } = await import("../media/format.js");
+  const [turn] = groupTurns(chat.items);
+  assert.equal(turn.blocks[0].durationMs, 3_000);
+  assert.equal(turn.durationMs, 3_500);
+  assert.equal(chat.items[1].title, "Ran ls");
+  assert.equal(chat.items[1].durationMs, 1_000);
+});
+
+test("the files to choose from are those of the project", () => {
+  const names = [".gitignore", ".kestrel/sessions/s.json", ".kestrel/skills/a/SKILL.md", "b.txt", "lib/.kestrel/audit.jsonl", "a.txt"];
+  const chosen = toChoose(names.map((name) => ({ name })));
+  assert.deepEqual(chosen.map(({ name }) => name), ["a.txt", "b.txt", ".gitignore", ".kestrel/skills/a/SKILL.md"]);
 });
 
 test("an older Kestrel does not say how full the context is", async (t) => {
@@ -602,11 +660,12 @@ test("VS Code UI helpers group interleaved work, aggregate edits, and tokenize c
   const { formatDuration, groupTurns, highlightLines, isFileRef, splitChoiceLabel } = await import("../media/format.js");
 
   assert.equal(formatDuration(50), "");
-  assert.equal(formatDuration(450), "450ms");
-  assert.equal(formatDuration(1400), "1s");
-  assert.equal(formatDuration(65000), "1m 5s");
+  assert.equal(formatDuration(450), "450 ms");
+  assert.equal(formatDuration(1400), "1 s");
+  assert.equal(formatDuration(65000), "1 min 5 s");
 
   assert.deepEqual(splitChoiceLabel("(Recommended) Use SQLite"), { label: "Use SQLite", recommended: true });
+  assert.deepEqual(splitChoiceLabel("Use SQLite (recommended)"), { label: "Use SQLite", recommended: true });
   assert.deepEqual(splitChoiceLabel("Use Postgres"), { label: "Use Postgres", recommended: false });
 
   assert.equal(isFileRef("src/acp.rs:42"), true);
@@ -614,28 +673,35 @@ test("VS Code UI helpers group interleaved work, aggregate edits, and tokenize c
   assert.equal(isFileRef("https://example.com/a.rs"), false);
   assert.equal(isFileRef("just_a_symbol"), false);
 
+  const edit = { kind: "tool", title: "Editing a.rs", path: "/p/src/a.rs", lines: { added: 9, removed: 9, lines: [] } };
   const turns = groupTurns([
-    { kind: "user", text: "Fix it", attached: [] },
-    { kind: "thought", text: "checking" },
-    { kind: "tool", title: "Read a.rs", status: "completed", durationMs: 400 },
-    { kind: "agent", text: "Found the issue." },
+    { kind: "user", text: "Fix it", attached: [], at: 0, until: 4000 },
+    { kind: "thought", text: "checking", at: 300 },
+    { kind: "tool", title: "Read a.rs", status: "completed", durationMs: 40, at: 900 },
+    { kind: "agent", text: "Found the issue.", at: 1000 },
     {
       kind: "tool",
       title: "Edit a.rs",
       status: "completed",
-      durationMs: 1200,
+      durationMs: 50,
+      at: 2000,
       path: "/p/src/a.rs",
       name: "src/a.rs",
       lines: { added: 3, removed: 1, lines: [] },
     },
-    { kind: "agent", text: "All fixed." },
+    { ...edit, status: "failed", at: 2500 },
+    { kind: "agent", text: "All fixed.", at: 3200 },
   ]);
 
   assert.equal(turns.length, 1);
   assert.deepEqual(turns[0].blocks.map((b) => b.kind), ["work", "agent", "work", "agent"]);
-  assert.equal(turns[0].blocks[0].durationMs, 400);
+  // With the time in which the model was thinking.
+  assert.equal(turns[0].blocks[0].durationMs, 1000);
   assert.equal(turns[0].blocks[2].durationMs, 1200);
-  assert.equal(turns[0].durationMs, 1600);
+  assert.equal(turns[0].durationMs, 4000);
+  const read = { kind: "tool", title: "Read a.rs", status: "completed" };
+  const isRunning = (isBusy) => groupTurns([{ kind: "user", text: "Go" }, read], isBusy)[0].blocks[0].running;
+  assert.deepEqual([isRunning(true), isRunning(false)], [true, false]);
   assert.equal(turns[0].changes.length, 1);
   assert.deepEqual(turns[0].changes[0], { number: 4, path: "/p/src/a.rs", name: "src/a.rs", added: 3, removed: 1 });
 
@@ -728,7 +794,7 @@ test("the end of a background command counts for that command", () => {
 });
 
 test("reusable VS Code Select helpers group provider models and navigate by key", async () => {
-  const { moveByKey, normalizeSelectOptions } = await import("../media/select.js");
+  const { moveByKey, normalizeSelectOptions, searchOptions } = await import("../media/select.js");
 
   const opts = normalizeSelectOptions([
     { value: "anthropic/claude-sonnet-4-6", name: "anthropic/claude-sonnet-4-6" },
@@ -737,8 +803,10 @@ test("reusable VS Code Select helpers group provider models and navigate by key"
   ]);
   assert.deepEqual(
     opts.map(({ group, label }) => `${group}:${label}`),
-    ["anthropic:claude-sonnet-4-6", "anthropic:claude-opus-4-6", "openai:gpt-5.4"],
+    ["Anthropic:claude-sonnet-4-6", "Anthropic:claude-opus-4-6", "OpenAI:gpt-5.4"],
   );
+  assert.deepEqual(searchOptions(opts, "OPUS anthropic"), [1]);
+  assert.deepEqual(searchOptions(opts, " "), [0, 1, 2]);
 
   const labels = ["Manual", "Accept edits", "Read only"];
   assert.equal(moveByKey(labels, 0, "ArrowDown"), 1);

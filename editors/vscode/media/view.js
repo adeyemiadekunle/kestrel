@@ -38,6 +38,8 @@ const STATUS = {
 };
 const HISTORY = 50;
 const LITTLE = 0.15;
+/** What is pressed so soon after a question has appeared was meant for something else. */
+const NOT_YET_MS = 500;
 const short = new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 });
 
 let state = {
@@ -104,7 +106,7 @@ const iconButton = (iconName, title, onclick, extraClass = "") =>
 const updateLog = createReconciler(log);
 
 function renderLog() {
-  const turns = groupTurns(items);
+  const turns = groupTurns(items, state.isBusy);
   const lastTurnIndex = turns.length - 1;
   const parts = [];
   // What a part shows has to be in `deps`. An item that changes is always a new object.
@@ -135,9 +137,11 @@ function renderLog() {
 
     turn.blocks.forEach((block, blockIdx) => {
       if (block.kind === "work") {
-        const steps = showInlinePlanHere && blockIdx === turn.lastWorkIndex ? state.plan : null;
+        const steps = showInlinePlanHere && blockIdx === turn.lastWorkIndex ? state.plan : undefined;
         const deps = [
           steps && plan,
+          block.running,
+          block.durationMs,
           expandedWork.has(block.key),
           expandedPlan.has(`plan-${block.key}`),
           ...block.entries.map(({ item }) => item),
@@ -167,7 +171,7 @@ function renderLog() {
 
     const turnDone = !(isLastTurn && state.isBusy);
     if (turnDone && (turn.replyText.trim() || turn.changes.length > 0)) {
-      const deps = [turn.replyText, turn.changes.length, turn.durationMs, isLastTurn];
+      const deps = [turn.replyText, turn.changes.length, turn.durationMs, isLastTurn, state.canUndo];
       add(`footer-${turn.key}`, deps, () => renderTurnFooter(turn, isLastTurn));
     }
   }
@@ -467,7 +471,7 @@ function renderTurnFooter(turn, isLastTurn) {
         icon("copy"),
       )
     : undefined;
-  const undoBtn = isLastTurn && turn.changes.length > 0 && !state.isBusy
+  const undoBtn = isLastTurn && turn.changes.length > 0 && !state.isBusy && state.canUndo !== false
     ? make(
         "button",
         {
@@ -480,13 +484,15 @@ function renderTurnFooter(turn, isLastTurn) {
         icon("undo"),
       )
     : undefined;
-  const dur = formatDuration(turn.durationMs);
+  // With one block of steps, its own time says enough.
+  const isLong = turn.blocks.filter(({ kind }) => kind === "work").length > 1;
+  const dur = isLong && formatDuration(turn.durationMs);
   return make(
     "div",
     { class: "turn-footer" },
     copyBtn,
     undoBtn,
-    dur && make("span", { class: "footer-meta" }, dur),
+    dur && make("span", { class: "footer-meta", title: "The time of the whole answer" }, dur),
   );
 }
 
@@ -507,6 +513,8 @@ function rebuildQuestions() {
   });
 }
 
+let askedAt = 0;
+
 function showQuestion() {
   const [number, question] = [...questions].sort(([a], [b]) => a - b)[0] ?? [];
   const now = JSON.stringify([number, question]);
@@ -515,10 +523,13 @@ function showQuestion() {
     return;
   }
   dock.dataset.shown = now;
+  askedAt = Date.now();
   const hadFocus = dock.contains(document.activeElement);
   dock.hidden = !question;
   dock.replaceChildren(...(question ? [askCard(question, number)] : []));
   dock.setAttribute("aria-label", question?.title ?? "");
+  form.classList.toggle("asked", Boolean(question));
+  fit();
   if (hadFocus) input.focus();
   syncStackVisibility();
   showAction();
@@ -526,117 +537,93 @@ function showQuestion() {
 
 const takesAnswer = () => false;
 
+/** A quiet list, where a click answers at once, and a field for other words below it. */
 function askCard({ heading, code, more, isPermission, takesOwnWords, choices, step }, number) {
-  const answer = (choice) => () => send("answer", { number, choice });
+  const choose = (choice) => () => {
+    if (Date.now() - askedAt >= NOT_YET_MS) send("answer", { number, choice });
+  };
   const words = (text) => text.split(/`([^`\n]+)`/).map((part, n) => (n % 2 ? make("code", {}, part) : part));
   const is = (...kinds) => choices.filter(({ kind }) => kinds.includes(kind));
-  const progress = isPermission ? { step: null, text: heading } : splitQuestionProgress(heading, step);
-
-  const headRow = make(
-    "div",
-    { class: "choice-head-row" },
-    make(
-      "div",
-      { class: isPermission ? "choice-title permission" : "choice-title" },
-      ...(isPermission ? [progress.text] : words(progress.text)),
-    ),
-    progress.step && make("span", { class: "choice-step-pill" }, `${progress.step.current} of ${progress.step.total}`),
-  );
+  const asked = isPermission ? { step: null, text: heading } : splitQuestionProgress(heading, step);
 
   const about = make(
     "div",
     { class: "choice-head", tabindex: -1 },
-    headRow,
+    make(
+      "div",
+      { class: "choice-head-row" },
+      make("span", { class: "choice-dot", "aria-hidden": "true" }),
+      make("div", { class: "choice-title" }, ...(isPermission ? [asked.text] : words(asked.text))),
+      asked.step && make("span", { class: "choice-step" }, `${asked.step.current} of ${asked.step.total}`),
+    ),
     code && make("pre", { class: "choice-code" }, make("code", {}, code)),
     more && make("div", { class: "text note" }, more),
   );
 
-  const customRow = takesOwnWords
-    ? (() => {
-        const field = make("input", {
-          type: "text",
-          class: "choice-input",
-          placeholder: isPermission ? "Deny and tell Kestrel what to do instead…" : "Other — type your own answer…",
-          "aria-label": isPermission ? "Alternative instruction" : "Custom answer",
-        });
-        const submitCustom = () => {
-          const val = field.value.trim();
-          if (!val) return;
-          send("answer", { number, words: val });
-        };
-        const submitBtn = make(
-          "button",
-          { type: "button", class: "choice-submit", disabled: true, onclick: submitCustom },
-          "Submit ↵",
-        );
-        field.addEventListener("input", () => {
-          submitBtn.disabled = !field.value.trim();
-        });
-        field.addEventListener("keydown", (event) => {
-          if (event.isComposing) return;
-          if (event.key === "Enter") {
-            event.preventDefault();
-            event.stopPropagation();
-            submitCustom();
-          } else if (event.key === "Escape") {
-            event.preventDefault();
-            event.stopPropagation();
-            send("answer", { number });
-          }
-        });
-        return make("div", { class: "choice-custom" }, field, submitBtn);
-      })()
-    : undefined;
-
-  if (isPermission) {
-    const primary = is("allow_once").map(({ id, name }) =>
-      make("button", { type: "button", class: "choice-btn primary", onclick: answer(id) }, name),
-    );
-    const secondary = is("reject_once").map(({ id, name }) =>
-      make("button", { type: "button", class: "choice-btn second", onclick: answer(id) }, name),
-    );
-    const always = is("allow_always", "reject_always").map(({ id, name }) =>
-      make("button", { type: "button", class: "link", onclick: answer(id) }, name),
-    );
-    return make(
-      "div",
-      { class: "choice-card" },
-      about,
-      make("div", { class: "choice-actions" }, ...primary, ...secondary),
-      always.length > 0 && make("div", { class: "choice-always" }, ...always),
-      customRow,
-    );
-  }
-
-  const pickable = is("allow_once");
-  const skip = is("reject_once")[0];
-  const rows = pickable.map(({ id, name }, idx) => {
-    const { label, recommended } = splitChoiceLabel(name);
+  const [no] = is("reject_once");
+  const shown = isPermission ? [...is("allow_once"), ...is("allow_always", "reject_always"), no] : is("allow_once");
+  const rows = shown.map(({ id, name }, n) => {
+    const { label, recommended } = isPermission ? { label: name } : splitChoiceLabel(name);
     return make(
       "button",
-      { type: "button", class: "choice-row", "data-index": String(idx + 1), onclick: answer(id) },
-      make("span", { class: "choice-num" }, String(idx + 1)),
-      make("span", { class: "choice-label" }, ...words(label)),
-      recommended && make("span", { class: "choice-rec" }, "Recommended"),
+      { type: "button", class: "choice-row", "data-index": String(n + 1), onclick: choose(id) },
+      make("span", { class: "choice-num", "aria-hidden": "true" }, String(n + 1)),
+      make(
+        "span",
+        { class: "choice-label" },
+        ...(isPermission ? [label] : words(label)),
+        recommended && make("span", { class: "choice-rec" }, " Recommended"),
+      ),
     );
   });
-
-  const foot = (customRow || skip)
-    ? make(
-        "div",
-        { class: "choice-foot" },
-        customRow,
-        skip && make("button", { type: "button", class: "choice-skip", onclick: answer(skip.id) }, "Skip"),
-      )
-    : undefined;
+  const skip =
+    !isPermission &&
+    no &&
+    make("button", { type: "button", class: "choice-skip", onclick: choose(no.id) }, "Skip");
 
   return make(
     "div",
-    { class: "choice-card" },
+    { class: isPermission ? "choice-card permission" : "choice-card" },
     about,
     make("div", { class: "choice-list" }, ...rows),
-    foot,
+    (takesOwnWords || skip) && make("div", { class: "choice-foot" }, ...(takesOwnWords ? ownWords(number, isPermission) : []), skip),
   );
+}
+
+function ownWords(number, isPermission) {
+  const says = isPermission ? "Or say what to do instead" : "Or type your own answer";
+  const field = make("input", { type: "text", class: "choice-input", placeholder: says, "aria-label": says });
+  const submitWords = () => {
+    const text = field.value.trim();
+    if (text) send("answer", { number, words: text });
+  };
+  const done = make(
+    "button",
+    { type: "button", class: "choice-submit", title: "Send (Enter)", "aria-label": "Send", hidden: true, onclick: submitWords },
+    icon("send"),
+  );
+  field.addEventListener("input", () => {
+    done.hidden = !field.value.trim();
+  });
+  field.addEventListener("keydown", (event) => {
+    if (event.isComposing || !["Enter", "Escape"].includes(event.key)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.key === "Enter") submitWords();
+    else send("answer", { number });
+  });
+  return [field, done];
+}
+
+/** A number answers a question. What Kestrel may do takes Enter too, as a number is soon typed. */
+function pickChoice(event) {
+  if (!/^[1-9]$/.test(event.key) || event.ctrlKey || event.metaKey || event.altKey) return false;
+  const row = dock.querySelector(`.choice-row[data-index="${event.key}"]`);
+  if (!row) return false;
+  event.preventDefault();
+  if (row.closest(".permission")) row.focus();
+  else row.click();
+  return true;
 }
 
 /* Collapsible Backgrounds strip (Active on top, Finished below) */
@@ -780,7 +767,8 @@ function following(change) {
 }
 
 function showWorking() {
-  const hasLiveWork = items.some((it) => it?.kind === "tool" && (it.status === "pending" || it.status === "in_progress"));
+  const isWork = (item) => item?.kind === "tool" || item?.kind === "thought";
+  const hasLiveWork = isWork(items.at(-1)) || items.some((it) => it?.status === "pending" || it?.status === "in_progress");
   working.hidden = !state.isBusy || questions.size > 0 || hasLiveWork;
 }
 
@@ -1036,14 +1024,7 @@ input.addEventListener("keydown", (event) => {
       return;
     }
   }
-  if (!dock.hidden && !input.value && /^[1-9]$/.test(event.key) && !event.ctrlKey && !event.metaKey && !event.altKey) {
-    const btn = dock.querySelector(`.choice-row[data-index="${event.key}"]`);
-    if (btn) {
-      handled();
-      btn.click();
-      return;
-    }
-  }
+  if (!dock.hidden && !input.value && pickChoice(event)) return;
   if (has("Enter")) {
     handled();
     submit(false);
@@ -1058,7 +1039,7 @@ input.addEventListener("keydown", (event) => {
     } else if (state.isBusy) send("stop");
   } else if (has("ArrowUp") && !input.value && !dock.hidden) {
     handled();
-    [...dock.querySelectorAll("button")].at(-1)?.focus();
+    [...dock.querySelectorAll(".choice-row")].at(-1)?.focus();
   } else if (has("ArrowUp") && ((input.selectionStart === 0 && input.selectionEnd === 0) || isOneLineOfBefore())) {
     handled();
     recall(-1);
@@ -1069,16 +1050,9 @@ input.addEventListener("keydown", (event) => {
 });
 dock.addEventListener("keydown", (event) => {
   if (event.target.matches("input, textarea")) return;
-  if (/^[1-9]$/.test(event.key) && !event.ctrlKey && !event.metaKey && !event.altKey) {
-    const btn = dock.querySelector(`.choice-row[data-index="${event.key}"]`);
-    if (btn) {
-      event.preventDefault();
-      btn.click();
-      return;
-    }
-  }
+  if (pickChoice(event)) return;
   const step = { ArrowUp: -1, ArrowLeft: -1, ArrowDown: 1, ArrowRight: 1 }[event.key];
-  const buttons = [...dock.querySelectorAll("button")];
+  const buttons = [...dock.querySelectorAll(".choice-row, .choice-skip")];
   const now = buttons.indexOf(document.activeElement);
   if (event.key !== "Escape" && (!step || now < 0)) return;
   event.preventDefault();

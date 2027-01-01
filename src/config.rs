@@ -236,6 +236,9 @@ pub struct HarnessConfig {
     pub file_problems: Vec<String>,
     #[serde(skip)]
     pub main_connection: MainConnection,
+    /// Whether the user chose the mode, and not the project or Kestrel.
+    #[serde(skip)]
+    pub mode_is_own: bool,
 }
 
 fn default_model_spec() -> String {
@@ -324,6 +327,7 @@ impl Default for HarnessConfig {
             unknown_settings: Vec::new(),
             file_problems: Vec::new(),
             main_connection: MainConnection::default(),
+            mode_is_own: false,
         }
     }
 }
@@ -920,8 +924,10 @@ impl HarnessConfig {
         Ok(parsed)
     }
 
+    /// For the files of the user.
     fn merge_file(&mut self, path: &Path) -> Result<()> {
         let parsed = self.parse_file(path)?;
+        self.mode_is_own |= parsed.default_mode.is_some();
         self.merge(parsed);
         Ok(())
     }
@@ -1742,6 +1748,7 @@ mod tests {
 
         let mut cfg = HarnessConfig::default();
         cfg.merge_file(&base_toml).unwrap();
+        assert!(cfg.mode_is_own);
         cfg.merge_file(&overlay_toml).unwrap();
 
         assert_eq!(cfg.default_model, "anthropic/claude-sonnet-4-20250514");

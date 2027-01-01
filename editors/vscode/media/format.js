@@ -3,22 +3,22 @@
 
 export function formatDuration(ms) {
   if (!Number.isFinite(ms) || ms < 100) return "";
-  if (ms < 1000) return `${Math.round(ms)}ms`;
+  if (ms < 1000) return `${Math.round(ms)} ms`;
   const secs = Math.round(ms / 1000);
-  if (secs < 60) return `${secs}s`;
+  if (secs < 60) return `${secs} s`;
   const mins = Math.floor(secs / 60);
   const rem = secs % 60;
-  return rem === 0 ? `${mins}m` : `${mins}m ${rem}s`;
+  return rem === 0 ? `${mins} min` : `${mins} min ${rem} s`;
 }
+
+/** The time between two moments. Zero if one is not known, or still to come. */
+const timeBetween = (from, to) => (from === undefined || to === undefined ? 0 : Math.max(0, to - from));
 
 /** Splits `(Recommended) Label` into `{ label, recommended }` without losing text. */
 export function splitChoiceLabel(name) {
   const text = String(name ?? "");
-  const match = /^\s*\(recommended\)\s+(.*)$/i.exec(text);
-  if (match && match[1].trim()) {
-    return { label: match[1].trim(), recommended: true };
-  }
-  return { label: text, recommended: false };
+  const label = text.replace(/^\s*\(recommended\)\s+|\s+\(recommended\)\s*$/i, "").trim();
+  return label && label !== text.trim() ? { label, recommended: true } : { label: text, recommended: false };
 }
 
 /** Extracts multi-question step progress (`[1/3] ...` or `Question 1/3: ...`) from a heading. */
@@ -46,9 +46,9 @@ export function splitQuestionProgress(raw, explicitStep = null) {
 
 /**
  * Groups flat Chat items into turns with interleaved collapsed work batches and
- * per-turn aggregated file changes.
+ * per-turn aggregated file changes. While Kestrel `isBusy`, the steps at the end are not over.
  */
-export function groupTurns(items) {
+export function groupTurns(items, isBusy = false) {
   const turns = [];
   let current = null;
 
@@ -58,9 +58,7 @@ export function groupTurns(items) {
       blocks: [],
       changes: [],
       changeByPath: new Map(),
-      durationMs: 0,
       replyChunks: [],
-      hasRunningWork: false,
       lastWorkIndex: -1,
     };
     turns.push(current);
@@ -85,7 +83,6 @@ export function groupTurns(items) {
           kind: "work",
           key: `work-${number}`,
           entries: [],
-          durationMs: 0,
           failed: 0,
           running: false,
           onlyThought: true,
@@ -97,18 +94,15 @@ export function groupTurns(items) {
       work.entries.push({ item, number });
       if (item.kind === "tool") {
         work.onlyThought = false;
-        const ms = typeof item.durationMs === "number" ? item.durationMs : 0;
-        work.durationMs += ms;
-        current.durationMs += ms;
         if (item.status === "failed") work.failed += 1;
         if (item.status === "pending" || item.status === "in_progress") {
           work.running = true;
-          current.hasRunningWork = true;
         }
         if (item.answered) {
           work.answered.push({ title: item.title, answer: item.answered, number });
         }
-        if (item.lines && item.path) {
+        // One that failed, or that waits for approval, has changed nothing.
+        if (item.lines && item.path && item.status === "completed") {
           const prev = current.changeByPath.get(item.path);
           if (prev) {
             prev.number = number;
@@ -141,6 +135,19 @@ export function groupTurns(items) {
     }
   }
 
+  const last = turns.at(-1)?.blocks.at(-1);
+  if (isBusy && last?.kind === "work") last.running = true;
+  for (const turn of turns) {
+    const { at, until } = turn.user?.item ?? {};
+    turn.durationMs = timeBetween(at, until);
+    turn.blocks.forEach((block, n) => {
+      if (block.kind !== "work") return;
+      // The time in which the model was thinking counts too, so the first steps begin with the turn.
+      const from = n === 0 ? at : block.entries[0].item.at;
+      block.durationMs = timeBetween(from, turn.blocks[n + 1]?.item.at ?? until);
+    });
+  }
+
   return turns.map((turn, index) => ({
     index,
     key: turn.user ? `turn-${turn.user.number}` : `turn-pre-${index}`,
@@ -149,7 +156,6 @@ export function groupTurns(items) {
     changes: turn.changes,
     durationMs: turn.durationMs,
     replyText: turn.replyChunks.join("\n\n"),
-    hasRunningWork: turn.hasRunningWork,
     lastWorkIndex: turn.lastWorkIndex,
   }));
 }

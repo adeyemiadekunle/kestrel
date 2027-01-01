@@ -124,35 +124,47 @@ pub(crate) fn preparing(tool: &str) -> &'static str {
 
 /// What a tool call does, such as `Reading src/main.rs`.
 pub(crate) fn running(calls: &[ToolCall]) -> String {
-    let [call] = calls else {
-        return format!("Running {} tools", calls.len());
-    };
-    let (verb, arg) = match call.name.as_str() {
-        "read_file" => ("Reading", "path"),
-        "edit_file" | "write_file" => ("Editing", "path"),
-        "apply_patch" => ("Editing files", ""),
-        "list_dir" => ("Looking through", "path"),
-        "glob_files" => ("Finding", "pattern"),
-        "grep_search" => ("Searching for", "pattern"),
-        "repo_map" => ("Mapping the project", ""),
-        "bash" | "task_start" => ("Running", "command"),
-        "code_execute" => ("Running a script", ""),
-        "diagnostics" | "lsp_diagnostics" => ("Checking the code", ""),
-        "web_fetch" => ("Reading", "url"),
+    match calls {
+        [call] => in_words(call, false),
+        _ => format!("Running {} tools", calls.len()),
+    }
+}
+
+/// What a tool call did, such as `Read src/main.rs`.
+pub(crate) fn done(call: &ToolCall) -> String {
+    in_words(call, true)
+}
+
+fn in_words(call: &ToolCall, is_done: bool) -> String {
+    let (now, then, arg) = match call.name.as_str() {
+        "read_file" => ("Reading", "Read", "path"),
+        "edit_file" | "write_file" => ("Editing", "Edited", "path"),
+        "apply_patch" => ("Editing files", "Edited files", ""),
+        "list_dir" => ("Looking through", "Looked through", "path"),
+        "glob_files" => ("Finding", "Looked for", "pattern"),
+        "grep_search" => ("Searching for", "Searched for", "pattern"),
+        "repo_map" => ("Mapping the project", "Mapped the project", ""),
+        "bash" => ("Running", "Ran", "command"),
+        "task_start" => ("Running", "Started", "command"),
+        "code_execute" => ("Running a script", "Ran a script", ""),
+        "diagnostics" | "lsp_diagnostics" => ("Checking the code", "Checked the code", ""),
+        "web_fetch" => ("Reading", "Read", "url"),
         "browser" => match call.arguments["action"].as_str() {
-            Some("open") => ("Opening", "url"),
-            _ => ("Using the browser", ""),
+            Some("open") => ("Opening", "Opened", "url"),
+            _ => ("Using the browser", "Used the browser", ""),
         },
-        "web_search" => ("Searching the web for", "query"),
-        "subagent" => ("A subagent is working", ""),
-        "subagents_parallel" => ("Subagents are working", ""),
-        "task_plan" => ("Planning", ""),
-        "ask_user" => ("Asking you", ""),
-        name => return format!("Using {name}"),
+        "web_search" => ("Searching the web for", "Searched the web for", "query"),
+        "subagent" => ("A subagent is working", "Asked a subagent", ""),
+        "subagents_parallel" => ("Subagents are working", "Asked several subagents", ""),
+        "task_plan" => ("Planning", "Planned the work", ""),
+        "ask_user" => ("Asking you", "Asked you", ""),
+        _ => ("", "", "-"),
     };
+    let verb = if is_done { then } else { now };
     match call.arguments[arg].as_str().and_then(|a| a.lines().next()) {
-        Some(value) if !arg.is_empty() => format!("{verb} {value}"),
         _ if arg.is_empty() => verb.to_string(),
+        Some(value) if !verb.is_empty() => format!("{verb} {value}"),
+        _ if is_done => format!("Used {}", call.name),
         _ => format!("Using {}", call.name),
     }
 }
@@ -382,19 +394,42 @@ mod tests {
 
     #[test]
     fn tool_calls_are_described_in_words() {
-        for (name, args, expected) in [
-            ("read_file", json!({"path": "a.rs"}), "Reading a.rs"),
+        for (name, args, now, then) in [
+            (
+                "read_file",
+                json!({"path": "a.rs"}),
+                "Reading a.rs",
+                "Read a.rs",
+            ),
             (
                 "bash",
                 json!({"command": "cargo test\nls"}),
                 "Running cargo test",
+                "Ran cargo test",
             ),
-            ("bash", json!({}), "Using bash"),
-            ("code_execute", json!({"code": "x"}), "Running a script"),
-            ("ask_user", json!({"question": "Why?"}), "Asking you"),
-            ("mcp__x__y", json!({"path": "a"}), "Using mcp__x__y"),
+            ("bash", json!({}), "Using bash", "Used bash"),
+            (
+                "code_execute",
+                json!({"code": "x"}),
+                "Running a script",
+                "Ran a script",
+            ),
+            (
+                "ask_user",
+                json!({"question": "Why?"}),
+                "Asking you",
+                "Asked you",
+            ),
+            (
+                "mcp__x__y",
+                json!({"path": "a", "-": "b"}),
+                "Using mcp__x__y",
+                "Used mcp__x__y",
+            ),
         ] {
-            assert_eq!(running(&[call(name, args)]), expected);
+            let call = call(name, args);
+            assert_eq!(running(std::slice::from_ref(&call)), now);
+            assert_eq!(done(&call), then);
         }
         let two = [call("bash", json!({})), call("bash", json!({}))];
         assert_eq!(running(&two), "Running 2 tools");

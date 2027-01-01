@@ -2197,6 +2197,7 @@ fn open_for_editor(
     approval: Arc<dyn ApprovalHandler>,
 ) -> Result<(AgentHarness, HarnessConfig)> {
     let mut config = load_config(cli, workspace)?;
+    config.mode_is_own |= cli.mode.is_some();
     kestrel::plugins::PluginManager::discover(workspace, &[], &trust_store())
         .apply_to_config(&mut config);
     // The user's own server comes before one of the editor with the same name.

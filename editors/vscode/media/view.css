@@ -353,65 +353,55 @@ summary { cursor: pointer; }
 
 /* ChoicePromptCard (Questions & Permissions) */
 .choice-card {
-  padding: 11px 12px; border: 1px solid var(--line); border-radius: var(--k-radius-lg);
+  padding: 10px 6px 6px; border: 1px solid var(--line); border-radius: var(--k-radius-lg);
   background: var(--surface-elevated); box-shadow: var(--k-shadow-sm);
 }
-.choice-head { max-height: 36vh; overflow: auto; margin-bottom: 9px; overflow-wrap: anywhere; }
-.choice-head-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
-.choice-title { font-weight: 550; line-height: 1.4; min-width: 0; flex: 1; }
-.choice-title.permission { font-weight: 650; }
-.choice-step-pill {
-  flex: none; padding: 1px 7px; border: 1px solid var(--line-soft); border-radius: 999px;
-  background: var(--code); color: var(--quiet); font-size: 0.78em; font-weight: 600; font-variant-numeric: tabular-nums;
-}
+.choice-head { max-height: 36vh; overflow: auto; margin-bottom: 6px; padding: 0 8px; overflow-wrap: anywhere; }
+.choice-head-row { display: flex; align-items: baseline; gap: 8px; }
+.choice-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--k-signal); transform: translateY(-1px); }
+.choice-title { flex: 1; min-width: 0; font-weight: 600; line-height: 1.45; }
+.choice-step { flex: none; color: var(--quiet); font-size: 0.85em; font-variant-numeric: tabular-nums; }
 .choice-code {
-  margin: 7px 0 0; padding: 8px 10px; border: 1px solid var(--line-soft); border-radius: 8px;
+  margin: 8px 0 2px; padding: 7px 10px; border-radius: 8px;
   background: var(--code); white-space: pre-wrap; overflow-x: auto;
 }
-.choice-list { display: flex; flex-direction: column; gap: 5px; }
+.choice-code + .note { margin-top: 6px; }
+.choice-list { display: flex; flex-direction: column; gap: 1px; }
 .choice-row {
-  display: flex; align-items: center; gap: 9px; width: 100%; padding: 7px 10px;
-  border: 1px solid var(--line-soft); border-radius: 9px;
-  color: var(--vscode-foreground); background: var(--surface); font-weight: 450;
+  display: flex; align-items: baseline; gap: 9px; width: 100%; padding: 5px 8px;
+  border: 0; border-radius: 8px; text-align: left; line-height: 1.45;
+  color: var(--vscode-foreground); background: none; font-weight: 400;
+  transition: background var(--k-fast) var(--k-ease);
 }
-.choice-row:hover:not(:disabled), .choice-row:focus-visible {
-  border-color: color-mix(in srgb, var(--k-accent) 52%, var(--line)); background: var(--hover);
-}
+.choice-row:hover:not(:disabled) { background: var(--hover); }
+.choice-row:focus-visible { outline: 1px solid var(--vscode-focusBorder, var(--k-slate)); outline-offset: -1px; background: var(--hover); }
 .choice-num {
-  display: inline-flex; align-items: center; justify-content: center; flex: none;
-  width: 20px; height: 20px; border: 1px solid var(--line); border-radius: 5px;
-  color: var(--quiet); background: var(--code); font-size: 0.82em; font-weight: 600; font-variant-numeric: tabular-nums;
+  flex: none; width: 1.1em; color: var(--quiet); font-size: 0.88em; text-align: center; font-variant-numeric: tabular-nums;
 }
+.choice-row:first-child .choice-num { color: var(--k-accent); font-weight: 600; }
 .choice-label { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-.choice-rec {
-  flex: none; padding: 1px 7px; border-radius: 999px;
-  background: color-mix(in srgb, var(--k-slate) 15%, transparent); color: var(--k-slate);
-  font-size: 0.8em; font-weight: 600;
+.choice-rec { margin-left: 4px; color: var(--quiet); font-size: 0.85em; white-space: nowrap; }
+.choice-foot {
+  display: flex; align-items: center; gap: 6px; min-height: 32px;
+  margin: 5px 8px 0; padding-top: 5px; border-top: 1px solid var(--line-soft);
 }
-.choice-foot { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
-.choice-custom {
-  display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0;
-  margin-top: 8px; padding: 3px 4px 3px 9px;
-  border: 1px solid var(--line-soft); border-radius: 8px; background: var(--surface);
-}
-.choice-foot .choice-custom { margin-top: 0; }
-.choice-custom:focus-within { border-color: color-mix(in srgb, var(--k-accent) 52%, var(--line)); }
 .choice-input {
-  min-width: 0; flex: 1; border: 0; outline: none; background: none;
-  color: var(--vscode-foreground); font: inherit; font-size: 0.92em;
+  flex: 1; min-width: 0; height: 24px; padding: 0; border: 0; outline: none;
+  color: var(--vscode-foreground); background: none; font: inherit; text-overflow: ellipsis;
 }
-.choice-input::placeholder { color: var(--vscode-input-placeholderForeground, var(--quiet)); }
+.choice-input::placeholder { color: var(--vscode-input-placeholderForeground, var(--quiet)); opacity: 1; }
+.choice-foot:has(.choice-input:focus) { border-top-color: color-mix(in srgb, var(--k-accent) 60%, var(--line)); }
 .choice-submit {
-  flex: none; padding: 3px 9px; border-radius: 6px; font-size: 0.84em;
+  display: inline-flex; align-items: center; justify-content: center; flex: none;
+  width: 24px; height: 24px; padding: 0; border-radius: 7px;
 }
+.choice-submit[hidden] { display: none; }
+.choice-submit svg { width: 13px; height: 13px; }
 .choice-skip {
-  flex: none; padding: 3px 8px; border: 0; border-radius: var(--k-radius-sm);
-  color: var(--quiet); background: none; font-size: 0.88em; margin-left: auto;
+  flex: none; margin-left: auto; padding: 3px 8px; border: 0; border-radius: var(--k-radius-sm);
+  color: var(--quiet); background: none; font-weight: 400;
 }
 .choice-skip:hover:not(:disabled) { color: var(--vscode-foreground); background: var(--hover); }
-.choice-actions { display: flex; flex-wrap: wrap; gap: 8px; }
-.choice-btn { flex: 1 1 90px; padding: 6px 12px; border-radius: 8px; text-align: center; }
-.choice-always { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 8px; font-size: 0.9em; }
 .answered {
   width: fit-content; max-width: calc(100% - 22px); margin: 4px 0 6px 22px; padding: 2px 9px;
   border: 1px solid var(--line-soft); border-radius: 999px; background: var(--code); font-size: 0.88em;
@@ -440,8 +430,7 @@ summary { cursor: pointer; }
 .queue-head .chev { margin-left: auto; }
 .queue-list { display: flex; flex-direction: column; border-top: 1px solid var(--line-soft); }
 .bg-group-label {
-  padding: 5px 10px 2px; font-size: 0.76em; font-weight: 650; letter-spacing: 0.04em;
-  text-transform: uppercase; color: var(--quiet);
+  padding: 5px 10px 2px; font-size: 0.84em; font-weight: 600; color: var(--quiet);
 }
 .bg-item { border-top: 1px solid var(--line-soft); }
 .bg-group-label + .bg-item { border-top: 0; }
@@ -548,6 +537,12 @@ form { position: relative; padding: 0 var(--side) 10px; }
 }
 #input::placeholder { color: var(--vscode-input-placeholderForeground, var(--quiet)); }
 .bar { display: flex; align-items: center; gap: 4px; margin-top: 6px; }
+/* One line while a question waits, so that there is one thing to look at. */
+#form.asked #box { display: flex; flex-wrap: wrap; align-items: center; padding: 4px 5px 4px 9px; box-shadow: none; }
+#form.asked #attached:not(:empty) { flex-basis: 100%; margin: 4px 0; }
+#form.asked #input { flex: 1; width: auto; min-width: 0; min-height: 0; }
+#form.asked .bar { align-self: flex-end; margin: 0; }
+#form.asked :is(#attach, #mode) { display: none; }
 #mode { display: flex; flex: 1; min-width: 0; }
 
 /* Reusable custom Select & floating Menu (mirrored from Kestrel Desktop) */
@@ -590,9 +585,15 @@ form { position: relative; padding: 0 var(--side) 10px; }
   box-shadow: var(--k-shadow-md);
 }
 .k-menu-group {
-  padding: 6px 8px 3px; font-size: 0.76em; font-weight: 650; letter-spacing: 0.04em;
-  text-transform: uppercase; color: var(--quiet);
+  padding: 6px 8px 3px; font-size: 0.84em; font-weight: 600; color: var(--quiet);
 }
+.k-menu-search {
+  position: sticky; top: -4px; z-index: 1; display: block; width: calc(100% + 8px);
+  margin: -4px -4px 4px; padding: 8px 12px; border: 0; border-bottom: 1px solid var(--line-soft); outline: none;
+  color: var(--vscode-foreground); background: var(--surface-elevated); font: inherit; font-size: 0.9em;
+}
+.k-menu-search::placeholder { color: var(--vscode-input-placeholderForeground, var(--quiet)); }
+.k-menu-none { padding: 6px 8px; color: var(--quiet); font-size: 0.9em; }
 .k-menu-group:first-child { padding-top: 3px; }
 .k-menu-item {
   display: flex; align-items: center; justify-content: space-between; gap: 10px;

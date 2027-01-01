@@ -27,6 +27,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - **ACP (`src/acp.rs` for Zed, JetBrains IDEs, and VS Code)**: hides bulky raw read/search tool dumps (`read_file`, `list_dir`, `glob_files`, `grep_search`, `repo_map`) on success while preserving native edit diffs and clickable line-accurate `locations` (`start_line` / matched `edit_file` lines); skips duplicate `task_plan` tool cards (including in subagents) in favor of native ACP `plan` updates; formats multi-question `ask_user` titles with `Question N/M:` progress prefixes and `_meta.kestrel.step` metadata, emits per-question `tool_call_update` Q&A summaries, and strips `(Recommended) ` prefixes from returned choices; and attaches `_meta.kestrel.tool` / `_meta.kestrel.durationMs` on tool lifecycle updates.
   - **VS Code Chat UI (`editors/vscode`)**: upgraded the webview with collapsed `Worked for … ›` work groups interleaved with assistant summaries, inline `N/M steps` plan toggles, animated Kestrel bird working indicators, collapsed per-turn `N files changed +A -R` cards with pill-rounded **Review** diff triggers and one-click turn-footer **Undo**, numbered `ChoicePromptCard` prompts with `(Recommended)` pills, `1 of N` multi-question step badges, inline custom answer inputs, and `1`–`9` keyboard shortcuts, collapsible **Backgrounds** and **Queued Messages** stacks (with send-now/edit/remove actions), clickable inline `file:line` references, and zero-dependency syntax highlighting.
 - **`--fallback-model` also steps in when the provider refuses the key (401) or no longer has the model (404)**. Before, the turn ended with an error.
+- **Chats in VS Code begin in Manual**, where Kestrel asks before it changes a file or runs a command, like the desktop app. They began in Auto. A mode that you choose stays with the chat, and `default_mode` in your own settings, or `--mode` in `kestrel.arguments`, still counts for all chats.
+- **Earlier chats show their steps again in editors (VS Code, Zed, JetBrains)**: what Kestrel did and changed, and not only what was said. In VS Code, **Undo** is there only if the last turn can still be undone.
+- **Words for steps in editors**: one that is over says “Edited a.txt” and no longer “Editing a.txt”.
+- **Questions in VS Code** are one quiet list with a line below it for your own words, like in the desktop app. The message field is a single line meanwhile. While Kestrel asks for your approval, a number marks a row and Enter confirms it, so that a message that begins with a number allows nothing.
+- **Menus in VS Code**: a long list of models has a field to search in, companies have their usual names, and the levels of thinking are written like the modes. The list of files to add leaves out what Kestrel keeps for itself, and hidden files come last.
 
 ### Security
 - **Sandbox in WSL**: commands in the sandbox could start programs of Windows, which run outside of it, and read hidden keys and reach the desktop's sockets through `/mnt/wslg`. Neither works any more. Commands that need a program of Windows, such as Git with the Git Credential Manager, need `sandbox_windows_programs = true` in your own settings, which holds for commands that you let use the network. Or run them yourself, with `!` before them.
@@ -77,6 +82,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`stop_sequences` reach Ollama** when set through the Rust API.
 - **`kestrel-wasi` goes on after a line that is not valid text** and answers with a parse error, instead of ending.
 - **The Java example for `kestrel-wasi`** compiles again with Chicory 1.5.
+- **VS Code**: the word “null” no longer stands beside each “Worked”. The time there includes the time in which the model was thinking, and not the time in which Kestrel waited for you. A change that failed or was denied no longer counts as a changed file.
 
 ## [0.13.0] - 2026-12-29
 

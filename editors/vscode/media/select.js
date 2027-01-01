@@ -19,6 +19,36 @@ export function moveByKey(labels, from, key) {
   return null;
 }
 
+/** What companies call themselves. Others are shown as Kestrel calls them. */
+const PROVIDERS = {
+  anthropic: "Anthropic",
+  azure: "Microsoft Azure",
+  bedrock: "Amazon Bedrock",
+  compatible: "Other server",
+  deepseek: "DeepSeek",
+  gemini: "Google Gemini",
+  grok: "xAI",
+  meta: "Meta",
+  nvidia: "NVIDIA",
+  ollama: "Ollama",
+  openai: "OpenAI",
+  openrouter: "OpenRouter",
+  vertex: "Google Vertex AI",
+};
+
+/** From this many on, a menu has a field to search in. */
+const MANY = 9;
+
+/** The places of the options that have all of the words, in any order. */
+export function searchOptions(options, text) {
+  const words = text.toLowerCase().split(/\s+/).filter(Boolean);
+  const has = ({ fullLabel, group }) => {
+    const all = `${fullLabel} ${group}`.toLowerCase();
+    return words.every((word) => all.includes(word));
+  };
+  return options.flatMap((option, n) => (has(option) ? [n] : []));
+}
+
 /** Formats raw option choices, grouping `provider/model` entries under their provider label. */
 export function normalizeSelectOptions(choices) {
   const grouped = new Map();
@@ -27,7 +57,8 @@ export function normalizeSelectOptions(choices) {
     const full = String(choice.name ?? choice.label ?? choice.value ?? "");
     const match = /^([^/\s]+)\/(\S+)$/.exec(full);
     if (match) {
-      const [, group, shortLabel] = match;
+      const [, provider, shortLabel] = match;
+      const group = Object.hasOwn(PROVIDERS, provider) ? PROVIDERS[provider] : provider;
       if (!grouped.has(group)) grouped.set(group, []);
       grouped.get(group).push({
         value: choice.value,
@@ -87,6 +118,9 @@ export function createSelect({ id, label, value, options, disabled = false, clas
 
   let menu = null;
   let pointer = currentIdx;
+  /** What the menu shows, as places in `normalized`. */
+  let found = [];
+  const isLong = normalized.length >= MANY;
 
   const wrapper = el("span", { class: `k-select ${id ?? ""} ${className}`.trim() });
   const trigger = el(
@@ -105,17 +139,18 @@ export function createSelect({ id, label, value, options, disabled = false, clas
   );
   wrapper.append(trigger);
 
-  const highlight = (nextIdx) => {
+  const highlight = (nextIdx, field = menu?.querySelector("input") ?? trigger) => {
     pointer = nextIdx;
     if (!menu) return;
-    const rows = menu.querySelectorAll("[role='option']");
-    rows.forEach((row, i) => {
-      row.setAttribute("data-active", String(i === pointer));
-      if (i === pointer) {
-        trigger.setAttribute("aria-activedescendant", row.id);
+    field.removeAttribute("aria-activedescendant");
+    for (const row of menu.querySelectorAll("[role='option']")) {
+      const isActive = row.id === `${listId}-${pointer}`;
+      row.setAttribute("data-active", String(isActive));
+      if (isActive) {
+        field.setAttribute("aria-activedescendant", row.id);
         row.scrollIntoView({ block: "nearest" });
       }
-    });
+    }
   };
 
   const close = () => {
@@ -153,41 +188,66 @@ export function createSelect({ id, label, value, options, disabled = false, clas
     activeClose = close;
     pointer = Math.min(Math.max(0, initialIdx), normalized.length - 1);
 
-    const list = el("div", {
-      id: listId,
-      role: "listbox",
-      "aria-label": label,
-      class: "k-menu",
-    });
-
-    let lastGroup = "";
-    normalized.forEach((opt, idx) => {
-      if (opt.group && opt.group !== lastGroup) {
-        lastGroup = opt.group;
-        list.append(el("div", { class: "k-menu-group" }, opt.group));
-      }
-      const isSelected = opt.value === value;
-      const row = el(
-        "button",
-        {
-          id: `${listId}-${idx}`,
-          type: "button",
-          role: "option",
-          class: "k-menu-item",
-          "aria-selected": String(isSelected),
-          "data-active": String(idx === pointer),
-          title: opt.description || opt.fullLabel,
-          onpointerenter: () => highlight(idx),
-          onmousedown: (e) => {
-            e.preventDefault();
-            choose(opt);
+    const rows = el("div", { id: listId, role: "listbox", "aria-label": label });
+    const fill = (text) => {
+      found = searchOptions(normalized, text);
+      rows.replaceChildren();
+      let lastGroup = "";
+      for (const idx of found) {
+        const opt = normalized[idx];
+        if (opt.group && opt.group !== lastGroup) {
+          lastGroup = opt.group;
+          rows.append(el("div", { class: "k-menu-group" }, opt.group));
+        }
+        const isSelected = opt.value === value;
+        const row = el(
+          "button",
+          {
+            id: `${listId}-${idx}`,
+            type: "button",
+            role: "option",
+            tabindex: "-1",
+            class: "k-menu-item",
+            "aria-selected": String(isSelected),
+            "data-active": String(idx === pointer),
+            title: opt.description || opt.fullLabel,
+            onpointerenter: () => highlight(idx),
+            onmousedown: (e) => {
+              e.preventDefault();
+              choose(opt);
+            },
           },
+          el("span", { class: "k-menu-label" }, opt.label),
+          isSelected && checkIcon(),
+        );
+        rows.append(row);
+      }
+      if (!found.length) rows.append(el("div", { class: "k-menu-none" }, "Nothing found"));
+    };
+    fill("");
+    const search =
+      isLong &&
+      el("input", {
+        type: "text",
+        role: "combobox",
+        class: "k-menu-search",
+        placeholder: "Search",
+        "aria-label": `Search: ${label}`,
+        "aria-expanded": "true",
+        "aria-controls": listId,
+        autocomplete: "off",
+        spellcheck: "false",
+        oninput: () => {
+          fill(search.value);
+          highlight(search.value.trim() ? (found[0] ?? -1) : currentIdx);
         },
-        el("span", { class: "k-menu-label" }, opt.label),
-        isSelected && checkIcon(),
-      );
-      list.append(row);
-    });
+        onkeydown: (event) => {
+          // Letters belong to the field, and so do Home and End.
+          if (!["ArrowDown", "ArrowUp", "Enter", "Escape", "Tab"].includes(event.key)) return;
+          onKey(event);
+        },
+      });
+    const list = el("div", { class: "k-menu" }, search, rows);
 
     document.body.append(list);
     menu = list;
@@ -202,20 +262,21 @@ export function createSelect({ id, label, value, options, disabled = false, clas
     const maxHeight = Math.max(110, Math.min(280, (placeAbove ? spaceAbove : spaceBelow) - 6));
     list.style.maxHeight = `${maxHeight}px`;
 
+    // Fewer results must not move the field.
+    if (search) list.style.minWidth = `${list.getBoundingClientRect().width}px`;
     const finalRect = list.getBoundingClientRect();
     const left = Math.min(
       Math.max(pad, rect.left),
       Math.max(pad, window.innerWidth - finalRect.width - pad),
     );
-    const top = placeAbove
-      ? Math.max(pad, rect.top - finalRect.height - 5)
-      : Math.min(window.innerHeight - finalRect.height - pad, rect.bottom + 5);
     list.style.left = `${left}px`;
-    list.style.top = `${top}px`;
+    if (placeAbove) list.style.bottom = `${window.innerHeight - rect.top + 5}px`;
+    else list.style.top = `${Math.min(window.innerHeight - finalRect.height - pad, rect.bottom + 5)}px`;
 
     trigger.setAttribute("aria-expanded", "true");
     trigger.setAttribute("aria-controls", listId);
     highlight(pointer);
+    if (search) search.focus({ preventScroll: true });
 
     document.addEventListener("pointerdown", onOutside, true);
     window.addEventListener("resize", close);
@@ -228,16 +289,18 @@ export function createSelect({ id, label, value, options, disabled = false, clas
     else open(currentIdx);
   });
 
-  trigger.addEventListener("keydown", (event) => {
+  const onKey = (event) => {
     if (event.metaKey || event.ctrlKey || event.altKey) return;
     if (event.key === "Escape" && menu) {
       event.preventDefault();
       event.stopPropagation();
       close();
+      trigger.focus();
       return;
     }
     if (event.key === "Tab") {
       if (menu) choose(normalized[pointer]);
+      if (event.target !== trigger) event.preventDefault();
       return;
     }
     if (event.key === "Enter" || event.key === " ") {
@@ -246,13 +309,15 @@ export function createSelect({ id, label, value, options, disabled = false, clas
       else open(currentIdx);
       return;
     }
-    const labels = normalized.map((opt) => opt.label);
-    const next = moveByKey(labels, menu ? pointer : currentIdx, event.key);
+    const shown = menu ? found : normalized.map((_, n) => n);
+    const labels = shown.map((n) => normalized[n].label);
+    const next = moveByKey(labels, shown.indexOf(menu ? pointer : currentIdx), event.key);
     if (next === null) return;
     event.preventDefault();
-    if (!menu) open(event.key.length === 1 ? next : currentIdx);
-    else highlight(next);
-  });
+    if (!menu) open(event.key.length === 1 ? shown[next] : currentIdx);
+    else highlight(shown[next]);
+  };
+  trigger.addEventListener("keydown", onKey);
 
   return wrapper;
 }

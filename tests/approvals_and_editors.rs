@@ -513,7 +513,8 @@ impl Editor {
                 verify: false,
                 ..Default::default()
             };
-            let harness = AgentHarness::new(Arc::new(client), policy, config);
+            let mut harness = AgentHarness::new(Arc::new(client), policy, config);
+            harness.undo_dir = Some(dir.join(".kestrel/undo"));
             Ok((harness, HarnessConfig::default()))
         };
         let server = std::thread::spawn(move || {
@@ -1020,6 +1021,85 @@ fn an_editor_can_go_on_with_an_earlier_session() {
     assert_eq!(choose("accept-edits"), usual);
     assert_eq!(choose("read-only")[0], "Read only");
     assert_eq!(choose("interactive"), usual);
+}
+
+#[test]
+fn an_earlier_session_shows_its_steps_again() {
+    let dir = TempDir::new().unwrap();
+    std::fs::write(dir.path().join("a.txt"), "one\n").unwrap();
+    let answer = |n: usize, _: &CompletionRequest| match n {
+        1 => call("read_file", json!({ "path": "a.txt" })),
+        2 => call(
+            "edit_file",
+            json!({ "path": "a.txt", "old_string": "one", "new_string": "two" }),
+        ),
+        3 => call("read_file", json!({ "path": "missing.txt" })),
+        // It was read before, so this is not a new file, and what it held is not known later.
+        4 => call(
+            "write_file",
+            json!({ "path": "a.txt", "content": "three\n" }),
+        ),
+        5 => call("write_file", json!({ "path": "b.txt", "content": "new\n" })),
+        _ => Message::assistant_text("Done."),
+    };
+    let steps = |seen: &[Value]| -> Vec<Value> {
+        let updates = seen.iter().map(|m| m["params"]["update"].clone());
+        updates
+            .filter(|u| u["sessionUpdate"] == "tool_call")
+            .collect()
+    };
+    let titles = |steps: &[Value]| -> Vec<String> {
+        let title = |step: &Value| format!("{} {}", step["title"], step["status"]).replace('"', "");
+        steps.iter().map(title).collect()
+    };
+    let mut editor = Editor::new(answer);
+    let session = editor.open(dir.path());
+    editor.reply(
+        "session/set_mode",
+        json!({ "sessionId": session, "modeId": "accept-edits" }),
+    );
+    let turn = editor.prompt(&session, "go");
+    let seen = editor.until(|m| m["id"] == turn);
+    // A step that is over is told in the past.
+    let ended = seen.iter().map(|m| &m["params"]["update"]);
+    let ended = ended.filter(|u| u["sessionUpdate"] == "tool_call_update");
+    let ended: Vec<_> = ended.map(|u| u["title"].as_str()).collect();
+    let [read, edited, new] = ["Read a.txt", "Edited a.txt", "Edited b.txt"].map(Some);
+    assert_eq!(ended, [read, edited, None, edited, new]);
+
+    let place = json!({ "sessionId": session, "cwd": dir.path(), "mcpServers": [] });
+    editor.reply("session/close", json!({ "sessionId": session }));
+    let (seen, reply) = editor.reply("session/load", place.clone());
+    let shown = steps(&seen);
+    assert_eq!(
+        titles(&shown),
+        [
+            "Read a.txt completed",
+            "Edited a.txt completed",
+            "Reading missing.txt failed",
+            "Edited a.txt completed",
+            "Edited b.txt completed",
+        ]
+    );
+    let change = &shown[1]["content"][0];
+    assert_eq!(
+        (&change["oldText"], &change["newText"]),
+        (&json!("one"), &json!("two"))
+    );
+    assert!(shown[0]["content"].is_null(), "{}", shown[0]);
+    assert_eq!(shown[3]["content"][0]["type"], "content");
+    assert_eq!(shown[4]["content"][0]["type"], "diff");
+    assert!(shown[4]["content"][0]["oldText"].is_null());
+    assert_eq!(said(&seen, "agent_message_chunk"), "Done.");
+    assert_eq!(reply["result"]["_meta"]["kestrel"]["canUndo"], true);
+
+    // What was undone is not offered again.
+    let turn = editor.prompt(&session, "/undo");
+    editor.until(|m| m["id"] == turn);
+    editor.reply("session/close", json!({ "sessionId": session }));
+    let (seen, reply) = editor.reply("session/load", place);
+    assert_eq!(steps(&seen).len(), 5);
+    assert_eq!(reply["result"]["_meta"]["kestrel"]["canUndo"], false);
 }
 
 #[test]

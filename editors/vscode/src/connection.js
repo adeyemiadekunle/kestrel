@@ -54,7 +54,7 @@ class Connection extends EventEmitter {
       clientCapabilities: {
         fs: { readTextFile: false, writeTextFile: false },
         terminal: false,
-        _meta: { kestrel: { takesOwnWords: true } },
+        _meta: { kestrel: { takesOwnWords: true, startsInManual: true } },
       },
     });
     this.can = answer.agentCapabilities?.sessionCapabilities ?? {};

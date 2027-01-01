@@ -6,7 +6,8 @@
 - See each change in the chat, and choose **Compare** to see it in VS Code.
 - Allow or deny what needs your approval, in the message box. Questions of the model are there too, and with Kestrel 0.11.0 or newer you can answer them in your own words.
 - Select code and choose **Add the Selection to the Chat** from its menu to ask about it. You can add files and paste images too.
-- Change the mode in the message box and the model below it, and go on with earlier chats. You can also rename, archive and delete them in the list.
+- A chat begins in **Manual**, where Kestrel asks before it changes a file or runs a command. Choose **Accept edits** or **Auto** in the message box to let it do more, or set `default_mode` in [the settings of Kestrel](https://github.com/kunemi-group/kestrel#settings) for all chats. This needs Kestrel 0.14.0.
+- Choose the model below the message box, and go on with earlier chats. You can also rename, archive and delete them in the list.
 - See below the message how much of the context is left, before Kestrel replaces older messages with a summary. Choose it to see what fills the context, and to make room now. This needs Kestrel 0.11.0 or newer.
 - Work in all folders of the window in one chat, and see when a background command has ended. This needs Kestrel 0.11.0 or newer.
 - Type `/` for commands, such as `/undo` and `/review`.
@@ -36,6 +37,7 @@ They are off at first, as they send code to a model, and cost money, each time y
 | `Enter` | Sends the message, or lets it wait for the end of the current work |
 | `Shift+Enter` | Starts a new line |
 | `Escape` | Stops the work |
+| `1` to `9` in an empty message, while Kestrel asks | Answers a question with that choice. An approval takes `Enter` too |
 | `↑` in an empty message, while Kestrel asks | Goes to the answers, and the arrow keys go through them |
 | `↑` in an empty message | Brings back the last one, then those before it, also from other chats and the terminal |
 
@@ -44,7 +46,7 @@ They are off at first, as they send code to a model, and cost money, each time y
 | Setting | What it does |
 |---|---|
 | `kestrel.path` | The full path of the program, if it is not found by itself |
-| `kestrel.arguments` | Options for the program, such as `["--mode", "interactive", "--max-cost", "5"]` |
+| `kestrel.arguments` | Options for the program, such as `["--mode", "accept-edits", "--max-cost", "5"]` |
 | `kestrel.saveFiles` | Saves the changed files of the project before each message, as Kestrel does not see changes that are not saved. On unless you turn it off |
 | `kestrel.suggestions` | Suggests code while you type. Off unless you turn it on |
 

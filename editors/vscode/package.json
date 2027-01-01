@@ -88,7 +88,7 @@
           "items": { "type": "string" },
           "default": [],
           "scope": "machine",
-          "markdownDescription": "Options for `kestrel`, such as `[\"--mode\", \"interactive\", \"--max-cost\", \"5\"]`."
+          "markdownDescription": "Options for `kestrel`, such as `[\"--mode\", \"accept-edits\", \"--max-cost\", \"5\"]`."
         },
         "kestrel.saveFiles": {
           "type": "boolean",

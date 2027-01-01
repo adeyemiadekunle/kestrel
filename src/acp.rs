@@ -5,13 +5,14 @@ use crate::agent::{AgentHarness, EventSink, HarnessEvent};
 use crate::config::{HarnessConfig, NO_MODEL};
 use crate::llm::capabilities::ProviderKind;
 use crate::llm::has_provider_credentials;
-use crate::llm::types::{ContentPart, ToolCall};
+use crate::llm::thinking::ThinkingLevel;
+use crate::llm::types::{ContentPart, ToolCall, ToolResultData};
 use crate::mcp::McpServerConfig;
 use crate::paths::PathExt;
 use crate::policy::{
     ApprovalDecision, ApprovalHandler, ChannelApprovalHandler, PermissionMode, Question,
 };
-use crate::session::{PlanStep, Said, Session};
+use crate::session::{Earlier, PlanStep, Said, Session};
 use crate::session_commands::Usage;
 use crate::status;
 use crate::tools::ask_tool::ASK_USER;
@@ -54,6 +55,7 @@ pub fn serve(input: impl BufRead, out: impl Write + Send + 'static, open: Box<Op
             waiting: Mutex::default(),
             next_id: AtomicU64::new(1),
             takes_own_words: AtomicBool::new(false),
+            starts_in_manual: AtomicBool::new(false),
         }),
         open,
         opening: Mutex::new(()),
@@ -93,6 +95,8 @@ struct Wire {
     /// Whether the editor lets the user answer in their own words. The protocol only has choices, so
     /// this is for the extension of Kestrel.
     takes_own_words: AtomicBool,
+    /// Whether a session begins in a mode that asks first, unless the user chose another one.
+    starts_in_manual: AtomicBool,
 }
 
 impl Wire {
@@ -152,13 +156,23 @@ struct View {
 
 #[derive(Default)]
 struct Shown {
-    /// The tool calls that run: Kestrel's id, the one the editor got, and the call. The ids of a
-    /// model may repeat.
-    running: Vec<(String, String, ToolCall)>,
+    running: Vec<Running>,
     calls: u64,
     plan: Vec<PlanStep>,
     text: bool,
     usage: Value,
+}
+
+/// A tool call that runs.
+#[derive(Clone)]
+struct Running {
+    /// Kestrel's id. The ids of a model may repeat.
+    key: String,
+    /// The id that the editor got.
+    id: String,
+    /// The role of the subagent that does it, or nothing.
+    by: String,
+    call: ToolCall,
 }
 
 impl Server {
@@ -228,10 +242,12 @@ impl Server {
         match method {
             "initialize" => {
                 let ours = &params["clientCapabilities"]["_meta"]["kestrel"];
-                let takes_own_words = ours["takesOwnWords"] == true;
-                self.wire
-                    .takes_own_words
-                    .store(takes_own_words, Ordering::Relaxed);
+                for (wish, name) in [
+                    (&self.wire.takes_own_words, "takesOwnWords"),
+                    (&self.wire.starts_in_manual, "startsInManual"),
+                ] {
+                    wish.store(ours[name] == true, Ordering::Relaxed);
+                }
                 Ok(json!({
                     "protocolVersion": VERSION,
                     "agentInfo": {
@@ -414,6 +430,15 @@ impl Server {
             let added = harness.policy.add_folder(folder);
             added.map_err(|e| (INVALID_PARAMS, format!("`additionalDirectories`: {e:#}")))?;
         }
+        let is_earlier = earlier.is_some();
+        // The settings of a project do not make it less careful.
+        let careful = PermissionMode::Interactive;
+        if self.wire.starts_in_manual.load(Ordering::Relaxed)
+            && !config.mode_is_own
+            && careful.is_stricter_than(harness.policy.mode)
+        {
+            harness.set_permission_mode(careful);
+        }
         if let Some(earlier) = earlier {
             let stricter = earlier
                 .mode
@@ -443,12 +468,18 @@ impl Server {
             }
         });
         if replay {
-            for said in harness.session.transcript() {
-                let (kind, text) = match &said {
-                    Said::User(text) => ("user_message_chunk", text.as_str()),
-                    Said::Assistant(text) => ("agent_message_chunk", text.as_str()),
-                    Said::Summarized => {
+            let mut seen = HashSet::new();
+            for part in harness.session.earlier_parts() {
+                let (kind, text) = match &part {
+                    Earlier::Said(Said::User(text)) => ("user_message_chunk", text.as_str()),
+                    Earlier::Said(Said::Assistant(text)) => ("agent_message_chunk", text.as_str()),
+                    Earlier::Said(Said::Summarized) => {
                         ("agent_message_chunk", "_(Earlier parts were summarized.)_")
+                    }
+                    Earlier::Thought(text) => ("agent_thought_chunk", text.as_str()),
+                    Earlier::Call(call, result) => {
+                        view.show_earlier_call(call, result.as_ref(), &mut seen);
+                        continue;
                     }
                 };
                 self.wire.say(&id, kind, text);
@@ -472,6 +503,11 @@ impl Server {
         let mut kestrel_meta = serde_json::Map::new();
         if let Some(model) = &suggestions.model {
             kestrel_meta.insert("suggestionModel".into(), json!(model));
+        }
+        if is_earlier {
+            let changed = harness.checkpoints.turns_with_changes();
+            let can_undo = changed.contains(&harness.session.last_turn());
+            kestrel_meta.insert("canUndo".into(), json!(can_undo));
         }
         if !config.ignored_workspace_settings.is_empty() {
             kestrel_meta.insert(
@@ -987,14 +1023,14 @@ impl View {
         let mut state = self.state.lock().unwrap();
         state.calls += 1;
         let id = format!("call-{}", state.calls);
-        state.running.push((key, id.clone(), call.clone()));
+        state.running.push(Running {
+            key,
+            id: id.clone(),
+            by: by.to_string(),
+            call: call.clone(),
+        });
         drop(state);
-        let title = status::running(std::slice::from_ref(&call));
-        let title = if by.is_empty() {
-            title
-        } else {
-            format!("{by}: {title}")
-        };
+        let title = said_by(by, status::running(std::slice::from_ref(&call)));
         let mut update = json!({
             "sessionUpdate": "tool_call",
             "toolCallId": id,
@@ -1019,10 +1055,10 @@ impl View {
 
     fn call_ended(&self, key: &str, is_error: bool, preview: &str, duration_ms: u64) {
         let mut state = self.state.lock().unwrap();
-        let Some(at) = state.running.iter().position(|(k, _, _)| k == key) else {
+        let Some(at) = state.running.iter().position(|r| r.key == key) else {
             return;
         };
-        let (_, id, call) = state.running.remove(at);
+        let Running { id, by, call, .. } = state.running.remove(at);
         drop(state);
         let mut update = json!({
             "sessionUpdate": "tool_call_update",
@@ -1030,13 +1066,62 @@ impl View {
             "status": if is_error { "failed" } else { "completed" },
             "_meta": { "kestrel": { "durationMs": duration_ms } },
         });
+        // The title of a question is the question.
+        if !is_error && call.name != ASK_USER {
+            update["title"] = json!(said_by(&by, status::done(&call)));
+        }
         // Keep edits showing their native diff, and hide bulky read/search dumps unless errored.
-        let hide_output = matches!(
-            call.name.as_str(),
-            "read_file" | "list_dir" | "glob_files" | "grep_search" | "repo_map"
-        );
-        if is_error || (!hide_output && self.change(&call).is_none()) {
+        if is_error || (!hides_output(&call) && self.change(&call).is_none()) {
             update["content"] = json!([block(preview, "")]);
+        }
+        self.update(update);
+    }
+
+    /// Shows a call of a saved session as it ended. `seen` are the files of the calls before it.
+    fn show_earlier_call(
+        &self,
+        call: &ToolCall,
+        result: Option<&ToolResultData>,
+        seen: &mut HashSet<PathBuf>,
+    ) {
+        // The plan is shown by itself.
+        if call.name == "task_plan" {
+            return;
+        }
+        let path = self.path(call);
+        let was_seen = path.as_ref().is_some_and(|p| !seen.insert(p.clone()));
+        let is_error = result.is_none_or(|result| result.is_error);
+        let output = result.map_or("", |result| result.content.as_str());
+        // What a file held before it was written anew is not saved.
+        let is_known = call.name != "write_file" || !was_seen && output.starts_with("Wrote ");
+        let change = (!is_error && is_known)
+            .then(|| self.change_from(call, None))
+            .flatten();
+        let mut state = self.state.lock().unwrap();
+        state.calls += 1;
+        let id = format!("call-{}", state.calls);
+        drop(state);
+        let mut update = json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": id,
+            "title": if is_error {
+                status::running(std::slice::from_ref(call))
+            } else {
+                status::done(call)
+            },
+            "kind": kind(&call.name),
+            "status": if is_error { "failed" } else { "completed" },
+            "rawInput": call.arguments,
+            "_meta": { "kestrel": { "tool": call.name } },
+        });
+        if let Some(path) = path {
+            update["locations"] = json!([{ "path": path }]);
+        }
+        if let Some(change) = change {
+            update["content"] = json!([change]);
+        } else if is_error || !hides_output(call) {
+            let preview: String = output.chars().take(180).collect();
+            update["content"] = json!([block(&preview, "")]);
         }
         self.update(update);
     }
@@ -1066,17 +1151,18 @@ impl View {
 
     /// The change that a call makes to a file, as far as the call says it.
     fn change(&self, call: &ToolCall) -> Option<Value> {
+        let path = self.path(call).filter(|_| call.name == "write_file");
+        let inside = |p: &PathBuf| p.canonical().is_ok_and(|p| p.starts_with(&self.root));
+        let before = path.filter(inside);
+        self.change_from(call, before.and_then(|p| std::fs::read_to_string(p).ok()))
+    }
+
+    /// The same, where `before` is what a file held that is written anew.
+    fn change_from(&self, call: &ToolCall, before: Option<String>) -> Option<Value> {
         let arg = |name: &str| call.arguments[name].as_str();
         let (old, new) = match call.name.as_str() {
             "edit_file" => (arg("old_string").map(str::to_string), arg("new_string")?),
-            "write_file" => {
-                let path = self.path(call)?;
-                let inside = path.canonical().is_ok_and(|p| p.starts_with(&self.root));
-                let old = inside
-                    .then(|| std::fs::read_to_string(&path).ok())
-                    .flatten();
-                (old, arg("content")?)
-            }
+            "write_file" => (before, arg("content")?),
             "apply_patch" => return Some(block(arg("patch")?, "diff")),
             _ => return None,
         };
@@ -1220,12 +1306,14 @@ impl ApprovalHandler for Approval {
             let script = |call: &ToolCall| call.name == "code_execute";
             running
                 .clone()
-                .find(|(_, _, call)| named(call))
-                .or_else(|| running.find(|(_, _, call)| script(call)))
+                .find(|running| named(&running.call))
+                .or_else(|| running.find(|running| script(&running.call)))
                 .cloned()
         };
         match &known {
-            Some((_, id, known)) => {
+            Some(Running {
+                id, call: known, ..
+            }) => {
                 call["toolCallId"] = json!(id);
                 call["kind"] = json!(kind(&known.name));
             }
@@ -1239,7 +1327,7 @@ impl ApprovalHandler for Approval {
         // The title may be shortened. The user has to see all of it, unless there is a comparison.
         if known
             .as_ref()
-            .is_none_or(|(_, _, call)| view.change(call).is_none())
+            .is_none_or(|known| view.change(&known.call).is_none())
         {
             call["content"] = json!([block(&shown, "")]);
         }
@@ -1321,9 +1409,9 @@ impl ApprovalHandler for Approval {
             .running
             .iter()
             .rev()
-            .filter(|(_, _, call)| call.name == ASK_USER)
-            .find(|(_, _, call)| call.arguments["question"] == json!(question.text))
-            .map(|(_, id, _)| id.clone());
+            .filter(|running| running.call.name == ASK_USER)
+            .find(|running| running.call.arguments["question"] == json!(question.text))
+            .map(|running| running.id.clone());
         let is_own_card = known.is_none();
         let tool_call_id = known.unwrap_or_else(|| {
             state.calls += 1;
@@ -1457,7 +1545,7 @@ fn config_options(harness: &AgentHarness, config: &HarnessConfig) -> Value {
         all.extend(
             levels
                 .iter()
-                .map(|level| json!({ "value": level, "name": level })),
+                .map(|level| json!({ "value": level, "name": level_name(*level) })),
         );
         options.push(json!({
             "id": "thinking", "name": "Thinking", "category": "thought_level", "type": "select",
@@ -1465,6 +1553,14 @@ fn config_options(harness: &AgentHarness, config: &HarnessConfig) -> Value {
         }));
     }
     json!(options)
+}
+
+fn level_name(level: ThinkingLevel) -> String {
+    let name = match level {
+        ThinkingLevel::Xhigh => "very high",
+        level => level.as_str(),
+    };
+    name[..1].to_uppercase() + &name[1..]
 }
 
 fn is_command(harness: &AgentHarness, line: &str) -> bool {
@@ -1583,6 +1679,21 @@ fn kind(tool: &str) -> &'static str {
         "web_fetch" => "fetch",
         "task_plan" | "subagent" | "subagents_parallel" => "think",
         _ => "other",
+    }
+}
+
+/// Whether the output of a call is long and for the model only.
+fn hides_output(call: &ToolCall) -> bool {
+    matches!(
+        call.name.as_str(),
+        "read_file" | "list_dir" | "glob_files" | "grep_search" | "repo_map"
+    )
+}
+
+fn said_by(role: &str, title: String) -> String {
+    match role {
+        "" => title,
+        role => format!("{role}: {title}"),
     }
 }
 

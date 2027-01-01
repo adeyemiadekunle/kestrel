@@ -62,6 +62,21 @@ function placeIn({ cwd, folders = [] }, target, path = nodePath) {
   return undefined;
 }
 
+/** What people write for Kestrel. The rest of its folder is its own, such as the saved chats. */
+const WRITTEN = new Set(["agents", "commands", "instructions.md", "local.toml", "skills"]);
+
+/** The files of a project to choose from, as `{ name }`: without Kestrel's own, hidden ones last. */
+function toChoose(files) {
+  const parts = ({ name }) => name.split(/[\\/]/);
+  const isOwn = (file) => {
+    const [folder, inside] = parts(file).slice(parts(file).indexOf(".kestrel"));
+    return folder === ".kestrel" && !WRITTEN.has(inside);
+  };
+  const isHidden = (file) => Number(parts(file).some((part) => part.startsWith(".")));
+  const sorted = files.filter((file) => !isOwn(file));
+  return sorted.sort((a, b) => isHidden(a) - isHidden(b) || a.name.localeCompare(b.name));
+}
+
 function realFolder(cwd) {
   try {
     return fs.realpathSync.native(cwd);
@@ -82,4 +97,4 @@ function readLink(target) {
   return { path, line: line ? Number(line) : undefined };
 }
 
-module.exports = { placeIn, placeOf, readLink };
+module.exports = { placeIn, placeOf, readLink, toChoose };
