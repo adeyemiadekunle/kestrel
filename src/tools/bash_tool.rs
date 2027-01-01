@@ -57,11 +57,17 @@ fn advice(
         }
         advice.push(']');
     }
-    if network && crate::sandbox::lacked_github_token(command, output) {
-        advice.push_str(
-            "\n[There is a token for GitHub, but only a command that runs `gh` and no other program of its own \
-             gets it. Run `gh` by itself, without variables or `$(…)`. For a long text, use `--body-file - <<'EOF'`.]",
-        );
+    let lacked = crate::sandbox::lacked_token(command, output).filter(|_| network);
+    if let Some(program) = lacked {
+        let (site, text) = match program {
+            "glab" => ("GitLab", "--description-file"),
+            _ => ("GitHub", "--body-file"),
+        };
+        advice.push_str(&format!(
+            "\n[There is a token for {site}, but only a command that runs `{program}` and no other program of its \
+             own gets it. Run `{program}` by itself, without variables or `$(…)`. For a long text, use \
+             `{text} - <<'EOF'`.]",
+        ));
     }
     let is_allowed = network && policy.sandbox_extra.windows_programs;
     if !is_allowed && crate::sandbox::lacked_windows_programs(output) {

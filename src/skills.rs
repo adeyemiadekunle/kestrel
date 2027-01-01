@@ -12,13 +12,16 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 /// The skills that come with Kestrel. Any other skill of the same name replaces one.
-const BUILTIN_SKILLS: [&str; 8] = [
+const BUILTIN_SKILLS: [&str; 11] = [
     include_str!("../skills/code-review/SKILL.md"),
     include_str!("../skills/commit-and-pr/SKILL.md"),
     include_str!("../skills/debugging/SKILL.md"),
+    include_str!("../skills/frontend-design/SKILL.md"),
     include_str!("../skills/kestrel-setup/SKILL.md"),
     include_str!("../skills/large-changes/SKILL.md"),
+    include_str!("../skills/project-instructions/SKILL.md"),
     include_str!("../skills/security-review/SKILL.md"),
+    include_str!("../skills/simplify-code/SKILL.md"),
     include_str!("../skills/skill-creator/SKILL.md"),
     include_str!("../skills/testing/SKILL.md"),
 ];

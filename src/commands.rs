@@ -635,7 +635,7 @@ pub fn builtin_starter_commands() -> Vec<SlashCommand> {
             description: "Review recent changes, a branch range, or #PR in a fresh read-only subagent".into(),
             template: concat!(
                 "First, gather the diff and context in the parent session (read-only `explore` subagents do not have `bash`):\n",
-                "- If Target starts with `#` or `PR` (e.g. `#42`), run `gh pr view` and `gh pr diff`.\n",
+                "- If Target starts with `#` or `PR` (e.g. `#42`), run `gh pr view` and `gh pr diff`. In a project on GitLab, or if it starts with `!`, run `glab mr view` and `glab mr diff`.\n",
                 "- If Target is a branch or range (e.g. `main..HEAD`), run `git diff <target>`.\n",
                 "- Otherwise run `git status` and `git diff HEAD` (and include any untracked new files).\n",
                 "Then, when `subagent` is available, pass the collected diff/summary into a fresh read-only `subagent` call (`mode: \"explore\"`) so it reviews with unbiased context using `read_file`, `grep_search`, and `glob_files`.\n\n",
@@ -650,8 +650,9 @@ pub fn builtin_starter_commands() -> Vec<SlashCommand> {
         },
         SlashCommand {
             name: "ci".into(),
-            description: "Inspect failed GitHub Actions CI runs and diagnose the root cause".into(),
+            description: "Inspect failed CI runs on GitHub or GitLab and diagnose the root cause".into(),
             template: "Inspect the latest failed GitHub Actions CI run for this branch or target (using `gh run list --status failure --limit 5` and `gh run view <run-id> --log-failed`).\n\
+                       In a project on GitLab, use `glab ci list --status=failed --per-page 5`, `glab ci get --pipeline-id <id> --with-job-details` and `glab ci trace <job-id>` instead.\n\
                        Read the failing files and test cases, identify the exact root cause, and propose a minimal surgical fix.\n\
                        Target (optional run ID or PR): $ARGUMENTS".into(),
             source: CommandSource::Builtin,
