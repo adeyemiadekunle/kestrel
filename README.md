@@ -344,10 +344,10 @@ Choose one with `--mode`, `/mode` or `default_mode` in the settings. `auto` is a
 
 On macOS, on Windows, and on Linux with `bubblewrap` installed, commands and language servers run in a sandbox: they can change files only in the project and in temporary folders, and have no network unless you allow it. [Windows cannot fully keep the last part](#the-sandbox-on-windows). If you start Kestrel in a subfolder or a linked worktree of a Git repository, they can also commit to it, but not change its settings and hooks. They can read most of your files, but not the keys in `~/.ssh`, `~/.aws`, `~/.azure`, `~/.config/gcloud`, `~/.kube`, `~/.gnupg` and the macOS Keychain, except for programs such as `git` and `aws` that you allow to use the network. `kestrel doctor` shows whether yours works. In WSL, commands in the sandbox cannot start programs of Windows, such as `cmd.exe` or the Git Credential Manager, unless you allow it. Commands do not get Kestrel's API keys, and neither do they get `GH_TOKEN` and `GITHUB_TOKEN`, except for `gh` when you allow it to use the network. Without a sandbox, sign in with `gh auth login` instead. Every tool call is logged in `.kestrel/audit.jsonl`.
 
-When a command needs the network, such as `npm install`, Kestrel asks you. Without anyone to ask, as with `kestrel run` in a script, it is refused. You can decide in advance about individual commands:
+When a command needs the network, such as `npm install`, Kestrel asks you. It also asks if a command failed without one, and then runs it again. On macOS, it asks separately about a command that only opens a port on this computer. Without anyone to ask, as with `kestrel run` in a script, it is refused. You can decide in advance about individual commands:
 
 ```bash
-kestrel rules add "npm install *" --network   # allow it, with network, in this project
+kestrel rules add "npm install *" --network   # always with network, in this project
 kestrel rules add "git push *" --ask --everywhere
 kestrel rules add "terraform destroy *" --deny
 kestrel rules                                 # list them
@@ -516,6 +516,8 @@ An administrator can set the same `[reports]` in the [rules for everyone on a co
 ### Websites and rules for the model
 
 With `web = true`, Kestrel asks before it opens a website, because an address can carry text from your project. You can allow one page, the website for this session, or the website from now on. When nobody can answer, as in a script, it only opens those in `web_hosts`; `"*.python.org"` includes all names below it, and `"*"` allows every website.
+
+Well-known websites about programming need no question, such as crates.io, docs.rs, GitHub, npm, PyPI, MDN and the documentation of Python, Node.js and Go. This is only for reading: Kestrel still asks if the address has a `?`, which can carry text, and before it opens a website in the browser. To be asked about all of them, set `known_websites = false`. It does not give commands a network.
 
 `web = true` also lets the model search the web, without asking you first. From version 0.10.0 on, `web_search` chooses who searches:
 

@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Known websites**: with `web = true`, Kestrel reads well-known websites about programming without asking, such as docs.rs, GitHub, npm, PyPI and MDN. It still asks about all others, about addresses with a `?`, and before the browser opens one. `known_websites = false` turns this off.
+
+### Changed
+- **Commands that fail without a network**: Kestrel itself asks whether to run them again with one. Before, this depended on the model, which sometimes gave up instead. If you say no, it does not ask again for that command in the session. A command that changed files, or does something that must not happen twice, such as `git commit -m x && git push`, is still left to the model.
+- **Commands that open a port, on a Mac**: Kestrel asks whether that one command may use the ports of this computer, without the internet. `sandbox_localhost = true` still allows it for all commands.
+- **A saved rule with network access** now gives a command the network from the start. Before, it only saved the question, and the command still failed if the model did not ask for the network.
+
 ## [0.14.0] - 2027-01-01
 
 ### Added

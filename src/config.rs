@@ -165,6 +165,11 @@ pub struct HarnessConfig {
     /// Websites that `web_fetch` opens without asking, such as `docs.rs`, `*.python.org` or `*`.
     #[serde(default)]
     pub web_hosts: Vec<String>,
+    /// Also read well-known websites about programming without asking. See [`KNOWN_WEBSITES`].
+    ///
+    /// [`KNOWN_WEBSITES`]: crate::policy::KNOWN_WEBSITES
+    #[serde(default = "default_known_websites")]
+    pub known_websites: bool,
     /// Let the model try web apps in a browser, if there is one on this computer.
     #[serde(default = "default_browser")]
     pub browser: bool,
@@ -265,6 +270,10 @@ fn default_browser() -> bool {
     true
 }
 
+fn default_known_websites() -> bool {
+    true
+}
+
 fn default_builtin_skills() -> bool {
     true
 }
@@ -298,6 +307,7 @@ impl Default for HarnessConfig {
             web: false,
             web_search: WebSearch::default(),
             web_hosts: Vec::new(),
+            known_websites: default_known_websites(),
             browser: default_browser(),
             browser_path: None,
             compact_at_tokens: None,
@@ -364,6 +374,7 @@ struct PartialHarnessConfig {
     web_search: Option<WebSearch>,
     #[serde(default)]
     web_hosts: Vec<String>,
+    known_websites: Option<bool>,
     browser: Option<bool>,
     browser_path: Option<String>,
     stream: Option<bool>,
@@ -505,6 +516,7 @@ impl PartialHarnessConfig {
             web: _,
             web_search: _,
             web_hosts: _,
+            known_websites: _,
             browser: _,
             browser_path: _,
             router: _,
@@ -625,6 +637,10 @@ impl PartialHarnessConfig {
         }
         for added in std::mem::take(&mut self.project_folders) {
             ignored.push(format!("project_folders: {}", added.folder.display()));
+        }
+        let known = &mut self.known_websites;
+        if known.take_if(|on| *on && !current.known_websites).is_some() {
+            ignored.push("known_websites = true".into());
         }
         let localhost = &mut self.sandbox_localhost;
         if localhost
@@ -980,6 +996,7 @@ impl HarnessConfig {
             self.web_search = by;
         }
         self.web_hosts.extend(parsed.web_hosts);
+        self.known_websites = parsed.known_websites.unwrap_or(self.known_websites);
         if let Some(browser) = parsed.browser {
             self.browser = browser;
         }
