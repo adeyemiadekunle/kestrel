@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.14.1] - 2027-01-02
+
 ### Added
 - **Known websites**: with `web = true`, Kestrel reads well-known websites about programming without asking, such as docs.rs, GitHub, npm, PyPI and MDN. It still asks about all others, about addresses with a `?`, and before the browser opens one. `known_websites = false` turns this off.
 - **Six more skills**: `plan-feature` to ask what is open and agree on a plan before building, `frontend-design` for pages that do not look generic, `simplify-code` to clean up recent changes without changing what they do, `writing-docs` for a README, a guide or a proposal, `mcp-server` to build an MCP server, and `project-instructions` to check and improve `AGENTS.md`. A skill of yours with the same name replaces one.

@@ -1,7 +1,7 @@
 schema_version = 1
 id = "kestrel"
 name = "Kestrel"
-version = "0.14.0"
+version = "0.14.1"
 authors = ["Kunemi Group"]
 repository = "https://github.com/kunemi-group/kestrel"
 description = "Kestrel — universal Rust coding agent for any model over the Agent Client Protocol (ACP)."
@@ -11,26 +11,26 @@ name = "Kestrel"
 icon = "./icons/kestrel.svg"
 
 [agent_servers.kestrel.targets.darwin-aarch64]
-archive = "https://github.com/kunemi-group/kestrel/releases/download/v0.14.0/kestrel-v0.14.0-aarch64-apple-darwin.tar.gz"
-cmd = "./kestrel-v0.14.0-aarch64-apple-darwin/kestrel"
+archive = "https://github.com/kunemi-group/kestrel/releases/download/v0.14.1/kestrel-v0.14.1-aarch64-apple-darwin.tar.gz"
+cmd = "./kestrel-v0.14.1-aarch64-apple-darwin/kestrel"
 args = ["acp"]
 
 [agent_servers.kestrel.targets.darwin-x86_64]
-archive = "https://github.com/kunemi-group/kestrel/releases/download/v0.14.0/kestrel-v0.14.0-x86_64-apple-darwin.tar.gz"
-cmd = "./kestrel-v0.14.0-x86_64-apple-darwin/kestrel"
+archive = "https://github.com/kunemi-group/kestrel/releases/download/v0.14.1/kestrel-v0.14.1-x86_64-apple-darwin.tar.gz"
+cmd = "./kestrel-v0.14.1-x86_64-apple-darwin/kestrel"
 args = ["acp"]
 
 [agent_servers.kestrel.targets.linux-x86_64]
-archive = "https://github.com/kunemi-group/kestrel/releases/download/v0.14.0/kestrel-v0.14.0-x86_64-unknown-linux-gnu.tar.gz"
-cmd = "./kestrel-v0.14.0-x86_64-unknown-linux-gnu/kestrel"
+archive = "https://github.com/kunemi-group/kestrel/releases/download/v0.14.1/kestrel-v0.14.1-x86_64-unknown-linux-gnu.tar.gz"
+cmd = "./kestrel-v0.14.1-x86_64-unknown-linux-gnu/kestrel"
 args = ["acp"]
 
 [agent_servers.kestrel.targets.linux-aarch64]
-archive = "https://github.com/kunemi-group/kestrel/releases/download/v0.14.0/kestrel-v0.14.0-aarch64-unknown-linux-gnu.tar.gz"
-cmd = "./kestrel-v0.14.0-aarch64-unknown-linux-gnu/kestrel"
+archive = "https://github.com/kunemi-group/kestrel/releases/download/v0.14.1/kestrel-v0.14.1-aarch64-unknown-linux-gnu.tar.gz"
+cmd = "./kestrel-v0.14.1-aarch64-unknown-linux-gnu/kestrel"
 args = ["acp"]
 
 [agent_servers.kestrel.targets.windows-x86_64]
-archive = "https://github.com/kunemi-group/kestrel/releases/download/v0.14.0/kestrel-v0.14.0-x86_64-pc-windows-msvc.zip"
+archive = "https://github.com/kunemi-group/kestrel/releases/download/v0.14.1/kestrel-v0.14.1-x86_64-pc-windows-msvc.zip"
 cmd = "./kestrel.exe"
 args = ["acp"]

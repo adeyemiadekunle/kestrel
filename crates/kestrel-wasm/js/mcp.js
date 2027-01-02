@@ -64,7 +64,7 @@ export class McpHttpClient {
     this.url = typeof url === "string" ? url : url.toString();
     this._headers = { ...(options.headers ?? {}) };
     this._fetch = options.fetch ?? globalThis.fetch;
-    this._clientInfo = options.clientInfo ?? { name: "@kestrel-code/wasm", version: "0.14.0" };
+    this._clientInfo = options.clientInfo ?? { name: "@kestrel-code/wasm", version: "0.14.1" };
     this._protocolVersion = options.protocolVersion ?? DEFAULT_PROTOCOL_VERSION;
     this._nextId = 1;
     this._sessionId = null;
