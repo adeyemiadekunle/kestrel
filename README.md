@@ -536,7 +536,7 @@ When you do something else while Kestrel works, it tells you when it is done aft
 
 ## Add skills and tools
 
-**Skills** teach the model how to do a kind of task, and are loaded when one comes up. You can also start one yourself: `/frontend-design make the login page nicer`. Kestrel comes with eleven: `debugging`, `code-review`, `testing`, `large-changes`, `simplify-code`, `frontend-design`, `security-review`, `commit-and-pr`, `project-instructions`, `skill-creator` and `kestrel-setup`. Skills written for Claude Code work too.
+**Skills** teach the model how to do a kind of task, and are loaded when one comes up. You can also start one yourself: `/frontend-design make the login page nicer`. Kestrel comes with fourteen: `plan-feature`, `debugging`, `code-review`, `testing`, `large-changes`, `simplify-code`, `frontend-design`, `security-review`, `commit-and-pr`, `writing-docs`, `project-instructions`, `mcp-server`, `skill-creator` and `kestrel-setup`. Skills written for Claude Code work too.
 
 ```bash
 kestrel skill list

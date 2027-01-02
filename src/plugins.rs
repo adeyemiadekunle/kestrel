@@ -917,10 +917,14 @@ impl PluginManager {
         let result = (|| -> Result<PluginRecord> {
             let manifest_src = stage_dir.join("kestrel-plugin.toml");
             if !manifest_src.is_file() {
-                bail!(
-                    "plugin source '{}' is missing required kestrel-plugin.toml",
-                    stage_dir.display()
-                );
+                if stage_dir.join(".claude-plugin").is_dir() {
+                    bail!(
+                        "{trimmed} is for Claude Code, and has no kestrel-plugin.toml. Kestrel \
+                         cannot install it as a plugin, but can add the skills in it, \
+                         with `kestrel skill install` and the same address"
+                    );
+                }
+                bail!("{trimmed} is not a plugin for Kestrel: it has no kestrel-plugin.toml");
             }
             let raw_bytes = std::fs::read(&manifest_src)?;
             let raw_str = std::str::from_utf8(&raw_bytes)

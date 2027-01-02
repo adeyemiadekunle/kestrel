@@ -170,6 +170,21 @@ fn policy(dir: &Path, answer: bool, somebody: bool) -> (WorkspacePolicy, Arc<Ask
 }
 
 #[test]
+fn skills_from_elsewhere_get_the_names_of_the_tools_here() {
+    let dir = TempDir::new().unwrap();
+    std::fs::create_dir(dir.path().join("release")).unwrap();
+    std::fs::write(dir.path().join("release/SKILL.md"), RELEASE).unwrap();
+    for source in [SkillSource::WorkspaceKestrel, SkillSource::UserKestrel] {
+        let skills = SkillManager::discover_from_roots(&[(dir.path().into(), source)]);
+        let details = skills.details(skills.get("release").unwrap());
+        assert!(details.contains("Read is read_file"), "{details}");
+    }
+    let skills = SkillManager::discover(dir.path(), &[]);
+    let details = skills.details(skills.get("debugging").unwrap());
+    assert!(!details.contains("Read is read_file"), "{details}");
+}
+
+#[test]
 fn built_in_skills_are_there_and_the_users_own_replace_them() {
     let dir = TempDir::new().unwrap();
     let skills = SkillManager::discover(dir.path(), &[]);
