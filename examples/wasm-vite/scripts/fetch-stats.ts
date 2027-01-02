@@ -7,6 +7,8 @@ const OUT = resolve(HERE, "../stats.json");
 const UA = "kestrel-site-stats (+https://github.com/kunemi-group/kestrel)";
 
 export interface SiteStats {
+  /** The newest version of Kestrel Desktop, which the download buttons give. */
+  desktopVersion: string;
   updatedAt: string;
   githubStars: number;
   releaseDownloads: number;
@@ -17,6 +19,7 @@ export interface SiteStats {
 }
 
 const DEFAULT_STATS: SiteStats = {
+  desktopVersion: "0.4.0",
   updatedAt: new Date().toISOString().slice(0, 10),
   githubStars: 0,
   releaseDownloads: 0,
@@ -55,6 +58,12 @@ async function githubRepoStats(repo: string, headers: Record<string, string>): P
   return { stars: info?.stargazers_count ?? 0, downloads };
 }
 
+/** The version of the release that GitHub shows as the latest, or null if it does not say. */
+async function latestVersion(repo: string, headers: Record<string, string>): Promise<string | null> {
+  const release = await fetchJson<{ tag_name?: string }>(`https://api.github.com/repos/${repo}/releases/latest`, headers);
+  return /^v(\d+\.\d+\.\d+)$/.exec(release?.tag_name ?? "")?.[1] ?? null;
+}
+
 async function cratesDownloads(crate: string): Promise<number> {
   const data = await fetchJson<{ crate?: { downloads?: number } }>(`https://crates.io/api/v1/crates/${crate}`);
   return data?.crate?.downloads ?? 0;
@@ -81,7 +90,8 @@ async function main() {
   const ghToken = process.env.GH_TOKEN || process.env.GITHUB_TOKEN || "";
   const ghHeaders: Record<string, string> = ghToken ? { authorization: `Bearer ${ghToken}` } : {};
 
-  const [kestrelGh, desktopGh, cCore, cCode, cSdk, nSdk, nWasm, pySdk] = await Promise.all([
+  const [desktopVersion, kestrelGh, desktopGh, cCore, cCode, cSdk, nSdk, nWasm, pySdk] = await Promise.all([
+    latestVersion("kunemi-group/kestrel-desktop", ghHeaders),
     githubRepoStats("kunemi-group/kestrel", ghHeaders),
     githubRepoStats("kunemi-group/kestrel-desktop", ghHeaders),
     cratesDownloads("kestrel-code-core"),
@@ -100,6 +110,7 @@ async function main() {
   const totalDownloads = releaseDownloads + cratesTotal + npmTotal + pypiTotal;
 
   const stats: SiteStats = {
+    desktopVersion: desktopVersion ?? existing.desktopVersion,
     updatedAt: new Date().toISOString().slice(0, 10),
     githubStars,
     releaseDownloads,
