@@ -118,6 +118,12 @@ impl HookConfig {
         }
         Regex::new(pat).is_ok_and(|re| re.is_match(name))
     }
+
+    /// Whether nobody can tell which tools this is for, as its `matcher` is not a pattern.
+    fn has_bad_matcher(&self) -> bool {
+        let pattern = self.matcher.as_deref().unwrap_or_default().trim();
+        !matches!(pattern, "" | "*") && Regex::new(pattern).is_err()
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -230,7 +236,24 @@ impl HookRunner {
 
         let mut extra_contexts: Vec<String> = Vec::new();
         for hook in &self.hooks {
-            if hook.event != event || !hook.matches_tool(about["tool"].as_str()) {
+            if hook.event != event {
+                continue;
+            }
+            if !hook.matches_tool(about["tool"].as_str()) {
+                if about["tool"].is_string() && hook.has_bad_matcher() {
+                    let pattern = hook.matcher.as_deref().unwrap_or_default();
+                    let why = format!("has the matcher `{pattern}`, which is not a valid pattern");
+                    self.note_failure(hook, &why);
+                    if hook.required {
+                        decision.allow = false;
+                        decision.block_reason = Some(format!(
+                            "the hook `{}` {why}, and nothing may run without it. The user has to \
+                             correct it in their settings",
+                            hook.command
+                        ));
+                        return decision;
+                    }
+                }
                 continue;
             }
             about["event"] = json!(event.as_str());

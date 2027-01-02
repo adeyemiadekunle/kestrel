@@ -87,7 +87,7 @@ function formatToolText(value) {
 export function createMcpEdgeHandler(options = {}) {
   const serverInfo = {
     name: options.serverInfo?.name ?? "kestrel-edge-mcp",
-    version: options.serverInfo?.version ?? "0.14.0",
+    version: options.serverInfo?.version ?? "0.14.1",
   };
   const exposeSearchTool = options.exposeSearchTool ?? true;
   const exposeCodeMode = options.exposeCodeMode ?? false;

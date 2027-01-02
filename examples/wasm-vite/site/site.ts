@@ -188,13 +188,18 @@ export const PAGES: Record<string, Page> = {
     description: "Install Kestrel, choose an AI model, set what it may do, add skills and tools, and fix common problems.",
     markdown: () => read("docs.md"),
   },
+  desktop: {
+    title: "Kestrel Desktop",
+    description: "Install the app on macOS, Windows or Linux, give it a first task, and find your way around sessions, permissions and settings.",
+    markdown: () => read("desktop.md"),
+  },
   mcp: {
     title: "MCP servers",
     description: "Connect Kestrel to Notion, Linear, GitHub and other services with MCP, sign in, and choose what they may do.",
     markdown: () => read("mcp.md"),
   },
   code: {
-    title: "SDKs & Embeddings",
+    title: "SDKs",
     description: "Use the Kestrel coding agent from Node.js, Python, Rust, the browser, or any other language.",
     markdown: () => read("code.md"),
   },
@@ -244,9 +249,16 @@ function read(name: string): string {
 const escape = (text: string) =>
   text.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
 
+interface Section {
+  id: string;
+  title: string;
+  /** The smaller headings in it. */
+  parts: { id: string; title: string }[];
+}
+
 /** Makes the HTML of a page, and the list of its sections. */
-export function render(markdown: string): { body: string; sections: { id: string; title: string }[] } {
-  const sections: { id: string; title: string }[] = [];
+export function render(markdown: string): { body: string; sections: Section[] } {
+  const sections: Section[] = [];
   const used = new Map<string, number>();
   const marked = new Marked({
     renderer: {
@@ -258,7 +270,8 @@ export function render(markdown: string): { body: string; sections: { id: string
         const count = used.get(name) ?? 0;
         used.set(name, count + 1);
         const id = count ? `${name}-${count}` : name;
-        if (depth === 2) sections.push({ id, title });
+        if (depth === 2) sections.push({ id, title, parts: [] });
+        if (depth === 3) sections.at(-1)?.parts.push({ id, title });
         return `<h${depth} id="${id}"><a href="#${id}">${html}</a></h${depth}>\n`;
       },
     },
@@ -277,6 +290,11 @@ export function render(markdown: string): { body: string; sections: { id: string
 export function html(path: string): string {
   const { title, description, markdown } = PAGES[path];
   const { body, sections } = render(markdown());
+  // In the changelog, they are the same few words for each version.
+  const partsOf = ({ parts }: Section) =>
+    path === "changelog" || parts.length === 0
+      ? ""
+      : `<div class="sections-parts">${parts.map(({ id, title }) => `<a href="#${id}">${title}</a>`).join("")}</div>`;
   const link = (to: string, text: string) =>
     `<a href="../${to}/"${to === path ? ' aria-current="page"' : ""}>${text}</a>`;
   return `<!doctype html>
@@ -315,8 +333,9 @@ export function html(path: string): string {
       </a>
       <nav id="site-nav" aria-label="Site">
         ${link("docs", "Docs")}
+        ${link("desktop", "Desktop")}
         ${link("mcp", "MCP")}
-        ${link("code", "Code")}
+        ${link("code", "SDKs")}
         ${link("changelog", "Changelog")}
         <a href="https://github.com/kunemi-group/kestrel">GitHub</a>
       </nav>
@@ -337,7 +356,7 @@ export function html(path: string): string {
           <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6l4 4 4-4" /></svg>
         </button>
         <div class="sections-list" id="toc-list">
-          ${sections.map(({ id, title }) => `<a href="#${id}">${title}</a>`).join("\n          ")}
+          ${sections.map((section) => `<a href="#${section.id}">${section.title}</a>${partsOf(section)}`).join("\n          ")}
         </div>
       </nav>
       <article>

@@ -491,6 +491,84 @@ pub struct QuestionRequest {
 /// How the question about a command starts.
 pub(crate) const COMMAND: &str = "run command ";
 
+impl Need {
+    /// For the model, about a background command that ended or cannot work.
+    pub(crate) fn advice(self) -> &'static str {
+        match self {
+            Self::Network => {
+                "it had no network, which may be why it failed. If it needs one, start it again with \
+                 `network: true`; the user may be asked"
+            }
+            Self::Ports => {
+                "it could not open a port, for which it needs the network. Start it again with `network: \
+                 true`; the user may be asked. They can also allow ports of this computer for all commands, \
+                 with `sandbox_localhost = true` in the settings"
+            }
+        }
+    }
+}
+
+/// What a command gets when it runs again because it did not work without.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Need {
+    /// The internet, and everything else that is a network.
+    Network,
+    /// Ports on this computer only. See [`SandboxExtra::localhost`].
+    Ports,
+}
+
+const WITH_NETWORK: &str = " with network access";
+
+/// Follows a command that wants to open a port.
+const WITH_PORTS: &str = " with access to ports on this computer\nIt can then also reach other programs here, such as a \
+                          database, but not the internet.";
+
+/// The question about a command that gets a network.
+fn network_question(command: &str) -> String {
+    format!(
+        "{COMMAND}`{command}`{WITH_NETWORK}\nIt can then send anywhere what it can read, and load and run programs."
+    )
+}
+
+/// What follows the question about a command that runs again. It is not a part of what "always
+/// allow" remembers, so that this also counts when the model asks for the network itself.
+const WITHOUT_NETWORK: &str = "\nIt failed without, and would run again.";
+
+/// Websites about programming that `web_fetch` reads without asking, if [`known_websites`] is on.
+/// Only those whose owners do not show to others which addresses were asked for.
+///
+/// [`known_websites`]: crate::config::HarnessConfig::known_websites
+pub const KNOWN_WEBSITES: &[&str] = &[
+    "crates.io",
+    "developer.apple.com",
+    "developer.mozilla.org",
+    "doc.rust-lang.org",
+    "docs.github.com",
+    "docs.npmjs.com",
+    "docs.python.org",
+    "docs.rs",
+    "github.com",
+    "go.dev",
+    "learn.microsoft.com",
+    "nextjs.org",
+    "nodejs.org",
+    "pkg.go.dev",
+    "pnpm.io",
+    "pypi.org",
+    "raw.githubusercontent.com",
+    "react.dev",
+    "registry.npmjs.org",
+    "vite.dev",
+    "www.npmjs.com",
+    "www.typescriptlang.org",
+];
+
+/// Whether this is an encrypted page of a known website. What follows a `?` can carry any text, so
+/// such an address is asked about as usual.
+fn is_known_page(host: &str, url: &str) -> bool {
+    KNOWN_WEBSITES.contains(&host) && url.starts_with("https://") && !url.contains('?')
+}
+
 /// How the question about a website starts. Its name follows, and the address on the next line.
 const WEBSITE: &str = "open the website ";
 
@@ -537,7 +615,8 @@ impl ChannelApprovalHandler {
             return summary.lines().next().unwrap_or(summary).to_string();
         }
         if summary.starts_with(COMMAND) || summary.starts_with("load skill ") {
-            return summary.to_string();
+            let what = summary.strip_suffix(WITHOUT_NETWORK).unwrap_or(summary);
+            return what.to_string();
         }
         summary
             .split_whitespace()
@@ -567,7 +646,11 @@ impl ChannelApprovalHandler {
 
     /// What `AlwaysSave` would allow, for the user. `None` if it cannot be saved.
     pub fn save_label(summary: &str) -> Option<&'static str> {
-        if summary.starts_with(COMMAND) {
+        let what = summary.strip_suffix(WITHOUT_NETWORK).unwrap_or(summary);
+        if summary.starts_with(COMMAND) && what.ends_with(WITH_PORTS) {
+            // A rule would be about the whole network, and the setting about all commands.
+            None
+        } else if summary.starts_with(COMMAND) {
             Some("this exact command in this project")
         } else if summary.starts_with(WEBSITE) {
             Some("this website in all projects")
@@ -642,8 +725,13 @@ pub struct WorkspacePolicy {
     pub(crate) file_rules: FileRules,
     /// Websites that may be opened without asking, such as `docs.rs`, `*.python.org` or `*`.
     pub web_hosts: Arc<RwLock<Vec<String>>>,
-    /// Held during a question about a website, so that the answer counts for others that wait.
+    /// Whether [`KNOWN_WEBSITES`] can be read without asking.
+    pub known_websites: bool,
+    /// Held during a question about a website, so that the answer counts for others that wait, and
+    /// during one about running a command again, as several commands can fail at the same time.
     pub(crate) asking: Arc<Mutex<()>>,
+    /// Commands that the user did not want to run again with a network, so they are not asked twice.
+    kept_offline: Arc<Mutex<HashSet<String>>>,
     /// Workspace trust policy used to gate automatic built-in compile checks in `interactive` mode.
     pub(crate) trust: crate::trust::WorkspaceTrust,
     /// Root path evaluated against `trust` (equals `canonical_root`, or parent root for worktrees).
@@ -679,7 +767,9 @@ impl WorkspacePolicy {
             rules_file: None,
             file_rules: FileRules::managed(),
             web_hosts: Default::default(),
+            known_websites: false,
             asking: Default::default(),
+            kept_offline: Default::default(),
             trust: crate::trust::WorkspaceTrust::default(),
             builtin_check_decision: Default::default(),
             notes: Vec::new(),
@@ -699,7 +789,9 @@ impl WorkspacePolicy {
         child.rules_file = self.rules_file.clone();
         child.file_rules = self.file_rules.clone();
         child.web_hosts = self.web_hosts.clone();
+        child.known_websites = self.known_websites;
         child.asking = self.asking.clone();
+        child.kept_offline = self.kept_offline.clone();
         child.trust = self.trust.clone();
         child.trust_root = self.trust_root.clone();
         child.builtin_check_decision = self.builtin_check_decision.clone();
@@ -924,6 +1016,7 @@ impl WorkspacePolicy {
             self.file_rules.add(rule);
         }
         self.web_hosts = Arc::new(RwLock::new(config.web_hosts.clone()));
+        self.known_websites = config.known_websites;
         self.rules_file = Some(crate::config::HarnessConfig::default_user_config_path(
             &self.workspace_root,
             false,
@@ -998,7 +1091,7 @@ impl WorkspacePolicy {
             None if !network && self.mode == PermissionMode::WorkspaceWrite => return Ok(()),
             _ => {}
         }
-        let with = if network { " with network access" } else { "" };
+        let with = if network { WITH_NETWORK } else { "" };
         if self.mode != PermissionMode::Interactive && !self.approval.can_ask() {
             // The user's own rules cannot change what the administrator wants to be asked about.
             let help = match managed {
@@ -1010,12 +1103,10 @@ impl WorkspacePolicy {
                  here{help}"
             );
         }
-        let warning = if network {
-            "\nIt can then send anywhere what it can read, and load and run programs."
-        } else {
-            ""
+        let question = match network {
+            true => network_question(command),
+            false => format!("{COMMAND}`{command}`"),
         };
-        let question = format!("{COMMAND}`{command}`{with}{warning}");
         let answer = match managed {
             Some(_) => self.approval.decide_in_person(&question),
             None => self.approval.decide(&question),
@@ -1031,6 +1122,58 @@ impl WorkspacePolicy {
         }
     }
 
+    /// Whether a rule of the user lets this command use the network, so that it has it from the start.
+    pub(crate) fn has_network_rule(&self, command: &str) -> bool {
+        let rules = self.rules.read().unwrap();
+        crate::rules::find(&rules, command, true, &self.canonical_root)
+            .is_some_and(|rule| rule.action == RuleAction::Allow)
+    }
+
+    /// Whether the user did not want this command to run again with a network.
+    pub(crate) fn is_kept_offline(&self, command: &str) -> bool {
+        self.kept_offline.lock().unwrap().contains(command)
+    }
+
+    /// Asks whether a command that failed for want of a network may run again with one. `None` if
+    /// this was not asked, and otherwise what the user said.
+    pub(crate) fn may_run_again(&self, command: &str, need: Need) -> Option<Result<()>> {
+        if !self.approval.can_ask() {
+            return None;
+        }
+        let _asking = self.asking.lock().unwrap_or_else(|e| e.into_inner());
+        let refused = "the user does not want this command to run again with a network";
+        if self.is_kept_offline(command) {
+            return Some(Err(anyhow::anyhow!(refused)));
+        }
+        let managed = crate::managed::rules();
+        let managed = managed.check_command(command, &self.canonical_root).ok()?;
+        {
+            let rules = self.rules.read().unwrap();
+            let rule = crate::rules::find(&rules, command, true, &self.canonical_root);
+            if rule.is_some_and(|rule| rule.action == RuleAction::Deny) {
+                return None;
+            }
+        }
+        let question = match need {
+            Need::Network => format!("{}{WITHOUT_NETWORK}", network_question(command)),
+            Need::Ports => format!("{COMMAND}`{command}`{WITH_PORTS}{WITHOUT_NETWORK}"),
+        };
+        let answer = match managed {
+            Some(_) => self.approval.decide_in_person(&question),
+            None => self.approval.decide(&question),
+        };
+        Some(match answer {
+            ApprovalDecision::AlwaysSave if need == Need::Network && managed.is_none() => {
+                self.save_rule(command, true)
+            }
+            answer if answer.is_allowed() => Ok(()),
+            other => {
+                self.kept_offline.lock().unwrap().insert(command.into());
+                Err(denial_error(refused, &other))
+            }
+        })
+    }
+
     /// Whether the user has allowed this website before, by its name in small letters.
     pub(crate) fn allows_website(&self, host: &str) -> bool {
         if crate::managed::rules().check_website(host).is_err() {
@@ -1038,6 +1181,17 @@ impl WorkspacePolicy {
         }
         let hosts = self.web_hosts.read().unwrap();
         hosts.iter().any(|allowed| is_website(allowed, host))
+    }
+
+    /// Whether a page may be read. Unlike a browser, this runs no programs and sends nothing else, so
+    /// known websites need no question.
+    pub(crate) fn check_page(&self, host: &str, url: &str) -> Result<()> {
+        let name = host.strip_suffix('.').unwrap_or(host).to_ascii_lowercase();
+        if self.known_websites && self.mode != PermissionMode::ReadOnly && is_known_page(&name, url)
+        {
+            return crate::managed::rules().check_website(&name);
+        }
+        self.check_website(host, url)
     }
 
     /// Whether a page of this website may be opened. An address can carry text to its website.
@@ -1491,6 +1645,33 @@ fn is_catastrophic_shell_command(cmd: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn known_websites_are_only_read_and_can_be_turned_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let start = |mode| WorkspacePolicy::new(dir.path().into(), mode).unwrap();
+        let mut policy = start(PermissionMode::WorkspaceWrite);
+        policy.approval = Arc::new(AutoApprovalHandler { allow: false });
+        let page = "https://docs.rs/serde";
+        assert!(policy.check_page("docs.rs", page).is_err());
+        policy.known_websites = true;
+        assert!(policy.check_page("docs.rs", page).is_ok());
+        assert!(policy.check_page("Docs.RS.", page).is_ok());
+        for (host, url) in [
+            ("docs.rs", "https://docs.rs/search?q=secret"),
+            ("docs.rs", "http://docs.rs/serde"),
+            ("docs.rs.example.com", "https://docs.rs.example.com/"),
+            ("gist.github.com", "https://gist.github.com/me/1"),
+        ] {
+            assert!(policy.check_page(host, url).is_err(), "{url}");
+        }
+        // A browser can do more than read.
+        assert!(policy.check_website("docs.rs", page).is_err());
+        assert!(!policy.allows_website("docs.rs"));
+        let mut read_only = start(PermissionMode::ReadOnly);
+        read_only.known_websites = true;
+        assert!(read_only.check_page("docs.rs", page).is_err());
+    }
 
     #[test]
     fn letters_mean_the_same_everywhere() {

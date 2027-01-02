@@ -41,6 +41,19 @@ impl ApprovalHandler for Answers {
     }
 }
 
+/// Allows the first question, and no other.
+#[cfg(target_os = "macos")]
+struct Once(Mutex<Vec<String>>);
+
+#[cfg(target_os = "macos")]
+impl ApprovalHandler for Once {
+    fn confirm(&self, summary: &str) -> bool {
+        let mut asked = self.0.lock().unwrap();
+        asked.push(summary.into());
+        asked.len() == 1
+    }
+}
+
 fn harness(dir: &Path, mode: PermissionMode, approval: Arc<dyn ApprovalHandler>) -> AgentHarness {
     let client = Arc::new(LlmClient::from_spec("mock://echo", Default::default()));
     let mut policy = WorkspacePolicy::new(dir.into(), mode).unwrap();
@@ -149,13 +162,16 @@ fn a_command_gets_the_network_only_if_the_user_allows_it() {
     let dir = TempDir::new().unwrap();
 
     let yes = Answers::new(ApprovalDecision::AllowOnce);
-    let h = harness(dir.path(), PermissionMode::WorkspaceWrite, yes.clone());
+    let nobody = Arc::new(kestrel::policy::AutoApprovalHandler { allow: false });
+    let h = harness(dir.path(), PermissionMode::WorkspaceWrite, nobody);
     let out = run(&h, false);
     assert!(
         out.is_error && !out.content.contains("hello"),
         "{}",
         out.content
     );
+    let h = harness(dir.path(), PermissionMode::WorkspaceWrite, yes.clone());
+    h.execute_tool("bash", json!({ "command": "echo fine" }));
     assert_eq!(yes.asked(), 0, "a usual command runs without a question");
     let out = run(&h, true);
     assert!(out.content.contains("hello"), "{}", out.content);
@@ -192,6 +208,246 @@ fn a_command_gets_the_network_only_if_the_user_allows_it() {
         ..Default::default()
     });
     assert!(h.policy.check_command(&command, true).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn kestrel_asks_to_run_a_command_again_that_had_no_network() {
+    if !sandboxed() {
+        return;
+    }
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let _ = (&stream).write_all(b"hello\n");
+        }
+    });
+    let command = format!(
+        "bash -c 'exec 3<>/dev/tcp/127.0.0.1/{port} && head -1 <&3' 2>&1 | grep hello \
+         || {{ echo 'getaddrinfo ENOTFOUND example.com'; exit 1; }}"
+    );
+    let dir = TempDir::new().unwrap();
+    let start = |decision| {
+        let user = Answers::new(decision);
+        let h = harness(dir.path(), PermissionMode::WorkspaceWrite, user.clone());
+        (user, h)
+    };
+    // The model does not ask for the network.
+    let run =
+        |h: &AgentHarness, command: &str| h.execute_tool("bash", json!({ "command": command }));
+
+    let (user, h) = start(ApprovalDecision::AllowOnce);
+    let out = run(&h, &command);
+    assert!(
+        !out.is_error && out.content.contains("hello"),
+        "{}",
+        out.content
+    );
+    assert!(out.content.contains("second run"), "{}", out.content);
+    {
+        let asked = user.1.lock().unwrap();
+        assert_eq!(asked.len(), 1);
+        assert!(asked[0].contains("with network access"), "{}", asked[0]);
+        assert!(asked[0].contains("failed without"), "{}", asked[0]);
+        // "Always" in this session also counts if the model asks for the network itself.
+        let category = kestrel::policy::ChannelApprovalHandler::category_for_summary;
+        let by_model = asked[0].lines().take(2).collect::<Vec<_>>().join("\n");
+        assert_eq!(category(&asked[0]), category(&by_model));
+    }
+
+    // No stays no, without a second question.
+    let (user, h) = start(ApprovalDecision::Deny);
+    for _ in 0..2 {
+        let out = run(&h, &command);
+        assert!(
+            out.is_error && !out.content.contains("hello"),
+            "{}",
+            out.content
+        );
+        assert!(out.content.contains("does not want"), "{}", out.content);
+        assert!(!out.content.contains("`network: true`"), "{}", out.content);
+        assert_eq!(user.asked(), 1);
+    }
+
+    // What is saved has the network from the start.
+    let (user, h) = start(ApprovalDecision::AlwaysSave);
+    assert!(run(&h, &command).content.contains("second run"));
+    let out = run(&h, &command).content;
+    assert!(
+        out.contains("hello") && !out.contains("second run"),
+        "{out}"
+    );
+    assert_eq!(user.asked(), 1);
+
+    // A rule from the settings does the same, and one that forbids it is not asked about.
+    for (action, works) in [(RuleAction::Allow, true), (RuleAction::Deny, false)] {
+        let (user, h) = start(ApprovalDecision::AllowOnce);
+        h.policy.rules.write().unwrap().push(CommandRule {
+            command: "bash *".into(),
+            action,
+            network: true,
+            ..Default::default()
+        });
+        let script = format!("exec 3<>/dev/tcp/127.0.0.1/{port}\nhead -1 <&3\n");
+        std::fs::write(dir.path().join("ask.sh"), script).unwrap();
+        let out = run(&h, "bash ask.sh").content;
+        assert_eq!(out.contains("hello"), works, "{out}");
+        assert_eq!(user.asked(), 0);
+    }
+
+    // What changed something would change it twice. The model can run the rest.
+    let (user, h) = start(ApprovalDecision::AllowOnce);
+    for start in ["echo x > made.txt", "echo x >> more.txt"] {
+        let out = run(&h, &format!("{start}; {command}")).content;
+        assert!(out.contains("`network: true`"), "{out}");
+    }
+    assert_eq!(user.asked(), 0);
+    // Another mistake is no reason to ask.
+    run(&h, "echo 'expected 1, got 2'; exit 1");
+    assert_eq!(user.asked(), 0);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_command_can_get_only_the_ports_of_this_computer() {
+    if !sandboxed() {
+        return;
+    }
+    let dir = TempDir::new().unwrap();
+    let perl = |options: &str| {
+        format!(
+            "perl -MIO::Socket::INET -e 'IO::Socket::INET->new({options}) or die \"listen: $!\"; print \"open\"'"
+        )
+    };
+    let port = perl("Listen => 1, LocalAddr => \"127.0.0.1\"");
+    let yes = Answers::new(ApprovalDecision::AllowOnce);
+    let h = harness(dir.path(), PermissionMode::WorkspaceWrite, yes.clone());
+    let out = h.execute_tool("bash", json!({ "command": port })).content;
+    assert!(out.contains("open") && out.contains("second run"), "{out}");
+    let question = yes.1.lock().unwrap()[0].clone();
+    assert!(question.contains("ports on this computer"), "{question}");
+    assert!(!question.contains("network access"), "{question}");
+    // It is not a rule about the whole network.
+    assert!(kestrel::policy::ChannelApprovalHandler::save_label(&question).is_none());
+
+    // With ports alone, the rest of the network stays closed. That is another question.
+    let both = format!(
+        "{port} && {}",
+        perl("PeerAddr => \"192.0.2.1:80\", Timeout => 1").replace("listen:", "connect:")
+    );
+    let once = Arc::new(Once(Mutex::default()));
+    let h = harness(dir.path(), PermissionMode::WorkspaceWrite, once.clone());
+    h.execute_tool("bash", json!({ "command": both }));
+    let asked = once.0.lock().unwrap();
+    assert_eq!(asked.len(), 2, "{asked:?}");
+    assert!(asked[1].contains("with network access"), "{asked:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn kestrel_asks_about_a_background_command_that_had_no_network() {
+    if !sandboxed() {
+        return;
+    }
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let dir = TempDir::new().unwrap();
+    // It goes on once it has reached the other side.
+    let script = format!(
+        "exec 3<>/dev/tcp/127.0.0.1/{port} || {{ echo 'getaddrinfo ENOTFOUND x'; exit 1; }}\n\
+         echo reached; sleep 30\n"
+    );
+    std::fs::write(dir.path().join("serve.sh"), script).unwrap();
+    let run = |h: &AgentHarness, tool: &str, args: Value| h.execute_tool(tool, args).content;
+    let start = |h: &AgentHarness| run(h, "task_start", json!({ "command": "bash serve.sh" }));
+
+    let yes = Answers::new(ApprovalDecision::AllowOnce);
+    let h = harness(dir.path(), PermissionMode::WorkspaceWrite, yes.clone());
+    let out = start(&h);
+    assert!(
+        out.contains("started again") && out.contains("\"running\""),
+        "{out}"
+    );
+    assert_eq!(yes.asked(), 1);
+    assert!(yes.1.lock().unwrap()[0].contains("with network access"));
+    assert_eq!(h.tasks.running_count(), 1);
+    h.tasks.stop_all();
+
+    // No stays no, and the model is not told to ask for it.
+    let no = Answers::new(ApprovalDecision::Deny);
+    let h = harness(dir.path(), PermissionMode::WorkspaceWrite, no.clone());
+    for _ in 0..2 {
+        let out = start(&h);
+        assert!(
+            out.contains("does not want") && out.contains("\"completed\""),
+            "{out}"
+        );
+        assert_eq!(no.asked(), 1);
+    }
+    let id = h.tasks.list()[0].id.clone();
+    let out = run(&h, "task_output", json!({ "id": id }));
+    assert!(
+        out.contains("ENOTFOUND") && !out.contains("network: true"),
+        "{out}"
+    );
+
+    // Without anyone to ask, the model is told.
+    let nobody = Arc::new(kestrel::policy::AutoApprovalHandler { allow: false });
+    let h = harness(dir.path(), PermissionMode::WorkspaceWrite, nobody);
+    assert!(start(&h).contains("`network: true`"));
+    let id = h.tasks.list()[0].id.clone();
+    assert!(run(&h, "task_output", json!({ "id": id })).contains("`network: true`"));
+
+    // A command that works is not asked about.
+    let h = harness(dir.path(), PermissionMode::WorkspaceWrite, yes.clone());
+    run(&h, "task_start", json!({ "command": "echo fine" }));
+    assert_eq!(yes.asked(), 1);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_server_in_the_background_can_get_its_port() {
+    if !sandboxed() {
+        return;
+    }
+    let dir = TempDir::new().unwrap();
+    // As a watcher does, it goes on without its port.
+    let command = "perl -MIO::Socket::INET -e '$| = 1; my $s = IO::Socket::INET->new(Listen => 1, \
+                   LocalAddr => \"127.0.0.1\"); print $s ? \"open\\n\" : \"listen: $!\\n\"; sleep 30'";
+    let yes = Answers::new(ApprovalDecision::AllowOnce);
+    let h = harness(dir.path(), PermissionMode::WorkspaceWrite, yes.clone());
+    let out = h
+        .execute_tool("task_start", json!({ "command": command }))
+        .content;
+    assert!(out.contains("ports on this computer"), "{out}");
+    assert!(yes.1.lock().unwrap()[0].contains("ports on this computer"));
+    assert_eq!((yes.asked(), h.tasks.running_count()), (1, 1));
+    let running = h
+        .tasks
+        .list()
+        .into_iter()
+        .find(|task| task.state.as_str() == "running");
+    let (_, text) = h.tasks.output(&running.unwrap().id, 10).unwrap();
+    assert!(text.contains("open"), "{text}");
+    h.tasks.stop_all();
+}
+
+#[test]
+fn a_required_hook_with_a_wrong_matcher_lets_nothing_through() {
+    use kestrel::hooks::{HookConfig, HookEvent};
+    let dir = TempDir::new().unwrap();
+    let nobody = Arc::new(kestrel::policy::AutoApprovalHandler { allow: false });
+    for required in [true, false] {
+        let mut h = harness(dir.path(), PermissionMode::WorkspaceWrite, nobody.clone());
+        let mut hook = HookConfig::new(HookEvent::PreToolUse, "exit 2");
+        hook.matcher = Some("bash(".into());
+        hook.required = required;
+        h.set_hooks(vec![hook]);
+        let out = h.execute_tool("list_dir", json!({ "path": "." }));
+        assert_eq!(out.is_error, required, "{}", out.content);
+        assert_eq!(out.content.contains("not a valid pattern"), required);
+    }
 }
 
 #[test]
@@ -940,7 +1196,10 @@ fn an_editor_hears_when_a_background_command_ends() {
     editor.choose(&question, "once");
     let is_news = |m: &Value| m["method"] == "_kestrel/task_ended";
     let mut seen = editor.until(|m| m["id"] == turn || is_news(m));
-    if !seen.iter().any(is_news) {
+    // A command that ends soon can do so before its start is reported.
+    if seen.iter().any(is_news) {
+        seen.extend(editor.until(|m| m["id"] == turn));
+    } else {
         seen.extend(editor.until(is_news));
     }
     let news = seen.iter().find(|m| is_news(m)).unwrap();

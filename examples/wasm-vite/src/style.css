@@ -13,9 +13,9 @@
   --muted: #64748b;
   --line: rgb(15 23 42 / 9%);
   --line-strong: rgb(15 23 42 / 16%);
-  --accent: #c8541e;
-  --accent-hover: #a84214;
-  --accent-soft: rgb(200 84 30 / 8%);
+  --accent: #b84a18;
+  --accent-hover: #963a10;
+  --accent-soft: rgb(184 74 24 / 8%);
   --good: #1f6f43;
   --good-soft: rgb(31 111 67 / 9%);
   --bad: #b42318;
@@ -286,6 +286,7 @@ main { flex: 1; padding-block: 36px 96px; }
   font-size: 13.5px;
 }
 #credit a { text-decoration: none; color: var(--dim); }
+.credit-links a { padding-block: 6px; }
 #credit a:hover { color: var(--text); text-decoration: underline; text-underline-offset: 4px; }
 .credit-links {
   display: inline-flex;

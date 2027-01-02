@@ -2400,9 +2400,17 @@ impl AgentHarness {
         if ended.is_empty() {
             return;
         }
-        let lines = ended
-            .iter()
-            .map(|task| format!("\n- {} {}: {}", task.id, task.how_it_ended(), task.command));
+        let lines = ended.iter().map(|task| {
+            let why = self.tasks.lacked(&task.id);
+            let why = why.filter(|_| !self.policy.is_kept_offline(&task.command));
+            let why = why.map_or(String::new(), |need| format!("\n  [{}]", need.advice()));
+            format!(
+                "\n- {} {}: {}{why}",
+                task.id,
+                task.how_it_ended(),
+                task.command
+            )
+        });
         self.session.messages.push(Message::user(format!(
             "[harness] Background tasks that have ended:{}\nSee their output with task_output, if it \
              matters for your work.",

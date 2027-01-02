@@ -135,7 +135,8 @@ export function highlightLine(target: HTMLElement, line: string, lang: string): 
 
 /** Highlights an entire multi-line <code> block in place without altering its textContent. */
 export function highlightBlock(codeEl: HTMLElement, langHint = ""): void {
-  const raw = codeEl.textContent ?? "";
+  // The line break at the end would become an empty line of its own.
+  const raw = (codeEl.textContent ?? "").trimEnd();
   if (!raw.trim()) return;
   const lang = langHint || detectLang(codeEl.className, raw);
   const frag = document.createDocumentFragment();

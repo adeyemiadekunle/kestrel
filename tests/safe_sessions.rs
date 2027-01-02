@@ -170,7 +170,10 @@ fn only_an_allowed_command_for_github_gets_the_token() {
     let allowed = run(&rules("auto"), "gh pr list", true);
     assert!(allowed.contains("signed in"), "{allowed}");
     assert!(!allowed.contains("0123456789"), "{allowed}");
-    let offline = run(&rules("auto"), "gh pr list", false);
+    // The rule counts from the start, even if the model does not ask for the network.
+    let by_rule = run(&rules("auto"), "gh pr list", false);
+    assert!(by_rule.contains("signed in"), "{by_rule}");
+    let offline = run("", "gh pr list", false);
     assert!(!offline.contains("signed in"), "{offline}");
     assert!(offline.contains("`network: true`"), "{offline}");
     // Another program runs too, so the model is told how to do it.

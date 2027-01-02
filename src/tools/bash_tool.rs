@@ -1,5 +1,6 @@
 use crate::llm::types::ToolDefinition;
-use crate::process::run_captured;
+use crate::policy::{Need, WorkspacePolicy};
+use crate::process::{run_captured, ProcessOutcome};
 use crate::project_changes::Change;
 use crate::sandbox::{is_enforced, SandboxMode};
 use crate::tools::{truncate_keeping_all, Tool, ToolContext, ToolOutput};
@@ -14,7 +15,14 @@ const MAX_TIMEOUT_SECS: u64 = 600;
 
 /// What the model should know about a failure that the sandbox may be the reason for. Without it, it
 /// would look for the mistake in the project.
-fn advice(command: &str, output: &str, network: bool, success: bool, ctx: &ToolContext) -> String {
+fn advice(
+    command: &str,
+    output: &str,
+    network: bool,
+    is_refused_network: bool,
+    success: bool,
+    ctx: &ToolContext,
+) -> String {
     let policy = &ctx.policy;
     let mut advice = String::new();
     if policy.sandbox_mode != SandboxMode::None {
@@ -36,7 +44,7 @@ fn advice(command: &str, output: &str, network: bool, success: bool, ctx: &ToolC
     // Some programs do not say that it was the network.
     let has_error = || !success || output.to_ascii_lowercase().contains("error");
     let no_network = !network && (lacked_network(output) || wants_network(command) && has_error());
-    if no_port || no_network {
+    if (no_port || no_network) && !is_refused_network {
         advice.push_str(
             "\n[this command had no network, which may be why it failed. If it needs one, call the tool again with \
              `network: true`; the user may be asked.",
@@ -49,11 +57,17 @@ fn advice(command: &str, output: &str, network: bool, success: bool, ctx: &ToolC
         }
         advice.push(']');
     }
-    if network && crate::sandbox::lacked_github_token(command, output) {
-        advice.push_str(
-            "\n[There is a token for GitHub, but only a command that runs `gh` and no other program of its own \
-             gets it. Run `gh` by itself, without variables or `$(…)`. For a long text, use `--body-file - <<'EOF'`.]",
-        );
+    let lacked = crate::sandbox::lacked_token(command, output).filter(|_| network);
+    if let Some(program) = lacked {
+        let (site, text) = match program {
+            "glab" => ("GitLab", "--description-file"),
+            _ => ("GitHub", "--body-file"),
+        };
+        advice.push_str(&format!(
+            "\n[There is a token for {site}, but only a command that runs `{program}` and no other program of its \
+             own gets it. Run `{program}` by itself, without variables or `$(…)`. For a long text, use \
+             `{text} - <<'EOF'`.]",
+        ));
     }
     let is_allowed = network && policy.sandbox_extra.windows_programs;
     if !is_allowed && crate::sandbox::lacked_windows_programs(output) {
@@ -161,7 +175,7 @@ fn lacked_network(output: &str) -> bool {
 
 /// Whether a command seems to have failed because it could not open a port, for which it needs the
 /// network too.
-fn lacked_port(output: &str) -> bool {
+pub(crate) fn lacked_port(output: &str) -> bool {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
         Regex::new(
@@ -190,6 +204,33 @@ fn wants_network(command: &str) -> bool {
     .is_match(command)
 }
 
+/// Whether running all of a command a second time does no more than running it once. Of `git commit
+/// && git push`, only the second part may run again, which the model can do.
+pub(crate) fn can_repeat(command: &str) -> bool {
+    static RE: OnceLock<[Regex; 2]> = OnceLock::new();
+    let [several, lasting] = RE.get_or_init(|| {
+        [
+            r"&&|\|\||[;\n]",
+            r"(?x) \bgit\s+([^;&|\n]*\s)?(am|apply|cherry-pick|commit|merge|mv|rebase|reset|revert|rm|stash|tag)\b
+             | >> | \btee\s+(-a|--append)\b | \b(rm|mv)\s | \b(publish|deploy|migrate|version)\b",
+        ]
+        .map(|re| Regex::new(re).expect("valid"))
+    });
+    !several.is_match(command) || !lasting.is_match(command)
+}
+
+/// What a command that failed seems to have needed from the network, and did not have.
+pub(crate) fn lacked(command: &str, output: &str, success: bool, localhost: bool) -> Option<Need> {
+    if success && !hides_failure(command) {
+        return None;
+    }
+    if cfg!(target_os = "macos") && !localhost && lacked_port(output) {
+        return Some(Need::Ports);
+    }
+    let is_network = lacked_network(output) || wants_network(command) && !success;
+    is_network.then_some(Need::Network)
+}
+
 fn describe_changes(changes: &[(PathBuf, Change)], root: &Path) -> String {
     const SHOWN: usize = 12;
     let mut names: Vec<String> = changes
@@ -212,6 +253,88 @@ fn describe_changes(changes: &[(PathBuf, Change)], root: &Path) -> String {
         changes.len(),
         names.join(", ")
     )
+}
+
+/// Runs a command once. Without a [`ProcessOutcome`], it goes on in the background or could not start,
+/// and the answer for the model is there already.
+fn run(
+    cmd: &str,
+    cwd: &Path,
+    network: bool,
+    timeout_secs: u64,
+    policy: &WorkspacePolicy,
+    before: Option<&crate::project_changes::ProjectState>,
+    ctx: &ToolContext,
+) -> Result<ProcessOutcome, Box<ToolOutput>> {
+    let failed = |why: String| Err(Box::new(ToolOutput::err(why)));
+    let root = &policy.canonical_root;
+    let command = match policy.shell(cmd, cwd, network) {
+        Ok(c) => c,
+        Err(e) => return failed(e.to_string()),
+    };
+    if ctx.tasks.promotes_timed_out_bash() {
+        match crate::process::run_captured_or_keep(command, Duration::from_secs(timeout_secs)) {
+            Ok(crate::process::CapturedOrRunning::Finished(r)) => Ok(r),
+            Ok(crate::process::CapturedOrRunning::Running(running)) => {
+                let partial_out = strip_ansi_escapes(&running.stdout_so_far);
+                let partial_err = strip_ansi_escapes(&running.stderr_so_far);
+                let hook = ctx.gate.when_task_ends(&ctx.policy.canonical_root);
+                let adopted = ctx.tasks.adopt_running(policy, cmd, network, running, hook);
+                let changes =
+                    before.and_then(|b| ctx.checkpoints.mark_changed_since(b, &ctx.policy));
+                if changes.is_none() {
+                    ctx.checkpoints.mark_unwatched_command();
+                }
+                // The process is still alive and may continue modifying files after promotion.
+                ctx.checkpoints.invalidate_state_cache();
+                match adopted {
+                    Ok(summary) => {
+                        let mut combined = String::new();
+                        if !partial_out.trim().is_empty() {
+                            combined.push_str(&partial_out);
+                        }
+                        if !partial_err.trim().is_empty() {
+                            if !combined.is_empty() && !combined.ends_with('\n') {
+                                combined.push('\n');
+                            }
+                            combined.push_str("[stderr]\n");
+                            combined.push_str(&partial_err);
+                        }
+                        if combined.trim().is_empty() {
+                            combined = "(no output yet)".into();
+                        }
+                        let mut content = format!(
+                                "status: running in background (task_id: {}, pid: {})\n{}\n\
+                                 [Still running after {timeout_secs}s — moved to background task `{}` (log: {}). \
+                                 Use `task_output` / `task_status` to check progress or `task_stop` to cancel.]",
+                                summary.id,
+                                summary.pid,
+                                truncate_keeping_all(&combined, 24_000, 400, root),
+                                summary.id,
+                                summary.log_path.display(),
+                            );
+                        if looks_interactive_editor_hang(cmd, &combined) {
+                            content.push_str(
+                                    "\n[This command may be waiting for an interactive editor or prompt; pass non-interactive flags such as `-m`, `--no-edit`, or `-y`, and stop the task if it is stuck.]",
+                                );
+                        }
+                        Err(Box::new(ToolOutput::ok(content)))
+                    }
+                    Err(e) => {
+                        failed(format!(
+                                "command timed out after {timeout_secs}s and could not be promoted to a background task: {e}"
+                            ))
+                    }
+                }
+            }
+            Err(e) => failed(format!("failed spawning command: {e}")),
+        }
+    } else {
+        match run_captured(command, None, Duration::from_secs(timeout_secs)) {
+            Ok(r) => Ok(r),
+            Err(e) => failed(format!("failed spawning command: {e}")),
+        }
+    }
 }
 
 impl Tool for BashTool {
@@ -249,7 +372,7 @@ impl Tool for BashTool {
             },
             None => ctx.policy.canonical_root.clone(),
         };
-        let network = args["network"] == true;
+        let mut network = args["network"] == true || ctx.policy.has_network_rule(cmd);
         if let Err(e) = ctx.policy.check_command_in(cmd, &cwd, network) {
             return ToolOutput::err(e.to_string());
         }
@@ -259,77 +382,58 @@ impl Tool for BashTool {
             .unwrap_or(DEFAULT_TIMEOUT_SECS)
             .clamp(1, MAX_TIMEOUT_SECS);
 
-        let command = match ctx.policy.shell(cmd, &cwd, network) {
-            Ok(c) => c,
-            Err(e) => return ToolOutput::err(e.to_string()),
-        };
         let root = &ctx.policy.canonical_root;
         let before = ctx.checkpoints.project_state_for_command(&ctx.policy);
-        let run = if ctx.tasks.promotes_timed_out_bash() {
-            match crate::process::run_captured_or_keep(command, Duration::from_secs(timeout_secs)) {
-                Ok(crate::process::CapturedOrRunning::Finished(r)) => r,
-                Ok(crate::process::CapturedOrRunning::Running(running)) => {
-                    let partial_out = strip_ansi_escapes(&running.stdout_so_far);
-                    let partial_err = strip_ansi_escapes(&running.stderr_so_far);
-                    let hook = ctx.gate.when_task_ends(&ctx.policy.canonical_root);
-                    let adopted = ctx.tasks.adopt_running(&ctx.policy, cmd, running, hook);
-                    let changes =
-                        before.and_then(|b| ctx.checkpoints.mark_changed_since(&b, &ctx.policy));
-                    if changes.is_none() {
-                        ctx.checkpoints.mark_unwatched_command();
-                    }
-                    // The process is still alive and may continue modifying files after promotion.
-                    ctx.checkpoints.invalidate_state_cache();
-                    match adopted {
-                        Ok(summary) => {
-                            let mut combined = String::new();
-                            if !partial_out.trim().is_empty() {
-                                combined.push_str(&partial_out);
-                            }
-                            if !partial_err.trim().is_empty() {
-                                if !combined.is_empty() && !combined.ends_with('\n') {
-                                    combined.push('\n');
-                                }
-                                combined.push_str("[stderr]\n");
-                                combined.push_str(&partial_err);
-                            }
-                            if combined.trim().is_empty() {
-                                combined = "(no output yet)".into();
-                            }
-                            let mut content = format!(
-                                "status: running in background (task_id: {}, pid: {})\n{}\n\
-                                 [Still running after {timeout_secs}s — moved to background task `{}` (log: {}). \
-                                 Use `task_output` / `task_status` to check progress or `task_stop` to cancel.]",
-                                summary.id,
-                                summary.pid,
-                                truncate_keeping_all(&combined, 24_000, 400, root),
-                                summary.id,
-                                summary.log_path.display(),
-                            );
-                            if looks_interactive_editor_hang(cmd, &combined) {
-                                content.push_str(
-                                    "\n[This command may be waiting for an interactive editor or prompt; pass non-interactive flags such as `-m`, `--no-edit`, or `-y`, and stop the task if it is stuck.]",
-                                );
-                            }
-                            return ToolOutput::ok(content);
-                        }
-                        Err(e) => {
-                            return ToolOutput::err(format!(
-                                "command timed out after {timeout_secs}s and could not be promoted to a background task: {e}"
-                            ));
-                        }
-                    }
-                }
-                Err(e) => return ToolOutput::err(format!("failed spawning command: {e}")),
+        let mut policy = ctx.policy.clone();
+        let mut ran_again = "";
+        let mut refusal = None;
+        let run = loop {
+            let run = match run(
+                cmd,
+                &cwd,
+                network,
+                timeout_secs,
+                &policy,
+                before.as_ref(),
+                ctx,
+            ) {
+                Ok(run) => run,
+                Err(output) => return *output,
+            };
+            if network || run.stopped || !is_enforced(policy.sandbox_mode) || !can_repeat(cmd) {
+                break run;
             }
-        } else {
-            match run_captured(command, None, Duration::from_secs(timeout_secs)) {
-                Ok(r) => r,
-                Err(e) => return ToolOutput::err(format!("failed spawning command: {e}")),
+            let output = format!("{}\n{}", run.stdout, run.stderr);
+            let localhost = policy.sandbox_extra.localhost;
+            let Some(need) = lacked(cmd, &output, run.success(), localhost) else {
+                break run;
+            };
+            // What it changed already, it could change twice.
+            let changed = before.as_ref();
+            let changed = changed.and_then(|b| ctx.checkpoints.mark_changed_since(b, &ctx.policy));
+            if changed.is_some_and(|changed| !changed.is_empty()) {
+                break run;
+            }
+            match ctx.policy.may_run_again(cmd, need) {
+                Some(Ok(())) if need == Need::Ports => {
+                    policy.sandbox_extra.localhost = true;
+                    ran_again = "[It failed without ports on this computer. The user allowed them, so it ran again. \
+                                 This is the second run.]\n";
+                }
+                Some(Ok(())) => {
+                    network = true;
+                    ran_again = "[It failed without a network. The user allowed one, so it ran again. This is the \
+                                 second run.]\n";
+                }
+                Some(Err(why)) => {
+                    refusal = Some(why);
+                    break run;
+                }
+                None => break run,
             }
         };
 
-        let mut combined = String::new();
+        let mut combined = String::from(ran_again);
         let redirects = ctx.policy.roots().map(crate::git_dirs::remove_redirects);
         if redirects.fold(false, |any, removed| any | removed) {
             combined.push_str("[.git/commondir was removed: it belongs to Git itself]\n");
@@ -399,7 +503,19 @@ impl Tool for BashTool {
         }
         let failed = !run.success() || hides_failure(cmd);
         if failed {
-            content.push_str(&advice(cmd, &combined, network, run.success(), ctx));
+            content.push_str(&advice(
+                cmd,
+                &combined,
+                network,
+                refusal.is_some(),
+                run.success(),
+                ctx,
+            ));
+        }
+        if let Some(why) = refusal {
+            content.push_str(&format!(
+                "\n[It had no network, and {why}. Do not ask for it again.]"
+            ));
         }
         match changes {
             Some(changes) if !changes.is_empty() => {
@@ -481,7 +597,9 @@ fn looks_interactive_editor_hang(cmd: &str, output: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{claims_edits, hides_failure, lacked_network, lacked_port, wants_network};
+    use super::{
+        can_repeat, claims_edits, hides_failure, lacked_network, lacked_port, wants_network,
+    };
 
     #[test]
     fn a_missing_network_is_recognised() {
@@ -515,6 +633,26 @@ mod tests {
             "Error: listen EADDRINUSE: address already in use :::3000",
         ] {
             assert!(!lacked_port(output), "{output}");
+        }
+    }
+
+    #[test]
+    fn a_command_runs_again_only_if_that_does_nothing_twice() {
+        for command in [
+            "pnpm typecheck",
+            "cd web && pnpm build 2>&1 | tail -20",
+            "git push",
+            "git fetch && git log origin/main",
+        ] {
+            assert!(can_repeat(command), "{command}");
+        }
+        for command in [
+            "git add . && git commit -m x && git push",
+            "echo done >> log.txt; curl example.com",
+            "rm -rf dist && npm install",
+            "npm version patch && npm publish",
+        ] {
+            assert!(!can_repeat(command), "{command}");
         }
     }
 

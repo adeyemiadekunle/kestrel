@@ -71,26 +71,84 @@ impl DeclarativeUserTool {
     }
 }
 
-fn interpolate_template(template: &str, args: &Value, shell_escape: bool) -> String {
-    let mut out = template.to_string();
-    if let Some(obj) = args.as_object() {
-        for (k, v) in obj {
-            let placeholder = format!("{{{{{k}}}}}");
-            if out.contains(&placeholder) {
-                let raw = match v {
-                    Value::String(s) => s.clone(),
+/// Puts the arguments in place of their `{{names}}`. In one go, so that a name inside of an argument
+/// stays a part of that argument.
+fn fill(template: &str, args: &Value, written: impl Fn(&str, &str) -> String) -> String {
+    let mut out = String::new();
+    let mut rest = template;
+    while let Some(at) = rest.find("{{") {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let name = rest[2..].find("}}").map(|end| &rest[2..2 + end]);
+        match name.and_then(|name| Some((name, args.get(name)?))) {
+            Some((name, value)) => {
+                let value = match value {
+                    Value::String(text) => text.clone(),
                     other => other.to_string(),
                 };
-                let replacement = if shell_escape {
-                    shell_single_quote(&raw)
-                } else {
-                    raw
-                };
-                out = out.replace(&placeholder, &replacement);
+                out.push_str(&written(&out, &value));
+                rest = &rest[name.len() + 4..];
+            }
+            None => {
+                out.push('{');
+                rest = &rest[1..];
             }
         }
     }
-    out
+    out + rest
+}
+
+fn fill_command(template: &str, args: &Value) -> String {
+    // Inside of these, quotes begin anew, so they are not looked at.
+    let is_nested = ["$(", "`", "<<"]
+        .iter()
+        .any(|start| template.contains(start));
+    fill(template, args, |before, value| {
+        let value = shell_single_quote(value);
+        match open_quote(before).filter(|_| !is_nested) {
+            // `"{{name}}"` would otherwise have the quotes in it, and run what is in a `$(…)`.
+            Some(quote) => format!("{quote}{value}{quote}"),
+            None => value,
+        }
+    })
+}
+
+/// The quote that is still open at the end of this part of a command.
+fn open_quote(command: &str) -> Option<char> {
+    let mut open = None;
+    let mut chars = command.chars();
+    while let Some(c) = chars.next() {
+        match (open, c) {
+            (None | Some('"'), '\\') => {
+                chars.next();
+            }
+            (None, '"' | '\'') => open = Some(c),
+            (Some(quote), c) if quote == c => open = None,
+            _ => {}
+        }
+    }
+    open
+}
+
+/// The address with the arguments in it. They cannot lead to another place than the one that the
+/// user wrote, unless the address begins with one.
+fn fill_address(template: &str, args: &Value) -> Result<String, String> {
+    let address = fill(template, args, |before, value| match before {
+        "" => value.to_string(),
+        _ => crate::mcp::oauth::percent_encode(value),
+    });
+    let goes_up = |address: &str| {
+        let path = address.split(['?', '#']).next().unwrap_or_default();
+        path.split('/')
+            .filter(|part| matches!(*part, "." | ".."))
+            .count()
+    };
+    if !template.starts_with("{{") && goes_up(&address) > goes_up(template) {
+        return Err(
+            "an argument may not be `.` or `..` here, as it leads to another address".into(),
+        );
+    }
+    Ok(address)
 }
 
 pub(crate) fn shell_single_quote(s: &str) -> String {
@@ -211,7 +269,10 @@ impl Tool for DeclarativeUserTool {
                     return ToolOutput::err(e.to_string());
                 }
             }
-            let url = interpolate_template(url_tmpl, &args, false);
+            let url = match fill_address(url_tmpl, &args) {
+                Ok(url) => url,
+                Err(why) => return ToolOutput::err(why),
+            };
             let method = self
                 .cfg
                 .http_method
@@ -221,7 +282,7 @@ impl Tool for DeclarativeUserTool {
             let mut hdrs: Vec<(String, String)> =
                 vec![("Content-Type".into(), "application/json".into())];
             for (k, v) in &self.cfg.headers {
-                hdrs.push((k.clone(), interpolate_template(v, &args, false)));
+                hdrs.push((k.clone(), fill(v, &args, |_, value| value.into())));
             }
             let hdr_refs: Vec<(&str, &str)> =
                 hdrs.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
@@ -253,7 +314,7 @@ impl Tool for DeclarativeUserTool {
                 Some(root) => resolve_plugin_command_template(cmd_tmpl, root),
                 None => cmd_tmpl.clone(),
             };
-            let cmd_str = interpolate_template(&resolved_tmpl, &args, true);
+            let cmd_str = fill_command(&resolved_tmpl, &args);
             // Tools the user declared `read_only` skip approval, like the built-in read tools.
             if !self.cfg.read_only {
                 if let Err(e) = ctx
@@ -334,5 +395,56 @@ impl Tool for DeclarativeUserTool {
             "custom tool `{}` has neither `command` nor `http_url` configured",
             self.cfg.name
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{fill_address, fill_command};
+    use serde_json::json;
+
+    #[test]
+    fn arguments_stay_arguments() {
+        let args = json!({ "a": "{{b}}", "b": "$(touch x)", "n": 3 });
+        let filled = |template| fill_command(template, &args);
+        assert_eq!(filled("grep {{a}} {{b}}"), "grep '{{b}}' '$(touch x)'");
+        assert_eq!(filled("head -{{n}} {{other}}"), "head -'3' {{other}}");
+        assert_eq!(
+            filled("echo \"{{b}}\" '{{b}}'"),
+            "echo \"\"'$(touch x)'\"\" '''$(touch x)'''"
+        );
+        assert_eq!(filled("echo \\\"{{b}}"), "echo \\\"'$(touch x)'");
+        assert_eq!(filled("{{{b}}}"), "{'$(touch x)'}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_shell_runs_nothing_that_is_in_an_argument() {
+        let args = json!({ "a": "{{b}}", "b": "it's $(echo no) `echo no` \"x\"" });
+        for template in ["{{a}}-{{b}}", "\"{{a}}-{{b}}\"", "'{{a}}-{{b}}'"] {
+            let command = format!("printf %s {}", fill_command(template, &args));
+            let out = std::process::Command::new("sh")
+                .args(["-c", &command])
+                .output();
+            let out = String::from_utf8(out.unwrap().stdout).unwrap();
+            assert_eq!(
+                out,
+                format!("{{{{b}}}}-{}", args["b"].as_str().unwrap()),
+                "{template}"
+            );
+        }
+    }
+
+    #[test]
+    fn arguments_do_not_lead_to_another_address() {
+        let of = |key: &str| fill_address("https://x.test/issue/{{key}}", &json!({ "key": key }));
+        assert_eq!(of("AB-1").unwrap(), "https://x.test/issue/AB-1");
+        assert_eq!(
+            of("../me?a#b").unwrap(),
+            "https://x.test/issue/..%2Fme%3Fa%23b"
+        );
+        assert!(of("..").is_err());
+        let whole = fill_address("{{url}}", &json!({ "url": "https://x.test/a/b?c" }));
+        assert_eq!(whole.unwrap(), "https://x.test/a/b?c");
     }
 }

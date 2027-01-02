@@ -1,4 +1,4 @@
-Last changed on 28 December 2026.
+Last changed on 2 January 2027.
 
 In short: Kunemi Technology Limited, which makes Kestrel, receives nothing from this website or from the program. There are no accounts, no analytics and no advertising. What you type goes to the AI model you choose.
 
@@ -26,7 +26,7 @@ Kestrel talks straight to the services that you set up:
 
 Kestrel replaces the API keys it knows, and the values in `.env` files, before the model sees the output of a tool. This stops accidents, but it cannot find every secret.
 
-It does not report to us how you use it, and sends no crash reports. It only looks for updates when you run `kestrel update`, or once a day if you set `update_check = true`. It then asks GitHub for the newest version, and GitHub sees your IP address and the version you have.
+It does not report to us how you use it, and sends no crash reports. In the terminal, it only looks for updates when you run `kestrel update`, or once a day if you set `update_check = true`. It then asks GitHub for the newest version, and GitHub sees your IP address and the version you have. [Kestrel Desktop](../desktop/#updates) looks for updates by itself. You can turn that off in its settings.
 
 ## The program: what it keeps on your computer
 

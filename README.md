@@ -69,7 +69,7 @@ On a Mac, the Apple menu, About This Mac, shows which chip it has. Open the `.dm
 
 The app is not signed with an Apple or Microsoft certificate, so your computer warns you the first time. On macOS, open the app once, then go to System Settings, Privacy & Security, and choose Open Anyway. On Windows, choose More info, then Run anyway. Commands also need the shell of [Git for Windows](https://git-scm.com/download/win) there.
 
-It uses the same sessions, settings and keys as the terminal.
+It uses the same sessions, settings and keys as the terminal. [How to use it](https://kunemi-group.github.io/kestrel/desktop/)
 
 ### Updates
 
@@ -342,12 +342,12 @@ Keys are saved in the macOS Keychain, Windows Credential Manager or Linux Secret
 
 Choose one with `--mode`, `/mode` or `default_mode` in the settings. `auto` is also called `workspace-write`, and `manual` is `interactive`: these are the names in saved settings, the SDKs and `kestrel serve`. For scripts, servers and the [GitHub Action](https://kunemi-group.github.io/kestrel/code/#github-actions) there is `read-only` too, which changes and runs nothing. The apps do not offer it.
 
-On macOS, on Windows, and on Linux with `bubblewrap` installed, commands and language servers run in a sandbox: they can change files only in the project and in temporary folders, and have no network unless you allow it. [Windows cannot fully keep the last part](#the-sandbox-on-windows). If you start Kestrel in a subfolder or a linked worktree of a Git repository, they can also commit to it, but not change its settings and hooks. They can read most of your files, but not the keys in `~/.ssh`, `~/.aws`, `~/.azure`, `~/.config/gcloud`, `~/.kube`, `~/.gnupg` and the macOS Keychain, except for programs such as `git` and `aws` that you allow to use the network. `kestrel doctor` shows whether yours works. In WSL, commands in the sandbox cannot start programs of Windows, such as `cmd.exe` or the Git Credential Manager, unless you allow it. Commands do not get Kestrel's API keys, and neither do they get `GH_TOKEN` and `GITHUB_TOKEN`, except for `gh` when you allow it to use the network. Without a sandbox, sign in with `gh auth login` instead. Every tool call is logged in `.kestrel/audit.jsonl`.
+On macOS, on Windows, and on Linux with `bubblewrap` installed, commands and language servers run in a sandbox: they can change files only in the project and in temporary folders, and have no network unless you allow it. [Windows cannot fully keep the last part](#the-sandbox-on-windows). If you start Kestrel in a subfolder or a linked worktree of a Git repository, they can also commit to it, but not change its settings and hooks. They can read most of your files, but not the keys in `~/.ssh`, `~/.aws`, `~/.azure`, `~/.config/gcloud`, `~/.kube`, `~/.gnupg` and the macOS Keychain, except for programs such as `git` and `aws` that you allow to use the network. `kestrel doctor` shows whether yours works. In WSL, commands in the sandbox cannot start programs of Windows, such as `cmd.exe` or the Git Credential Manager, unless you allow it. Commands do not get Kestrel's API keys, and neither do they get `GH_TOKEN` and `GITHUB_TOKEN`, except for `gh` when you allow it to use the network, and the same goes for `GITLAB_TOKEN` and `glab`. Without a sandbox, sign in with `gh auth login` or `glab auth login` instead. Every tool call is logged in `.kestrel/audit.jsonl`.
 
-When a command needs the network, such as `npm install`, Kestrel asks you. Without anyone to ask, as with `kestrel run` in a script, it is refused. You can decide in advance about individual commands:
+When a command needs the network, such as `npm install`, Kestrel asks you. It also asks if a command failed without one, and then runs it again, also in the background. On macOS, it asks separately about a command that only opens a port on this computer. Without anyone to ask, as with `kestrel run` in a script, it is refused. You can decide in advance about individual commands:
 
 ```bash
-kestrel rules add "npm install *" --network   # allow it, with network, in this project
+kestrel rules add "npm install *" --network   # always with network, in this project
 kestrel rules add "git push *" --ask --everywhere
 kestrel rules add "terraform destroy *" --deny
 kestrel rules                                 # list them
@@ -517,6 +517,8 @@ An administrator can set the same `[reports]` in the [rules for everyone on a co
 
 With `web = true`, Kestrel asks before it opens a website, because an address can carry text from your project. You can allow one page, the website for this session, or the website from now on. When nobody can answer, as in a script, it only opens those in `web_hosts`; `"*.python.org"` includes all names below it, and `"*"` allows every website.
 
+Well-known websites about programming need no question, such as crates.io, docs.rs, GitHub, npm, PyPI, MDN and the documentation of Python, Node.js and Go. This is only for reading: Kestrel still asks if the address has a `?`, which can carry text, and before it opens a website in the browser. To be asked about all of them, set `known_websites = false`. It does not give commands a network.
+
 `web = true` also lets the model search the web, without asking you first. From version 0.10.0 on, `web_search` chooses who searches:
 
 - `"auto"`, which you get without the setting, uses the search of the model's own company, with the key you have already: Claude (also through Google Cloud and Azure), GPT and Gemini (also through Google Cloud). For other models, or if that fails, it uses Brave Search, if `BRAVE_SEARCH_API_KEY` is set.
@@ -534,11 +536,13 @@ When you do something else while Kestrel works, it tells you when it is done aft
 
 ## Add skills and tools
 
-**Skills** teach the model how to do a kind of task, and are loaded when one comes up. Kestrel comes with eight: `debugging`, `code-review`, `testing`, `large-changes`, `security-review`, `commit-and-pr`, `skill-creator` and `kestrel-setup`. Skills written for Claude Code work too.
+**Skills** teach the model how to do a kind of task, and are loaded when one comes up. You can also start one yourself: `/frontend-design make the login page nicer`. Kestrel comes with fourteen: `plan-feature`, `debugging`, `code-review`, `testing`, `large-changes`, `simplify-code`, `frontend-design`, `security-review`, `commit-and-pr`, `writing-docs`, `project-instructions`, `mcp-server`, `skill-creator` and `kestrel-setup`. Skills written for Claude Code work too.
 
 ```bash
 kestrel skill list
 kestrel skill new my-skill          # add --global for all projects
+kestrel skill install owner/repo    # from GitHub, another Git address or a folder
+kestrel skill remove my-skill
 kestrel skill disable testing
 ```
 
@@ -575,7 +579,7 @@ A hook is a command in your settings that Kestrel runs at a certain moment:
 ```toml
 [[hooks]]
 event = "PostToolUse"
-matcher = "edit_file|write_file"      # only for these tools
+matcher = "edit_file|write_file"      # only for these tools, or a regular expression
 command = "./scripts/format.sh"
 timeout_secs = 30                     # 15 without this, and at most 120
 ```
@@ -599,7 +603,9 @@ The command gets JSON as its input, with the `event`, the `workspace`, the `sess
 
 - **Code 0** lets everything go on. It can print `{"additionalContext": "…"}` to add something, or `{"updatedInput": {…}}` to change the `args`.
 - **Code 2** refuses it. The model sees what the hook wrote to its error output.
-- Any other code is a mistake of the hook. Kestrel tells you, and goes on. With `required = true`, it refuses instead.
+- Any other code is a mistake of the hook. Kestrel tells you, and goes on. With `required = true`, it refuses instead, also if the `matcher` is not a valid pattern.
+
+Commands run with `bash`, and in the background with `task_start`, so a hook that guards commands needs `matcher = "bash|task_start"`.
 
 For `PermissionRequest`, print `{"decision": "allow"}`, or `{"decision": "deny", "reason": "…"}`. If the hook prints neither, Kestrel asks you. This one allows commands that only run tests:
 

@@ -7,7 +7,8 @@ use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 /// Controls environment scrubbing and OS-level process sandboxing for child commands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ValueEnum, Default)]
@@ -263,6 +264,9 @@ const GITHUB_TOKENS: &[&str] = &[
     "GITHUB_ENTERPRISE_TOKEN",
 ];
 
+/// Those for `glab`, GitLab's own program.
+const GITLAB_TOKENS: &[&str] = &["GITLAB_TOKEN", "GITLAB_ACCESS_TOKEN"];
+
 /// Whether a command runs one of `names`, and otherwise at most harmless built-ins/filters that
 /// neither use the network nor run project code.
 fn runs_only(command: &str, names: &[&str]) -> bool {
@@ -275,20 +279,53 @@ fn runs_only(command: &str, names: &[&str]) -> bool {
     })
 }
 
-/// Whether a command gets the tokens for GitHub: it runs `gh`, and otherwise at most programs that
-/// neither use the network nor run anything of the project.
-fn is_for_github(command: &str) -> bool {
-    runs_only(command, &["gh"])
+/// The tokens that a command gets: those for GitHub if it runs `gh`, and those for GitLab if it runs
+/// `glab`, and otherwise at most programs that neither use the network nor run anything of the
+/// project.
+fn tokens_for(command: &str) -> &'static [&'static str] {
+    if runs_only(command, &["gh"]) {
+        GITHUB_TOKENS
+    } else if runs_only(command, &["glab"]) {
+        GITLAB_TOKENS
+    } else {
+        &[]
+    }
 }
 
-/// Whether this is a command for GitHub's program that did not get the tokens there are for it.
-pub(crate) fn lacked_github_token(command: &str, output: &str) -> bool {
-    mentions(command, &["gh"])
-        && output.contains("gh auth login")
-        && !is_for_github(command)
-        && GITHUB_TOKENS
-            .iter()
-            .any(|name| std::env::var_os(name).is_some())
+/// The program of GitHub or GitLab that this command runs, if it did not get the tokens there are
+/// for it.
+pub(crate) fn lacked_token(command: &str, output: &str) -> Option<&'static str> {
+    let all = [("gh", GITHUB_TOKENS), ("glab", GITLAB_TOKENS)];
+    let found = all.into_iter().find(|(program, tokens)| {
+        mentions(command, &[program])
+            && output.contains(&format!("{program} auth login"))
+            && tokens_for(command).is_empty()
+            && tokens.iter().any(|name| std::env::var_os(name).is_some())
+    });
+    found.map(|(program, _)| program)
+}
+
+/// Lets `glab` renew the user's sign-in to GitLab, which is good for two hours. In the sandbox it
+/// cannot save the new one, and the old one can be used only once.
+fn renew_gitlab(program: &str, last: &Mutex<Option<Instant>>) {
+    // It renews a sign-in five minutes before the end.
+    const OFTEN_ENOUGH: Duration = Duration::from_secs(4 * 60);
+    let mut last = last.lock().unwrap_or_else(|e| e.into_inner());
+    if last.is_some_and(|at| at.elapsed() < OFTEN_ENOUGH) {
+        return;
+    }
+    let mut command = Command::new(program);
+    // Not in the project, whose files could change what the program does.
+    command.args(["auth", "status"]);
+    command.current_dir(dirs::home_dir().unwrap_or_else(std::env::temp_dir));
+    let (done, is_done) = std::sync::mpsc::channel();
+    // It must not end between the renewal and saving it, so it goes on if this does not wait.
+    std::thread::spawn(move || {
+        let _ = crate::process::run_captured(command, None, Duration::from_secs(120));
+        let _ = done.send(());
+    });
+    let _ = is_done.recv_timeout(Duration::from_secs(10));
+    *last = Some(Instant::now());
 }
 
 /// The programs that a shell command starts, by the names it has for them. `None` if that is not
@@ -399,12 +436,13 @@ pub(crate) fn hidden_variables(command: &str, output: &str, allowed: &[String]) 
             !text[..at].ends_with(part) && !text[at + name.len()..].starts_with(part)
         })
     };
-    let for_github = mentions(command, &["gh"]);
+    let (for_github, for_gitlab) = (mentions(command, &["gh"]), mentions(command, &["glab"]));
     variables()
         .filter(|(name, value)| !value.is_empty() && is_secret_env(name, value))
         .map(|(name, _)| name)
         .filter(|name| !allowed.contains(name))
         .filter(|name| !(for_github && GITHUB_TOKENS.contains(&name.as_str())))
+        .filter(|name| !(for_gitlab && GITLAB_TOKENS.contains(&name.as_str())))
         .filter(|name| is_named(command, name) || is_named(output, name))
         .take(5)
         .collect()
@@ -455,13 +493,15 @@ pub(crate) struct Private {
 }
 
 /// Where keys are, in the home folder. Several of them are only on Windows or macOS.
-const KEY_FOLDERS: [&str; 13] = [
+const KEY_FOLDERS: [&str; 15] = [
     ".ssh",
     ".gnupg",
     "AppData/Roaming/gnupg",
     ".config/gh",
     "AppData/Roaming/GitHub CLI",
     ".config/glab-cli",
+    "Library/Application Support/glab-cli",
+    "AppData/Local/glab-cli",
     ".config/hub",
     ".aws",
     ".azure",
@@ -541,7 +581,9 @@ impl Private {
                 ".ssh" => ssh,
                 ".gnupg" | "AppData/Roaming/gnupg" => gpg,
                 ".config/gh" | "AppData/Roaming/GitHub CLI" => gh,
-                ".config/glab-cli" => glab,
+                ".config/glab-cli"
+                | "Library/Application Support/glab-cli"
+                | "AppData/Local/glab-cli" => glab,
                 ".config/hub" => hub,
                 KEYCHAINS => keychain,
                 _ => cloud,
@@ -640,7 +682,7 @@ pub(crate) fn lacked_keys(output: &str) -> bool {
         ".gnupg",
         ".config/gh",
         "GitHub CLI",
-        ".config/glab-cli",
+        "glab-cli",
         ".config/hub",
         ".aws/",
         ".azure/",
@@ -1340,6 +1382,10 @@ pub(crate) fn build_command(
     left_alone: LeftAlone,
 ) -> Result<Command> {
     let enforced = is_enforced(mode);
+    if enforced && network && runs_only(shell_cmd, &["glab"]) {
+        static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+        renew_gitlab("glab", &LAST);
+    }
     let args = ["-c", shell_cmd];
     let mut cmd = if enforced {
         let access = Access {
@@ -1370,9 +1416,13 @@ pub(crate) fn build_command(
     if mode != SandboxMode::None {
         cmd.env_clear();
         // Without a sandbox, nobody was asked about the network.
-        let for_github = enforced && network && is_for_github(shell_cmd);
+        let tokens = if enforced && network {
+            tokens_for(shell_cmd)
+        } else {
+            &[]
+        };
         for (k, v) in variables() {
-            let is_wanted = for_github && GITHUB_TOKENS.contains(&k.as_str());
+            let is_wanted = tokens.contains(&k.as_str());
             if is_wanted {
                 crate::secrets::register(&v);
             }
@@ -1605,6 +1655,13 @@ mod tests {
         assert!(gh_closed.iter().any(|p| p.ends_with(".config/glab-cli")));
         let npm_closed = Private::in_home(&home, "npm test", true, &[]).folders;
         assert!(npm_closed.iter().any(|p| p.ends_with(".config/gh")));
+        // On a Mac, `glab` has its folder somewhere else.
+        let mac = "Library/Application Support/glab-cli";
+        std::fs::create_dir_all(home.join(mac)).unwrap();
+        for (command, is_closed) in [("glab mr list", false), ("gh pr list", true)] {
+            let closed = Private::in_home(&home, command, true, &[]).folders;
+            assert_eq!(closed.iter().any(|p| p.ends_with(mac)), is_closed);
+        }
     }
 
     #[test]
@@ -1617,7 +1674,7 @@ mod tests {
             "gh pr checks 3 > /tmp/checks.txt; cat /tmp/checks.txt",
             "gh api repos/{owner}/{repo}/pulls --jq '.[] | .title'",
         ] {
-            assert!(is_for_github(command), "{command}");
+            assert!(tokens_for(command) == GITHUB_TOKENS, "{command}");
         }
         for command in [
             "npm install gh",
@@ -1646,8 +1703,40 @@ mod tests {
             "echo gh",
             "",
         ] {
-            assert!(!is_for_github(command), "{command}");
+            assert!(tokens_for(command).is_empty(), "{command}");
         }
+        let gitlab = "glab mr create --title x --description-file - --yes <<'EOF'\ntext\nEOF";
+        for command in [gitlab, "glab ci list | head -5"] {
+            assert_eq!(tokens_for(command), GITLAB_TOKENS, "{command}");
+        }
+        // Neither gets the tokens of the other.
+        for command in ["glab mr list && gh pr list", "glab mr list | sh"] {
+            assert!(tokens_for(command).is_empty(), "{command}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_sign_in_to_gitlab_is_renewed_outside_of_the_sandbox() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = tempfile::TempDir::new().unwrap();
+        let out = folder.path().join("out");
+        let program = folder.path().join("glab");
+        let draft = folder.path().join("draft");
+        let text = format!("#!/bin/sh\necho \"$*\" >> '{}'\n", out.display());
+        std::fs::write(&draft, text).unwrap();
+        // Linux starts no program that another test may still have open for writing.
+        let copied = Command::new("cp").args([&draft, &program]).status();
+        assert!(copied.unwrap().success());
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let last = Mutex::new(None);
+        for _ in 0..2 {
+            renew_gitlab(program.to_str().unwrap(), &last);
+        }
+        // Once is enough for a while.
+        assert_eq!(std::fs::read_to_string(&out).unwrap(), "auth status\n");
+        // It is fine if the program is not there.
+        renew_gitlab("/no/such/glab", &Mutex::new(None));
     }
 
     #[test]

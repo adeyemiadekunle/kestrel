@@ -32,7 +32,7 @@ pub fn sha256_hex(data: &[u8]) -> String {
     out
 }
 
-struct RemoveOnDrop(PathBuf);
+pub(crate) struct RemoveOnDrop(pub(crate) PathBuf);
 
 impl Drop for RemoveOnDrop {
     fn drop(&mut self) {
@@ -866,59 +866,8 @@ impl PluginManager {
         let (stage_dir, _temp_guard, source_kind, clean_source, git_ref, subdir, commit_sha) =
             if is_git {
                 let (repo_url, git_ref, subdir) = parse_git_source_spec(trimmed);
-                let tmp = std::env::temp_dir().join(format!(
-                    "kestrel-plugin-clone-{}-{}",
-                    std::process::id(),
-                    SystemTime::now()
-                        .duration_since(UNIX_EPOCH)
-                        .unwrap_or_default()
-                        .as_nanos()
-                ));
-                std::fs::create_dir_all(&tmp)?;
-                let guard = RemoveOnDrop(tmp.clone());
-                let no_hooks = if cfg!(windows) {
-                    "core.hooksPath=NUL"
-                } else {
-                    "core.hooksPath=/dev/null"
-                };
-                let mut args = vec![
-                    "-c",
-                    no_hooks,
-                    "-c",
-                    "core.symlinks=false",
-                    "-c",
-                    "core.fsmonitor=false",
-                    "-c",
-                    "filter.lfs.smudge=",
-                    "-c",
-                    "filter.lfs.process=",
-                    "clone",
-                    "--depth",
-                    "1",
-                ];
-                if let Some(ref r) = git_ref {
-                    args.push("--branch");
-                    args.push(r.as_str());
-                }
-                args.push("--"); // the URL must not be read as an option
-                args.push(repo_url.as_str());
-                let tmp_str = tmp.to_string_lossy().to_string();
-                args.push(tmp_str.as_str());
-
-                let mut clone_cmd = Command::new("git");
-                crate::process::hide_console(&mut clone_cmd);
-                let out = clone_cmd
-                    .args(&args)
-                    .env("GIT_TERMINAL_PROMPT", "0")
-                    .env("GIT_LFS_SKIP_SMUDGE", "1")
-                    .output()
-                    .with_context(|| format!("failed spawning git clone for '{repo_url}'"))?;
-                if !out.status.success() {
-                    bail!(
-                        "git clone failed for '{repo_url}': {}",
-                        String::from_utf8_lossy(&out.stderr).trim()
-                    );
-                }
+                let guard = clone_git(&repo_url, git_ref.as_deref())?;
+                let tmp = guard.0.clone();
                 let mut sha_cmd = Command::new("git");
                 crate::process::hide_console(&mut sha_cmd);
                 let sha_out = sha_cmd
@@ -968,10 +917,14 @@ impl PluginManager {
         let result = (|| -> Result<PluginRecord> {
             let manifest_src = stage_dir.join("kestrel-plugin.toml");
             if !manifest_src.is_file() {
-                bail!(
-                    "plugin source '{}' is missing required kestrel-plugin.toml",
-                    stage_dir.display()
-                );
+                if stage_dir.join(".claude-plugin").is_dir() {
+                    bail!(
+                        "{trimmed} is for Claude Code, and has no kestrel-plugin.toml. Kestrel \
+                         cannot install it as a plugin, but can add the skills in it, \
+                         with `kestrel skill install` and the same address"
+                    );
+                }
+                bail!("{trimmed} is not a plugin for Kestrel: it has no kestrel-plugin.toml");
             }
             let raw_bytes = std::fs::read(&manifest_src)?;
             let raw_str = std::str::from_utf8(&raw_bytes)
@@ -1416,7 +1369,65 @@ fn add_agent_files(manifest: &mut PluginManifest, root: &Path) {
     }
 }
 
-fn confined_subdir(root: &Path, rel: &str) -> Option<PathBuf> {
+/// Clones a repository without its history into a temporary folder, and runs nothing of it.
+pub(crate) fn clone_git(repo_url: &str, git_ref: Option<&str>) -> Result<RemoveOnDrop> {
+    let tmp = std::env::temp_dir().join(format!(
+        "kestrel-plugin-clone-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&tmp)?;
+    let guard = RemoveOnDrop(tmp.clone());
+    let no_hooks = if cfg!(windows) {
+        "core.hooksPath=NUL"
+    } else {
+        "core.hooksPath=/dev/null"
+    };
+    let mut args = vec![
+        "-c",
+        no_hooks,
+        "-c",
+        "core.symlinks=false",
+        "-c",
+        "core.fsmonitor=false",
+        "-c",
+        "filter.lfs.smudge=",
+        "-c",
+        "filter.lfs.process=",
+        "clone",
+        "--depth",
+        "1",
+    ];
+    if let Some(r) = git_ref {
+        args.push("--branch");
+        args.push(r);
+    }
+    args.push("--"); // the URL must not be read as an option
+    args.push(repo_url);
+    let tmp_str = tmp.to_string_lossy().to_string();
+    args.push(tmp_str.as_str());
+
+    let mut clone_cmd = Command::new("git");
+    crate::process::hide_console(&mut clone_cmd);
+    let out = clone_cmd
+        .args(&args)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_LFS_SKIP_SMUDGE", "1")
+        .output()
+        .with_context(|| format!("failed spawning git clone for '{repo_url}'"))?;
+    if !out.status.success() {
+        bail!(
+            "git clone failed for '{repo_url}': {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    Ok(guard)
+}
+
+pub(crate) fn confined_subdir(root: &Path, rel: &str) -> Option<PathBuf> {
     let rel_path = Path::new(rel.trim());
     if rel_path.as_os_str().is_empty() || rel_path.is_absolute() {
         return None;
