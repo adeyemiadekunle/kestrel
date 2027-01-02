@@ -69,7 +69,7 @@ On a Mac, the Apple menu, About This Mac, shows which chip it has. Open the `.dm
 
 The app is not signed with an Apple or Microsoft certificate, so your computer warns you the first time. On macOS, open the app once, then go to System Settings, Privacy & Security, and choose Open Anyway. On Windows, choose More info, then Run anyway. Commands also need the shell of [Git for Windows](https://git-scm.com/download/win) there.
 
-It uses the same sessions, settings and keys as the terminal.
+It uses the same sessions, settings and keys as the terminal. [How to use it](https://kunemi-group.github.io/kestrel/desktop/)
 
 ### Updates
 

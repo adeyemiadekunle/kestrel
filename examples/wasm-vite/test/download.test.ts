@@ -6,6 +6,10 @@ const MAC = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.1
 const names = (userAgent: string, chip?: string, touchPoints = 0) =>
   filesFor({ userAgent, touchPoints, chip }).map(({ href }) => href.split(`/v${DESKTOP}/Kestrel_${DESKTOP}`)[1]);
 
+test("the version of the desktop app is one that can be in a file's name", () => {
+  assert.match(DESKTOP, /^\d+\.\d+\.\d+$/);
+});
+
 test("each computer gets its own file of the desktop app", () => {
   assert.deepEqual(names(MAC, "arm"), ["_aarch64.dmg"]);
   assert.deepEqual(names(MAC, "x86"), ["_x64.dmg"]);

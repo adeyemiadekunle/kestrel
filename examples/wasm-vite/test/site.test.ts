@@ -63,6 +63,7 @@ test("sections with the same name get different links", () => {
   const { body, sections } = render("## It's `new`\n\n## It's `new`\n\n### Part\n");
   assert.deepEqual(sections.map(({ id }) => id), ["its-new", "its-new-1"]);
   assert.match(body, /<h3 id="part">/);
+  assert.deepEqual(sections.map(({ parts }) => parts.map(({ id }) => id)), [[], ["part"]]);
 });
 
 test("home and subpages include the theme toggle, studio tabs, and open-source surface switcher", () => {
