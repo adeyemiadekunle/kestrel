@@ -12,18 +12,21 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 /// The skills that come with Kestrel. Any other skill of the same name replaces one.
-const BUILTIN_SKILLS: [&str; 11] = [
+const BUILTIN_SKILLS: [&str; 14] = [
     include_str!("../skills/code-review/SKILL.md"),
     include_str!("../skills/commit-and-pr/SKILL.md"),
     include_str!("../skills/debugging/SKILL.md"),
     include_str!("../skills/frontend-design/SKILL.md"),
     include_str!("../skills/kestrel-setup/SKILL.md"),
     include_str!("../skills/large-changes/SKILL.md"),
+    include_str!("../skills/mcp-server/SKILL.md"),
+    include_str!("../skills/plan-feature/SKILL.md"),
     include_str!("../skills/project-instructions/SKILL.md"),
     include_str!("../skills/security-review/SKILL.md"),
     include_str!("../skills/simplify-code/SKILL.md"),
     include_str!("../skills/skill-creator/SKILL.md"),
     include_str!("../skills/testing/SKILL.md"),
+    include_str!("../skills/writing-docs/SKILL.md"),
 ];
 
 const MAX_DISCOVERED_SKILLS: usize = 128;
@@ -129,6 +132,7 @@ pub(crate) fn own_names(tools: &[String]) -> Vec<&str> {
             "BashOutput" => "task_output",
             "KillShell" | "KillBash" => "task_stop",
             "Skill" => "skill_load",
+            "AskUserQuestion" => "ask_user",
             "WebFetch" => "web_fetch",
             "WebSearch" => "web_search",
             // Here, a tool of an MCP server is `server__tool`.
@@ -565,11 +569,14 @@ impl SkillManager {
         if !tools.is_empty() {
             out.push_str(&format!("Tools it uses: {}\n", tools.join(", ")));
         }
-        if skill.source.is_read_only_compat() {
+        // Skills for Claude Code can be in any folder, also of a plugin or after an install.
+        if skill.remote.is_none() && skill.source != SkillSource::Builtin {
             out.push_str(
                 "It may name tools of another agent: Read is read_file, Write is write_file, Edit \
-                 is edit_file, Glob is glob_files, Grep is grep_search, Bash is bash and Task or \
-                 Agent is subagent.\n",
+                 is edit_file, Glob is glob_files, Grep is grep_search, Bash is bash, Task or \
+                 Agent is subagent, Skill is skill_load, TodoWrite is task_plan, AskUserQuestion \
+                 is ask_user, WebFetch is web_fetch and WebSearch is web_search. Leave out what \
+                 needs a tool that is not here.\n",
             );
         }
         out
