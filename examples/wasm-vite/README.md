@@ -27,7 +27,9 @@ Do not share a key of your own with visitors. They would use up your credit, and
 
 [index.html](index.html) is the start page. The build adds the drawing, the size and start time from [release.json](release.json), and the news of the last release from `CHANGELOG.md`.
 
-[site](site) makes the instructions, MCP, code, changelog and privacy pages. Most of their text comes from this repository's `README.md`, `CHANGELOG.md` and SDK guides, so change it there.
+[site](site) makes the instructions, app, MCP, code, changelog and privacy pages. Most of their text comes from this repository's `README.md`, `CHANGELOG.md` and SDK guides, so change it there. The page about Kestrel Desktop is [site/desktop.md](site/desktop.md).
+
+The download buttons give the newest Kestrel Desktop. [fetch-stats.ts](scripts/fetch-stats.ts) asks GitHub for its version, each time the website is built there, and writes it to [stats.json](stats.json).
 
 ## What Kestrel does here
 

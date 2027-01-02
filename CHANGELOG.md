@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Three more skills**: `frontend-design` for pages that do not look generic, `simplify-code` to clean up recent changes without changing what they do, and `project-instructions` to check and improve `AGENTS.md`. A skill of yours with the same name replaces one.
 - **Skills of others**: `kestrel skill install <source>` adds skills from a folder, `owner/repo` on GitHub or another Git address, and `kestrel skill remove` deletes one. Skills made for Claude Code work too.
 - **GitLab**: Kestrel opens merge requests with GitLab's program `glab`, and `/review` and `/ci` work there too. `glab` gets `GITLAB_TOKEN` when you allow it to use the network, as `gh` does with its own. A sign-in with `glab auth login` is renewed before it runs out, which the sandbox prevented.
+- **Kestrel Desktop** has its own page on the [website](https://kunemi-group.github.io/kestrel/desktop/): installing it, a first task, sessions, permissions, settings and shortcuts.
 
 ### Changed
 - **Code review** also looks for failures that nobody would notice, such as errors that are caught and dropped.
@@ -21,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Background commands that fail without a network or a port**: Kestrel asks about them too, if they fail within the first seconds, and starts them again. If one fails later, the model is told why.
 
 ### Fixed
+- **The website gave an old Kestrel Desktop**: its download buttons led to version 0.2.2. They now follow the newest release.
 - **Your own tools**: what the model gives a tool can no longer become a part of the command around it, such as with one argument that names another, or inside of `"{{quotes}}"`. In `http_url`, arguments cannot lead to another address.
 - **Rules that forbid a command, or ask about it** now also find it in loops and conditions, such as `for … do git push`, after `eval`, and before `>`.
 - **Hooks with a `matcher` that is not a valid pattern**: Kestrel tells you. With `required = true`, nothing runs until it is corrected. Before, such a hook never ran, without a word.

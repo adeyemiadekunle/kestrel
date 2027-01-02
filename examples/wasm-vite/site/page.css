@@ -106,6 +106,10 @@ html { scroll-padding-top: 84px; }
   background: var(--surface-soft);
   color: var(--text);
 }
+/* The parts of the section that you are in. */
+.sections-parts { display: none; margin: 0 0 6px 14px; padding-left: 6px; border-left: 1px solid var(--line); }
+.sections-parts.is-open { display: block; }
+.sections-parts a { padding-block: 5px; font-size: 12.5px; }
 .sections a.active {
   background: var(--accent-soft);
   color: var(--accent);
@@ -246,6 +250,7 @@ th { color: var(--text); font-weight: 600; font-size: 13.5px; white-space: nowra
   .sections.is-open .sections-list {
     display: flex;
   }
+  .sections-parts.is-open { display: none; }
   .sections a { padding: 6px 10px; }
   article { padding: 26px 24px; }
 }

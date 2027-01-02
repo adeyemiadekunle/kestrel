@@ -27,6 +27,10 @@ for (const block of document.querySelectorAll("article pre")) {
   frame.append(block, button);
 }
 
+// The frames above change the height of the page, which stops the browser on its way to the section in the address.
+const wanted = location.hash && document.getElementById(decodeURIComponent(location.hash.slice(1)));
+if (wanted) wanted.scrollIntoView({ behavior: "instant" });
+
 // Highlight the current section in the sticky table of contents while scrolling.
 const tocLinks = [...document.querySelectorAll<HTMLAnchorElement>(".sections a[href^='#']")];
 const headings = tocLinks
@@ -41,6 +45,10 @@ if (headings.length > 0 && "IntersectionObserver" in window) {
   const setActive = (targetLink: HTMLAnchorElement) => {
     for (const { link } of headings) {
       link.classList.toggle("active", link === targetLink);
+    }
+    const own = targetLink.closest(".sections-parts") ?? targetLink.nextElementSibling;
+    for (const parts of document.querySelectorAll(".sections-parts")) {
+      parts.classList.toggle("is-open", parts === own);
     }
   };
   setActive(headings[0].link);
