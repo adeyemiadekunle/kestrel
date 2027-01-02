@@ -483,6 +483,25 @@ fn plugin_install_skips_in_root_directory_symlink_loops() {
 }
 
 #[test]
+fn a_plugin_for_claude_code_is_named_as_one() {
+    let dir = TempDir::new().unwrap();
+    let source = dir.path().join("other");
+    std::fs::create_dir_all(&source).unwrap();
+    let store = TrustedPluginsStore::new(dir.path().join("trusted.json"));
+    let install = || {
+        let source = source.to_str().unwrap();
+        let (root, lock) = (dir.path().join("plugins"), dir.path().join("lock.json"));
+        let result = PluginManager::install(&root, &lock, source, &store, false);
+        result.unwrap_err().to_string()
+    };
+    assert!(install().contains("is not a plugin for Kestrel"));
+    std::fs::create_dir(source.join(".claude-plugin")).unwrap();
+    let error = install();
+    assert!(error.contains("is for Claude Code"), "{error}");
+    assert!(error.contains("kestrel skill install"), "{error}");
+}
+
+#[test]
 fn worker_only_subagent_requires_trust_and_min_kestrel_version_is_enforced() {
     let ws = TempDir::new().unwrap();
     let plugins_dir = ws.path().join(".kestrel/plugins");

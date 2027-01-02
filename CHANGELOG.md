@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - **Known websites**: with `web = true`, Kestrel reads well-known websites about programming without asking, such as docs.rs, GitHub, npm, PyPI and MDN. It still asks about all others, about addresses with a `?`, and before the browser opens one. `known_websites = false` turns this off.
-- **Three more skills**: `frontend-design` for pages that do not look generic, `simplify-code` to clean up recent changes without changing what they do, and `project-instructions` to check and improve `AGENTS.md`. A skill of yours with the same name replaces one.
+- **Six more skills**: `plan-feature` to ask what is open and agree on a plan before building, `frontend-design` for pages that do not look generic, `simplify-code` to clean up recent changes without changing what they do, `writing-docs` for a README, a guide or a proposal, `mcp-server` to build an MCP server, and `project-instructions` to check and improve `AGENTS.md`. A skill of yours with the same name replaces one.
 - **Skills of others**: `kestrel skill install <source>` adds skills from a folder, `owner/repo` on GitHub or another Git address, and `kestrel skill remove` deletes one. Skills made for Claude Code work too.
 - **GitLab**: Kestrel opens merge requests with GitLab's program `glab`, and `/review` and `/ci` work there too. `glab` gets `GITLAB_TOKEN` when you allow it to use the network, as `gh` does with its own. A sign-in with `glab auth login` is renewed before it runs out, which the sandbox prevented.
 - **Kestrel Desktop** has its own page on the [website](https://kunemi-group.github.io/kestrel/desktop/): installing it, a first task, sessions, permissions, settings and shortcuts.
@@ -23,6 +23,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - **The website gave an old Kestrel Desktop**: its download buttons led to version 0.2.2. They now follow the newest release.
+- **Skills with a long description**: the model sees all of it, and no longer only the first 240 characters, which often left out when to use the skill. With many skills, long ones are still shortened.
+- **Skills made for Claude Code** in any folder, also from `kestrel skill install` or a plugin: the model is told what the tools they name are called here. Before, that was so only in the folders `.claude` and `.agents`.
+- **Installing a plugin made for Claude Code** says that Kestrel can only add the skills in it, and how.
 - **Your own tools**: what the model gives a tool can no longer become a part of the command around it, such as with one argument that names another, or inside of `"{{quotes}}"`. In `http_url`, arguments cannot lead to another address.
 - **Rules that forbid a command, or ask about it** now also find it in loops and conditions, such as `for … do git push`, after `eval`, and before `>`.
 - **Hooks with a `matcher` that is not a valid pattern**: Kestrel tells you. With `required = true`, nothing runs until it is corrected. Before, such a hook never ran, without a word.
