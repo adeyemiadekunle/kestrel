@@ -1,7 +1,7 @@
 {
   "id": "kestrel",
   "name": "Kestrel",
-  "version": "0.14.0",
+  "version": "0.14.1",
   "description": "Blazing-fast universal Rust coding agent for any model, with sandboxed execution, multi-language LSP, and Code Mode.",
   "repository": "https://github.com/kunemi-group/kestrel",
   "authors": ["Kunemi Group"],
@@ -10,27 +10,27 @@
   "distribution": {
     "binary": {
       "darwin-aarch64": {
-        "archive": "https://github.com/kunemi-group/kestrel/releases/download/v0.14.0/kestrel-v0.14.0-aarch64-apple-darwin.tar.gz",
-        "cmd": "./kestrel-v0.14.0-aarch64-apple-darwin/kestrel",
+        "archive": "https://github.com/kunemi-group/kestrel/releases/download/v0.14.1/kestrel-v0.14.1-aarch64-apple-darwin.tar.gz",
+        "cmd": "./kestrel-v0.14.1-aarch64-apple-darwin/kestrel",
         "args": ["acp"]
       },
       "darwin-x86_64": {
-        "archive": "https://github.com/kunemi-group/kestrel/releases/download/v0.14.0/kestrel-v0.14.0-x86_64-apple-darwin.tar.gz",
-        "cmd": "./kestrel-v0.14.0-x86_64-apple-darwin/kestrel",
+        "archive": "https://github.com/kunemi-group/kestrel/releases/download/v0.14.1/kestrel-v0.14.1-x86_64-apple-darwin.tar.gz",
+        "cmd": "./kestrel-v0.14.1-x86_64-apple-darwin/kestrel",
         "args": ["acp"]
       },
       "linux-x86_64": {
-        "archive": "https://github.com/kunemi-group/kestrel/releases/download/v0.14.0/kestrel-v0.14.0-x86_64-unknown-linux-gnu.tar.gz",
-        "cmd": "./kestrel-v0.14.0-x86_64-unknown-linux-gnu/kestrel",
+        "archive": "https://github.com/kunemi-group/kestrel/releases/download/v0.14.1/kestrel-v0.14.1-x86_64-unknown-linux-gnu.tar.gz",
+        "cmd": "./kestrel-v0.14.1-x86_64-unknown-linux-gnu/kestrel",
         "args": ["acp"]
       },
       "linux-aarch64": {
-        "archive": "https://github.com/kunemi-group/kestrel/releases/download/v0.14.0/kestrel-v0.14.0-aarch64-unknown-linux-gnu.tar.gz",
-        "cmd": "./kestrel-v0.14.0-aarch64-unknown-linux-gnu/kestrel",
+        "archive": "https://github.com/kunemi-group/kestrel/releases/download/v0.14.1/kestrel-v0.14.1-aarch64-unknown-linux-gnu.tar.gz",
+        "cmd": "./kestrel-v0.14.1-aarch64-unknown-linux-gnu/kestrel",
         "args": ["acp"]
       },
       "windows-x86_64": {
-        "archive": "https://github.com/kunemi-group/kestrel/releases/download/v0.14.0/kestrel-v0.14.0-x86_64-pc-windows-msvc.zip",
+        "archive": "https://github.com/kunemi-group/kestrel/releases/download/v0.14.1/kestrel-v0.14.1-x86_64-pc-windows-msvc.zip",
         "cmd": "./kestrel.exe",
         "args": ["acp"]
       }
