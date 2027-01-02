@@ -1,5 +1,7 @@
-/** The newest Kestrel Desktop. Its files have the version in their names, so this changes with each release. */
-export const DESKTOP = "0.2.2";
+import stats from "../stats.json" with { type: "json" };
+
+/** The newest Kestrel Desktop. Its files have the version in their names. scripts/fetch-stats.ts asks GitHub for it. */
+export const DESKTOP = stats.desktopVersion;
 
 const FILES = `https://github.com/kunemi-group/kestrel-desktop/releases/download/v${DESKTOP}/Kestrel_${DESKTOP}`;
 
